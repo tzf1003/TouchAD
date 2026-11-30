@@ -11,7 +11,7 @@ Phase 0（立项）。仓库只有文档，尚无代码。
 | 分支 | PR / Issue | 内容 | 状态 |
 |---|---|---|---|
 | `claude/bootstrap-docs` | PR #50（`Closes #1`） | ARCHITECTURE / ROADMAP / AGENTS / README / HANDOFF 定稿 | 草稿 PR；首轮评审意见已处理，待复审 |
-| `claude/ui-design-v1` | #14 | 设计系统与高保真稿（`docs/design/`） | 进行中（另一线程） |
+| `claude/ui-design-v1` | PR #52（`Closes #14`） | 设计系统与设计说明（`docs/design/`）、可交互静态稿（`design/mockups/`）、截图（`design/screenshots/`） | 草稿 PR，待评审；有 8 项设计取舍待负责人决定（`docs/design/UI-DESIGN.md` 第 6 节） |
 
 ## 已完成
 

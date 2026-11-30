@@ -57,25 +57,25 @@
   --sidebar-ring: #2a62d8;
 
   --chart-1: #2a62d8;
-  --chart-2: #17803d;
-  --chart-3: #a46100;
+  --chart-2: #167a3a;
+  --chart-3: #9c5c00;
   --chart-4: #6d4ad6;
   --chart-5: #8a94a3;
 
   /* ── extensions: surfaces & text ────────────────────────────── */
   --surface-sunken: #f8f9fb;      /* table header, inset wells, code blocks */
   --border-strong: #c3cad3;       /* dividers that must survive on --muted */
-  --subtle-foreground: #7b8594;   /* tertiary text: timestamps, units, placeholders */
+  --subtle-foreground: #687281;   /* tertiary text: timestamps, units, placeholders */
   --link: #2459c9;                /* primary hue tuned for text on surfaces */
   --selection: #e3ecfc;           /* selected row / tree node */
   --selection-border: #2a62d8;
   --overlay: rgb(20 24 31 / 0.4); /* dialog scrim */
 
   /* ── extensions: status (text/solid · subtle bg · border) ───── */
-  --success: #17803d;
+  --success: #167a3a;
   --success-subtle: #e7f4ec;
   --success-border: #b5dcc3;
-  --warning: #a46100;
+  --warning: #9c5c00;
   --warning-subtle: #fbf1dd;
   --warning-border: #ecd19a;
   --danger: #c8322b;
@@ -87,7 +87,7 @@
   --agent: #6d4ad6;               /* anything proposed or executed by an AI agent via MCP */
   --agent-subtle: #eee9fb;
   --agent-border: #cfc2f3;
-  --neutral: #6b7584;             /* unknown / offline / disabled */
+  --neutral: #626c7b;             /* unknown / offline / disabled */
   --neutral-subtle: #eceef2;
   --neutral-border: #d5dae1;
 
@@ -164,7 +164,7 @@
 
   --surface-sunken: #12161c;
   --border-strong: #36404d;
-  --subtle-foreground: #6b7584;
+  --subtle-foreground: #7d8796;
   --link: #7eaaf7;
   --selection: #172640;
   --selection-border: #5b93f5;

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Planned screen · TouchAD</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-nav="users">
+<script>
+/* The navigation item decides which planned screen this is. Runs before the shell is injected. */
+(function () {
+  var nav = new URLSearchParams(location.search).get("nav");
+  if (["users", "groups", "ous", "gpos", "remote"].indexOf(nav) >= 0) document.body.dataset.nav = nav;
+})();
+</script>
+<main id="page" class="flex min-h-0 flex-1 flex-col">
+  <div class="page-header">
+    <h1 class="page-title" id="title">Users</h1>
+    <span class="badge badge-outline">Not drawn in design v1</span>
+    <span class="flex-1"></span>
+    <a class="btn btn-outline" href="index.html"><i data-icon="layout-grid"></i>All screens</a>
+  </div>
+  <div class="min-h-0 flex-1 overflow-auto" data-scroll>
+    <div class="mx-auto flex max-w-[760px] flex-col gap-3 p-6">
+      <div class="callout callout-info"><i data-icon="info"></i><div>This screen is in the navigation but outside the v1 design brief. It is built from patterns that v1 already defines, listed below, so it needs no new components.</div></div>
+      <section class="card">
+        <div class="card-header"><span class="card-title" id="what">What it will contain</span></div>
+        <div class="flex flex-col divide-y" id="parts"></div>
+      </section>
+      <section class="card">
+        <div class="card-header"><span class="card-title">Closest designed screens</span></div>
+        <div class="flex flex-wrap gap-2 p-3" id="links"></div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script>
+(function () {
+  var ic = function (name, cls) { return '<i data-icon="' + name + '"' + (cls ? ' class="' + cls + '"' : "") + "></i>"; };
+  var C = '<a class="btn btn-outline" href="computers.html">' + ic("monitor") + "Computers</a>";
+  var D = '<a class="btn btn-outline" href="computer-detail.html">' + ic("panel-top") + "Computer detail</a>";
+  var L = '<a class="btn btn-outline" href="ldap-explorer.html">' + ic("folder-tree") + "LDAP Explorer</a>";
+  var T = '<a class="btn btn-outline" href="tasks.html?view=batch">' + ic("list-checks") + "Batch confirmation</a>";
+  var SCREENS = {
+    users: {
+      title: "Users",
+      parts: [
+        [ic("table-2"), "Inventory table", "Name, sAMAccountName, UPN, OU, enabled or locked, last logon, password age, group count. Same filters, grouping and favourites as Computers."],
+        [ic("panel-top"), "User detail", "Tabs: Overview, Properties, Member of, Logon sessions, Task history. Same object header as a computer."],
+        [ic("shield-alert"), "Actions by risk", "Unlock is medium. Reset password, disable and delete are high risk: typed confirmation, then second-operator approval."],
+      ],
+      links: C + D + T,
+    },
+    groups: {
+      title: "Groups",
+      parts: [
+        [ic("table-2"), "Group table", "Name, scope, type, member count, managed by, protected (adminCount) flag."],
+        [ic("list-tree"), "Members panel", "Direct and nested members as a tree, with the path that grants membership."],
+        [ic("shield-alert"), "Actions by risk", "Add or remove a member is medium. Any change to a protected group is high risk."],
+      ],
+      links: C + L + T,
+    },
+    ous: {
+      title: "Organizational Units",
+      parts: [
+        [ic("list-tree"), "OU tree", "The directory tree from LDAP Explorer, filtered to containers, with object counts per OU."],
+        [ic("table-2"), "Contents and links", "Objects in the OU, linked GPOs in order, and delegated permissions, as three tabs."],
+        [ic("crosshair"), "Scope marker", "OUs inside the project scope carry the same scope tag used in Computers."],
+      ],
+      links: L + C,
+    },
+    gpos: {
+      title: "Group Policies",
+      parts: [
+        [ic("table-2"), "GPO table", "Name, status, version (user and computer), links, WMI filter, last modified."],
+        [ic("panel-top"), "GPO detail", "Links and inheritance, security filtering, settings report. Read-only in v1 of the product."],
+        [ic("shield-alert"), "Actions by risk", "Changing a link or enabling a GPO is high risk and always goes through approval."],
+      ],
+      links: L + D,
+    },
+    remote: {
+      title: "Remote Management",
+      parts: [
+        [ic("square-terminal"), "Session hub", "Every open terminal across hosts in one tab strip, the same terminal as in computer detail."],
+        [ic("arrow-up-down"), "Transfers", "The file transfer queue across hosts, with progress and checksums."],
+        [ic("file-code"), "Script templates", "Saved, reviewed scripts with parameters. Running one on several hosts goes through batch confirmation."],
+      ],
+      links: D + T,
+    },
+  };
+  var s = SCREENS[document.body.dataset.nav] || SCREENS.users;
+  document.getElementById("title").textContent = s.title;
+  document.title = s.title + " (planned) · TouchAD";
+  document.getElementById("parts").innerHTML = s.parts.map(function (p) {
+    return '<div class="flex items-start gap-3 px-3 py-2.5"><span class="mt-0.5 text-muted-foreground">' + p[0] + '</span><div><div class="font-medium">' + p[1] + '</div><div class="text-muted-foreground">' + p[2] + "</div></div></div>";
+  }).join("");
+  document.getElementById("links").innerHTML = s.links;
+})();
+</script>
+<script src="assets/icons.js"></script>
+<script src="assets/shell.js"></script>
+</body>
+</html>

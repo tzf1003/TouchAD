@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Server · TouchAD</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-nav="mcp">
+<main id="page" class="flex min-h-0 flex-1 flex-col">
+  <div class="page-header">
+    <h1 class="page-title">MCP Server</h1>
+    <span class="flex items-center gap-1.5 text-sm whitespace-nowrap"><span class="switch is-on"></span><span class="dot dot-success"></span>Running<span class="mono text-xs text-muted-foreground">127.0.0.1:8765</span><span class="text-muted-foreground">· local only · 1 client</span></span>
+    <span class="flex-1"></span>
+    <button class="btn btn-ghost"><i data-icon="scroll-text"></i>Call log</button>
+    <button class="btn btn-outline"><i data-icon="clipboard-copy"></i>Copy client config</button>
+  </div>
+
+  <!-- what an agent can and cannot do -->
+  <div class="grid shrink-0 grid-cols-3 divide-x border-b bg-card">
+    <div class="flex gap-2.5 px-4 py-2.5"><i data-icon="eye" class="mt-0.5 shrink-0 text-muted-foreground"></i><div><div class="font-medium">Reads run directly</div><div class="text-xs text-muted-foreground">Inside the project scope, with the read-only credential. Every call is logged.</div></div></div>
+    <div class="flex gap-2.5 px-4 py-2.5"><i data-icon="stamp" class="mt-0.5 shrink-0 text-warning"></i><div><div class="font-medium">Writes become proposals</div><div class="text-xs text-muted-foreground">An agent can only propose a task. A person reviews the exact change and approves it in a system dialog.</div></div></div>
+    <div class="flex gap-2.5 px-4 py-2.5"><i data-icon="ban" class="mt-0.5 shrink-0 text-danger"></i><div><div class="font-medium">Never available</div><div class="text-xs text-muted-foreground">Direct execution, secrets and sensitive attributes, terminals, file contents, anything out of scope.</div></div></div>
+  </div>
+
+  <div class="flex min-h-0 flex-1">
+    <!-- tools -->
+    <div class="flex min-w-0 flex-1 flex-col">
+      <div class="toolbar shrink-0">
+        <span class="font-semibold">Tools</span><span class="count">14</span>
+        <div class="input-group ml-2 w-48"><i data-icon="search"></i><span class="truncate text-subtle-foreground">Filter tools</span></div>
+        <div class="segmented"><span class="is-active">All</span><span>Read only 10</span><span>Remote read 3</span><span>Needs approval 1</span></div>
+        <span class="flex-1"></span>
+        <span class="num text-xs whitespace-nowrap text-muted-foreground">58 calls today</span>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto bg-card" data-scroll>
+        <table class="tbl tbl-compact">
+          <thead><tr><th>Tool</th><th>What it does</th><th class="w-[136px]">Access</th><th class="w-[56px] text-right!">Today</th><th class="w-[44px]">On</th></tr></thead>
+          <tbody id="tools"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- right column -->
+    <div class="w-[404px] shrink-0 overflow-auto border-l bg-card" data-scroll>
+      <div class="border-b p-3">
+        <div class="mb-2 flex items-center gap-2"><span class="overline">Proposed by AI, awaiting approval</span><span class="count count-agent">1</span></div>
+        <div class="rounded-md border border-agent-border bg-agent-subtle p-2.5">
+          <div class="flex items-center gap-2 whitespace-nowrap"><span class="mono text-xs text-muted-foreground">A-0412</span><span class="badge badge-danger">High risk</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">18 min ago</span></div>
+          <div class="mt-1 font-medium">Disable 12 stale computer accounts</div>
+          <div class="text-xs text-muted-foreground"><span class="mono">propose_management_task</span> · corp.example · 2 targets changed since proposed</div>
+          <div class="mt-2 flex items-center gap-2">
+            <a class="btn btn-primary btn-sm" href="tasks.html?view=approvals"><i data-icon="stamp"></i>Review</a>
+            <button class="btn btn-outline btn-sm">Reject</button>
+            <span class="flex-1"></span>
+            <span class="flex items-center gap-1 text-xs text-warning"><i data-icon="hourglass" class="size-3!"></i>3 h 42 min left</span>
+          </div>
+        </div>
+        <div class="mt-2 text-xs text-muted-foreground">Approval happens in Tasks, never from the agent's side. The agent is told only “pending”, “approved” or “rejected”.</div>
+        <div class="mt-3 flex flex-col gap-1.5 text-xs">
+          <div class="flex items-center gap-2"><i data-icon="x" class="size-3.5! text-danger"></i><span class="min-w-0 flex-1 truncate">A-0407 Stop service WinDefend on 6 hosts</span><span class="text-muted-foreground">rejected 09:40</span></div>
+          <div class="flex items-center gap-2"><i data-icon="check" class="size-3.5! text-success"></i><span class="min-w-0 flex-1 truncate">A-0398 Add description to 4 computers</span><span class="text-muted-foreground">approved 27 Nov</span></div>
+          <div class="flex items-center gap-2"><i data-icon="timer-off" class="size-3.5! text-muted-foreground"></i><span class="min-w-0 flex-1 truncate">A-0406 Move 3 computers to OU=Quarantine</span><span class="text-muted-foreground">expired 27 Nov</span></div>
+        </div>
+      </div>
+
+      <div class="border-b p-3">
+        <div class="overline mb-2">Connected clients</div>
+        <div class="flex items-start gap-2.5">
+          <div class="flex size-8 shrink-0 items-center justify-center rounded-md bg-agent-subtle text-agent"><i data-icon="bot"></i></div>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2"><span class="font-medium">claude-desktop</span><span class="badge badge-success"><span class="dot dot-success"></span>Connected</span></div>
+            <div class="text-xs text-muted-foreground">Streamable HTTP · token <span class="mono">tad_…9c2e</span> · since 13:40 · 58 calls</div>
+          </div>
+          <button class="btn btn-outline btn-sm">Disconnect</button>
+        </div>
+        <div class="well mono mt-2.5 px-2.5 py-1.5 text-xs leading-5 whitespace-pre">{ "mcpServers": { "touchad": {
+  "url": "http://127.0.0.1:8765/mcp",
+  "headers": { "Authorization": "Bearer ••••••" }
+} } }</div>
+        <div class="mt-2 flex items-center gap-2">
+          <button class="btn btn-outline btn-sm"><i data-icon="plus"></i>New client token</button>
+          <button class="btn btn-ghost btn-sm"><i data-icon="rotate-cw"></i>Rotate</button>
+        </div>
+      </div>
+
+      <div class="p-3">
+        <div class="overline mb-2">Limits</div>
+        <div class="flex flex-col gap-2.5">
+          <div class="flex items-center gap-2"><span class="flex-1">Agents use credential</span><span class="select"><span class="mono text-xs">svc-touchad-ro</span><i data-icon="chevron-down"></i></span></div>
+          <div class="flex items-center gap-2"><span class="flex-1">Calls per minute</span><span class="input num flex w-20 items-center">60</span></div>
+          <div class="flex items-center gap-2"><span class="flex-1">Objects returned per call</span><span class="input num flex w-20 items-center">500</span></div>
+          <div class="flex items-center gap-2"><span class="flex-1">Proposals expire after</span><span class="select"><span>4 hours</span><i data-icon="chevron-down"></i></span></div>
+          <div class="flex items-center gap-2"><span class="flex-1">Remote read tools allowed for this token</span><span class="num">1 of 3</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+(function () {
+  var ic = function (name, cls) { return '<i data-icon="' + name + '"' + (cls ? ' class="' + cls + '"' : "") + "></i>"; };
+  var acc = {
+    ro: '<span class="badge">' + ic("eye") + "Read only</span>",
+    ap: '<span class="badge badge-warning">' + ic("stamp") + "Needs approval</span>",
+    rr: '<span class="badge badge-info">' + ic("log-in") + "Remote read</span>",
+  };
+  var sw = function (on, locked) { return '<span class="switch' + (on ? " is-on" : "") + (locked ? " opacity-50" : "") + '"></span>'; };
+  var group = function (name, note) { return '<tr class="bg-sunken"><td colspan="5" class="py-1!"><span class="overline">' + name + '</span><span class="ml-2 text-xs text-muted-foreground">' + note + "</span></td></tr>"; };
+  var row = function (t) {
+    var off = t[2] === "rr" && !t[4];
+    return '<tr class="' + (t[5] ? "is-selected" : "") + '"><td class="whitespace-nowrap"><span class="mono text-xs font-medium' + (off ? " text-muted-foreground" : "") + '">' + t[0] + '</span></td><td class="max-w-0 w-full truncate text-muted-foreground">' + t[1] + "</td><td>" + acc[t[2]] + '</td><td class="num text-right text-muted-foreground">' + t[3] + "</td><td>" + sw(!off) + "</td></tr>";
+  };
+  document.getElementById("tools").innerHTML =
+    group("Read", "local database and LDAP only · never connects to a host") +
+    [
+      ["list_domains", "Domains in the projects this token is bound to", "ro", 2],
+      ["get_domain_info", "Base DN, forest, domain controllers, functional level", "ro", 4],
+      ["search_ldap", "Run an LDAP filter under a base DN, paged", "ro", 21],
+      ["list_domain_users", "Users with account state and last logon", "ro", 5],
+      ["list_domain_computers", "Computers with directory and observed state", "ro", 9],
+      ["list_domain_groups", "Groups with scope, type and member count", "ro", 3],
+      ["get_host_info", "What the inventory already holds for one host", "ro", 6],
+      ["list_tasks", "Tasks and proposals this client created", "ro", 2],
+      ["get_task_result", "Status and per-target result of one task", "ro", 1],
+    ].map(row).join("") +
+    group("Probe", "ports and protocol handshake · no sign-in, nothing runs") +
+    [["check_management_status", "Probe WinRM, SSH and SMB on hosts in the allow list", "ro", 2]].map(row).join("") +
+    group("Remote read", "signs in to the host and runs a fixed built-in query · off by default for each token") +
+    [
+      ["list_host_services", "Services on one host", "rr", "—", 0],
+      ["list_host_processes", "Processes on one host", "rr", "—", 0],
+      ["get_event_logs", "Event log entries by log, time range and event ID", "rr", 2, 1],
+    ].map(row).join("") +
+    group("Propose", "writes nothing to the directory or to a host") +
+    [["propose_management_task", "Describe a task for a person to review and approve", "ap", 1, 1, 1]].map(row).join("") +
+    '<tr><td colspan="5" class="text-xs text-muted-foreground">' + ic("lock-keyhole", "mr-1.5 inline size-3.5! align-[-2px]") + "No tool executes anything. Sensitive attribute values are removed from every result. These cannot be switched on.</td></tr>";
+})();
+</script>
+<script src="assets/icons.js"></script>
+<script src="assets/shell.js"></script>
+</body>
+</html>

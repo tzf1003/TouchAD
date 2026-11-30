@@ -234,8 +234,8 @@
       '<div class="menu fixed top-[38px] right-[150px] z-50 w-[340px] p-3 win:right-[290px]">' +
       '<div class="hidden ro:block"><div class="flex items-center gap-2 font-semibold">' + icon("lock") + "Workspace is read-only</div>" +
       '<p class="mt-1 text-sm text-muted-foreground">Directory writes, remote commands, file changes and service control are locked. Queries, exports and diagnostics still work.</p>' +
-      '<div class="mt-3 flex items-center gap-2"><div class="select flex-1"><span>Enable for 60 minutes</span>' + icon("chevron-down") + '</div><button class="btn btn-primary" data-set-mode="rw">Enable write mode</button></div>' +
-      '<p class="mt-2 text-xs text-subtle-foreground">Requires your OS password. Recorded in the audit log.</p></div>' +
+      '<div class="mt-3 flex items-center gap-2"><div class="select flex-1"><span>Enable for 45 minutes</span>' + icon("chevron-down") + '</div><button class="btn btn-primary" data-set-mode="rw">Enable write mode</button></div>' +
+      '<p class="mt-2 text-xs text-subtle-foreground">Confirmed in a system dialog. Recorded in the audit log.</p></div>' +
       '<div class="ro:hidden"><div class="flex items-center gap-2 font-semibold text-warning">' + icon("lock-open") + 'Write mode enabled<span class="num ml-auto font-medium">42:10 left</span></div>' +
       '<p class="mt-1 text-sm text-muted-foreground">Changes to the directory and to remote hosts are allowed for this project. High-risk actions still require confirmation or approval.</p>' +
       '<div class="mt-3 flex justify-end gap-2"><button class="btn btn-outline">Extend 30 min</button><button class="btn btn-outline" data-set-mode="ro">' + icon("lock") + "Return to read-only</button></div></div>" +

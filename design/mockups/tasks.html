@@ -111,14 +111,14 @@
         <div class="border-y bg-selection px-3 py-2.5 shadow-[inset_2px_0_0_var(--primary)]">
           <div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">A-0412</span><span class="badge badge-agent"><i data-icon="bot"></i>AI proposal</span><span class="badge badge-danger">High risk</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">18 min ago</span></div>
           <div class="mt-1 font-medium">Disable 12 stale computer accounts</div>
-          <div class="text-xs text-muted-foreground">claude-desktop via MCP · <span class="mono">directory.disable_accounts</span> · corp.example</div>
+          <div class="text-xs text-muted-foreground">claude-desktop via MCP · <span class="mono">propose_management_task</span> · corp.example</div>
           <div class="mt-1.5 flex items-center gap-1.5 text-xs text-warning"><i data-icon="hourglass" class="size-3!"></i>Expires in 3 h 42 min, then it is dropped</div>
         </div>
         <div class="overline px-3 pt-4 pb-1.5">Your requests, waiting on someone else</div>
         <div class="border-y px-3 py-2.5">
           <div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">A-0413</span><span class="badge badge-danger">High risk</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">4 min ago</span></div>
           <div class="mt-1 font-medium">Restart computer <span class="mono">FIN-WS-0142</span></div>
-          <div class="text-xs text-muted-foreground">You · from terminal session S-0418 · <span class="mono">Restart-Computer -Force</span></div>
+          <div class="text-xs text-muted-foreground">You · from terminal S-0418 · <span class="mono whitespace-nowrap">Restart-Computer -Force</span></div>
           <div class="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground"><i data-icon="user-round" class="size-3!"></i>Waiting on m.chen or j.alvarez · you cannot approve your own request</div>
         </div>
         <div class="border-b px-3 py-2.5">
@@ -210,8 +210,8 @@
             <div class="card">
               <div class="card-header"><span class="card-title">Agent context</span></div>
               <dl class="dl p-3">
-                <dt>Client</dt><dd>claude-desktop <span class="text-muted-foreground">· stdio</span></dd>
-                <dt>Tool</dt><dd class="mono text-xs break-all whitespace-normal!">directory.disable_accounts</dd>
+                <dt>Client</dt><dd>claude-desktop <span class="text-muted-foreground">· HTTP</span></dd>
+                <dt>Tool</dt><dd class="mono text-xs" title="propose_management_task">propose_management_task</dd>
                 <dt>Earlier reads</dt><dd>7 in this session <a class="text-link" href="audit-logs.html">view</a></dd>
                 <dt>Prior proposals</dt><dd>4 approved · 1 rejected</dd>
               </dl>
@@ -231,7 +231,8 @@
 
       <!-- decision bar -->
       <div class="flex shrink-0 items-center gap-2 border-t bg-card px-4 py-2.5">
-        <div class="input flex min-w-0 flex-1 items-center text-subtle-foreground">Add a note for the audit record (required when rejecting)</div>
+        <div class="input flex min-w-0 flex-1 items-center text-subtle-foreground"><span class="truncate">Note (required to reject)</span></div>
+        <span class="text-xs whitespace-nowrap text-muted-foreground" title="The approval itself is given in a system dialog that shows the same summary. The page cannot answer it.">Approving opens a system dialog</span>
         <button class="btn btn-outline"><i data-icon="x"></i>Reject</button>
         <button class="btn btn-outline"><i data-icon="pencil"></i>Edit, then approve</button>
         <button class="btn btn-primary" data-write><i data-icon="check"></i>Approve and run on 10</button>
@@ -361,7 +362,7 @@
         <div class="mt-1 text-xs text-muted-foreground">Typing the count stops a stale selection from being confirmed by habit. Enter does nothing until it matches.</div>
       </div>
 
-      <div class="callout callout-warning mt-3"><i data-icon="stamp"></i><div><b class="font-medium">This does not run yet.</b> Confirming sends it to m.chen or j.alvarez for approval. You cannot approve your own request, and the approval expires after 4 hours.</div></div>
+      <div class="callout callout-warning mt-3"><i data-icon="stamp"></i><div><b class="font-medium">This does not run yet.</b> TouchAD asks once more in a system dialog, then sends it to m.chen or j.alvarez for approval. The approval expires after 4 hours.</div></div>
     </div>
     <div class="dialog-footer">
       <span class="text-xs whitespace-nowrap text-muted-foreground">Recorded as a.morgan · 28 Nov 14:07</span>
@@ -450,12 +451,12 @@
   /* ---- approval targets ---- */
   var at = [
     ["FIN-WS-0098", "Finance", "211 d ago", "dir", "", 1],
-    ["FIN-WS-0101", "Finance", "3 d ago", "on", "Logged on since proposed", 0, "warn"],
+    ["FIN-WS-0101", "Finance", "3 d ago", "on", "Logged on 3 d ago", 0, "warn"],
     ["FIN-WS-0104", "Finance", "198 d ago", "dir", "", 1],
     ["HR-WS-0031", "HR", "240 d ago", "dir", "", 1],
     ["HR-WS-0044", "HR", "187 d ago", "off", "", 1],
     ["ENG-WS-0212", "Engineering", "402 d ago", "dir", "", 1],
-    ["ENG-WS-0219", "Engineering", "196 d ago", "dir", "Now in Wks-Kiosk-Exempt", 0, "warn"],
+    ["ENG-WS-0219", "Engineering", "196 d ago", "dir", "Moved to another OU", 0, "warn"],
     ["KIOSK-07", "Kiosks", "365 d ago", "dir", "", 1],
   ];
   var obs = { dir: '<span class="flex items-center gap-1.5 text-muted-foreground"><span class="dot dot-hollow"></span>Directory only</span>', on: '<span class="flex items-center gap-1.5"><span class="dot dot-success"></span>Online</span>', off: '<span class="flex items-center gap-1.5 text-muted-foreground"><span class="dot"></span>Offline</span>' };

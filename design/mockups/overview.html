@@ -58,7 +58,7 @@
       <a class="card block p-3 hover:border-border-strong" href="tasks.html?view=approvals">
         <div class="flex items-center gap-1.5 text-xs text-muted-foreground"><i data-icon="inbox" class="size-3.5!"></i>Pending approvals</div>
         <div class="mt-1 text-2xl font-semibold">3</div>
-        <div class="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"><span class="dot dot-agent"></span>2 proposed by an AI agent</div>
+        <div class="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"><span class="dot dot-agent"></span>1 proposed by an AI agent</div>
       </a>
     </div>
 
@@ -166,17 +166,17 @@
             <div class="px-3 py-2.5">
               <div class="flex items-center gap-2"><span class="font-medium">Disable 12 stale computer accounts</span><span class="badge badge-danger ml-auto">High risk</span></div>
               <div class="mono mt-0.5 truncate text-muted-foreground">OU=Workstations,DC=corp,DC=example</div>
-              <div class="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground"><span class="badge badge-agent"><i data-icon="bot"></i>claude-desktop</span>4 min ago<span class="flex-1"></span><a class="btn btn-outline btn-sm" href="tasks.html?view=approvals">Review</a></div>
+              <div class="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground"><span class="badge badge-agent"><i data-icon="bot"></i>claude-desktop</span>18 min ago<span class="flex-1"></span><a class="btn btn-outline btn-sm" href="tasks.html?view=approvals">Review</a></div>
             </div>
             <div class="px-3 py-2.5">
-              <div class="flex items-center gap-2"><span class="font-medium">Reset password for svc-backup</span><span class="badge badge-danger ml-auto">High risk</span></div>
-              <div class="mono mt-0.5 truncate text-muted-foreground">CN=svc-backup,OU=Service Accounts,DC=corp,DC=example</div>
-              <div class="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground"><span class="badge badge-agent"><i data-icon="bot"></i>claude-desktop</span>11 min ago<span class="flex-1"></span><a class="btn btn-outline btn-sm" href="tasks.html?view=approvals">Review</a></div>
+              <div class="flex items-center gap-2"><span class="font-medium">Restart computer FIN-WS-0142</span><span class="badge badge-danger ml-auto">High risk</span></div>
+              <div class="mono mt-0.5 truncate text-muted-foreground">Restart-Computer -Force · from terminal S-0418</div>
+              <div class="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground"><span class="badge"><i data-icon="user-round"></i>a.morgan</span>4 min ago · waiting on m.chen<span class="flex-1"></span><a class="btn btn-outline btn-sm" href="tasks.html?view=approvals">Open</a></div>
             </div>
             <div class="px-3 py-2.5">
-              <div class="flex items-center gap-2"><span class="font-medium">Add j.reyes to Domain Admins</span><span class="badge badge-danger ml-auto">High risk</span></div>
-              <div class="mono mt-0.5 truncate text-muted-foreground">CN=Domain Admins,CN=Users,DC=corp,DC=example</div>
-              <div class="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground"><span class="badge"><i data-icon="user-round"></i>m.chen</span>26 min ago · needs 2nd operator<span class="flex-1"></span><a class="btn btn-outline btn-sm" href="tasks.html?view=approvals">Review</a></div>
+              <div class="flex items-center gap-2"><span class="font-medium">Upload hotfix-rollup.msu to FIN-WS-0142</span><span class="badge badge-warning ml-auto">Medium risk</span></div>
+              <div class="mono mt-0.5 truncate text-muted-foreground">C:\Windows\Temp · executable · 318 MB</div>
+              <div class="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground"><span class="badge"><i data-icon="user-round"></i>a.morgan</span>17 min ago · waiting on m.chen<span class="flex-1"></span><a class="btn btn-outline btn-sm" href="tasks.html?view=approvals">Open</a></div>
             </div>
           </div>
         </div>
@@ -196,7 +196,7 @@
           </div>
           <div class="divide-y text-sm">
             <div class="flex items-start gap-2 px-3 py-2"><i data-icon="shield-x" class="mt-0.5 size-3.5! text-danger"></i><div class="min-w-0 flex-1"><div class="truncate">Blocked: target outside the authorised scope</div><div class="mono truncate text-muted-foreground">a.morgan → DEV-07.lab.example · Stop-Service</div></div><span class="num text-xs text-subtle-foreground">14:02</span></div>
-            <div class="flex items-start gap-2 px-3 py-2"><i data-icon="shield-x" class="mt-0.5 size-3.5! text-danger"></i><div class="min-w-0 flex-1"><div class="truncate">Blocked: write attempted in read-only mode</div><div class="mono truncate text-muted-foreground">claude-desktop → ldap.modify · CN=j.reyes</div></div><span class="num text-xs text-subtle-foreground">13:47</span></div>
+            <div class="flex items-start gap-2 px-3 py-2"><i data-icon="shield-x" class="mt-0.5 size-3.5! text-danger"></i><div class="min-w-0 flex-1"><div class="truncate">Refused: filter names a sensitive attribute</div><div class="mono truncate text-muted-foreground">claude-desktop → search_ldap · ms-Mcs-AdmPwd</div></div><span class="num text-xs text-subtle-foreground">13:47</span></div>
             <div class="flex items-start gap-2 px-3 py-2"><i data-icon="key-round" class="mt-0.5 size-3.5! text-muted-foreground"></i><div class="min-w-0 flex-1"><div class="truncate">Credential used for remote session</div><div class="mono truncate text-muted-foreground">CORP\t0-a.morgan → FIN-WS-0142 · WinRM</div></div><span class="num text-xs text-subtle-foreground">13:31</span></div>
             <div class="flex items-start gap-2 px-3 py-2"><i data-icon="pencil" class="mt-0.5 size-3.5! text-muted-foreground"></i><div class="min-w-0 flex-1"><div class="truncate">Attribute changed: <span class="mono">description</span></div><div class="mono truncate text-muted-foreground">m.chen → CN=SRV-APP-07,OU=Servers</div></div><span class="num text-xs text-subtle-foreground">12:58</span></div>
           </div>

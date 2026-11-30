@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audit Logs · TouchAD</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-nav="audit">
+<main id="page" class="flex min-h-0 flex-1 flex-col">
+  <div class="page-header">
+    <h1 class="page-title">Audit Logs</h1>
+    <span class="flex items-center gap-1.5 text-sm whitespace-nowrap text-muted-foreground"><i data-icon="shield-check" class="size-3.5! text-success"></i>Hash chain intact · verified 14:05 · 18,204 records</span>
+    <span class="flex-1"></span>
+    <button class="btn btn-ghost"><i data-icon="fingerprint"></i>Verify chain</button>
+    <button class="btn btn-outline"><i data-icon="download"></i>Export</button>
+  </div>
+
+  <!-- summary strip -->
+  <div class="grid shrink-0 grid-cols-5 divide-x border-b bg-card text-sm">
+    <div class="px-4 py-2"><div class="text-xs text-muted-foreground">Today</div><div class="flex items-baseline gap-1.5"><span class="num text-lg font-semibold">412</span><span class="text-xs text-muted-foreground">records</span></div></div>
+    <div class="px-4 py-2"><div class="text-xs text-muted-foreground">Writes</div><div class="flex items-baseline gap-1.5"><span class="num text-lg font-semibold">37</span><span class="text-xs text-muted-foreground">9 directory · 28 remote</span></div></div>
+    <div class="px-4 py-2"><div class="text-xs text-muted-foreground">High risk</div><div class="flex items-baseline gap-1.5"><span class="num text-lg font-semibold">4</span><span class="text-xs text-muted-foreground">all approved by a second operator</span></div></div>
+    <div class="px-4 py-2"><div class="text-xs text-muted-foreground">Denied or blocked</div><div class="flex items-baseline gap-1.5"><span class="num text-lg font-semibold">6</span><span class="truncate text-xs text-muted-foreground">3 scope · 2 read-only · 1 rejected</span></div></div>
+    <div class="px-4 py-2"><div class="text-xs text-muted-foreground">By AI agent</div><div class="flex items-baseline gap-1.5"><span class="num text-lg font-semibold">58</span><span class="text-xs text-muted-foreground">57 reads · 1 proposal</span></div></div>
+  </div>
+
+  <div class="flex min-h-0 flex-1">
+    <div class="flex min-w-0 flex-1 flex-col">
+      <div class="toolbar shrink-0">
+        <div class="input-group min-w-0 flex-1"><i data-icon="search"></i><span class="mono truncate text-xs">actor:* target:"FIN-WS-0142"</span><span class="flex-1"></span><i data-icon="x" class="size-3.5!"></i></div>
+        <span class="select"><i data-icon="calendar" class="size-3.5! text-muted-foreground"></i><span>Today</span><i data-icon="chevron-down"></i></span>
+        <div class="segmented"><span class="is-active">All</span><span>Writes</span><span>Denied</span><span><i data-icon="bot" class="size-3!"></i>AI</span></div>
+        <button class="btn btn-ghost btn-sm"><i data-icon="sliders-horizontal"></i>Filters</button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto bg-card" data-scroll>
+        <table class="tbl tbl-compact">
+          <thead><tr><th class="w-[76px]">Time</th><th class="w-[132px]">Actor</th><th>Action</th><th class="w-[150px]">Target</th><th class="w-[104px]">Result</th><th class="w-[84px]">Via</th></tr></thead>
+          <tbody id="log"></tbody>
+        </table>
+      </div>
+      <div class="flex h-8 shrink-0 items-center gap-3 border-t bg-card px-3 text-xs text-muted-foreground">
+        <span class="num">23 of 412 match</span><span class="flex-1"></span>
+        <span>Kept 365 days · stored locally, append-only</span>
+      </div>
+    </div>
+
+    <!-- record detail -->
+    <div class="flex w-[420px] shrink-0 flex-col border-l bg-card">
+      <div class="shrink-0 border-b px-3 py-2.5">
+        <div class="flex items-center gap-2 whitespace-nowrap"><span class="mono text-xs text-muted-foreground">#18197</span><span class="font-semibold">Process ended</span><span class="badge badge-success"><i data-icon="check"></i>Succeeded</span><span class="badge badge-warning">Medium risk</span><span class="flex-1"></span><button class="btn btn-ghost btn-icon btn-sm"><i data-icon="copy"></i></button></div>
+        <div class="mt-0.5 text-xs text-muted-foreground">28 Nov 2026 13:52:07.418 UTC+0 · recorded before the command was sent, completed 0.3 s later</div>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto" data-scroll>
+        <div class="border-b p-3">
+          <dl class="dl">
+            <dt>Who</dt><dd>a.morgan <span class="text-muted-foreground">· operator on this workstation</span></dd>
+            <dt>Acted as</dt><dd class="mono">CORP\t0-a.morgan</dd>
+            <dt>On</dt><dd><a class="text-link mono" href="computer-detail.html">FIN-WS-0142</a> <span class="text-muted-foreground">· 10.20.31.142</span></dd>
+            <dt>Via</dt><dd>Processes tab · WinRM 5986</dd>
+            <dt>Project</dt><dd>Q4 Red Team Exercise <span class="text-muted-foreground">· ROE-2026-041</span></dd>
+            <dt>Scope rule</dt><dd><span class="tag mono">OU=Workstations</span> <span class="text-muted-foreground">matched</span></dd>
+            <dt>Confirmation</dt><dd>Dialog, confirmed 13:52:05</dd>
+          </dl>
+        </div>
+        <div class="border-b p-3">
+          <div class="overline mb-1.5">What was sent</div>
+          <div class="well mono px-2.5 py-1.5 text-xs">Stop-Process -Id 7312 -Force</div>
+          <div class="overline mt-3 mb-1.5">Outcome</div>
+          <div class="mono text-xs leading-5">
+            <div class="-mx-3 bg-danger-subtle px-3 text-danger">- PID 7312  excel.exe  CORP\d.whitfield  412 MB</div>
+            <div class="text-muted-foreground">exit 0 · process no longer listed at 13:52:08</div>
+          </div>
+        </div>
+        <div class="border-b p-3">
+          <div class="overline mb-1.5">Linked records</div>
+          <div class="flex flex-col gap-1.5 text-sm">
+            <div class="flex items-center gap-2"><i data-icon="square-terminal" class="size-3.5! text-muted-foreground"></i><span class="min-w-0 flex-1 truncate">Session S-0418, recording 00:14:22</span><a class="text-link text-xs" href="computer-detail.html?view=terminal">Replay</a></div>
+            <div class="flex items-center gap-2"><i data-icon="file-clock" class="size-3.5! text-muted-foreground"></i><span class="min-w-0 flex-1 truncate">#18196 Process list read, 13:51:40</span><a class="text-link text-xs">Open</a></div>
+            <div class="flex items-center gap-2"><i data-icon="file-clock" class="size-3.5! text-muted-foreground"></i><span class="min-w-0 flex-1 truncate">#18190 Write mode enabled for 45 min, 13:49:12</span><a class="text-link text-xs">Open</a></div>
+          </div>
+        </div>
+        <div class="p-3">
+          <div class="overline mb-1.5">Integrity</div>
+          <dl class="dl">
+            <dt>Record hash</dt><dd class="mono text-xs">9f2c41a7…e03b5d18</dd>
+            <dt>Previous</dt><dd class="mono text-xs">71be0c2d…4a96f0c3 <span class="font-sans text-muted-foreground">#18196</span></dd>
+            <dt>Chain</dt><dd class="flex items-center gap-1.5"><i data-icon="check" class="size-3.5! text-success"></i>Links verified to #1</dd>
+          </dl>
+          <div class="mt-2 text-xs text-muted-foreground">Records cannot be edited or deleted from the app. Secrets and file contents are never written to the log.</div>
+        </div>
+      </div>
+      <div class="flex shrink-0 items-center gap-2 border-t px-3 py-2">
+        <button class="btn btn-outline btn-sm"><i data-icon="braces"></i>Raw JSON</button>
+        <button class="btn btn-outline btn-sm"><i data-icon="filter"></i>Same target</button>
+        <button class="btn btn-outline btn-sm"><i data-icon="filter"></i>Same actor</button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+(function () {
+  var ic = function (name, cls) { return '<i data-icon="' + name + '"' + (cls ? ' class="' + cls + '"' : "") + "></i>"; };
+  var op = function (n) { return '<span class="flex items-center gap-1.5">' + ic("user-round", "size-3.5! text-muted-foreground") + n + "</span>"; };
+  var ai = '<span class="flex items-center gap-1.5 text-agent">' + ic("bot", "size-3.5!") + "claude-desktop</span>";
+  var sys = '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("cog", "size-3.5!") + "System</span>";
+  var res = {
+    ok: '<span class="flex items-center gap-1.5">' + ic("check", "size-3.5! text-success") + "Succeeded</span>",
+    fail: '<span class="flex items-center gap-1.5 text-danger">' + ic("x", "size-3.5!") + "Failed</span>",
+    deny: '<span class="flex items-center gap-1.5 text-danger">' + ic("ban", "size-3.5!") + "Blocked</span>",
+    held: '<span class="flex items-center gap-1.5 text-warning">' + ic("hourglass", "size-3.5!") + "Held</span>",
+    rej: '<span class="flex items-center gap-1.5 text-danger">' + ic("x", "size-3.5!") + "Rejected</span>",
+    read: '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("eye", "size-3.5!") + "Read</span>",
+  };
+  var hi = '<span class="badge badge-danger ml-1.5">High</span>';
+  var rows = [
+    ["14:07:02", op("a.morgan"), "Approval requested: restart 22 computers" + hi, "22 computers", "held", "Tasks"],
+    ["14:06:35", sys, "Task T-2291 target failed: service start, exit 1067", "FIN-WS-0144", "fail", "Task"],
+    ["14:06:12", sys, "Approval A-0412 targets re-resolved, 2 changed", "12 objects", "ok", "Policy"],
+    ["14:04:12", op("a.morgan"), "Task T-2291 started: restart service Spooler", "38 computers", "ok", "Tasks"],
+    ["14:03:02", op("a.morgan"), "Command held before sending: Restart-Computer -Force" + hi, "FIN-WS-0142", "held", "Terminal"],
+    ["13:57:44", ai, "Tool call inventory.list_computers (ou=Workstations)", "146 objects", "read", "MCP"],
+    ["13:52:07", op("a.morgan"), "Process ended: excel.exe, PID 7312", "FIN-WS-0142", "ok", "WinRM", 1],
+    ["13:51:40", op("a.morgan"), "Process list read", "FIN-WS-0142", "read", "WinRM"],
+    ["13:50:31", op("a.morgan"), "File downloaded: C:\\Logs\\setup.log, 84 KB", "FIN-WS-0142", "ok", "SMB"],
+    ["13:49:12", op("a.morgan"), "Write mode enabled for 45 min", "This workstation", "ok", "Shell"],
+    ["13:48:20", ai, "Proposal A-0412: disable 12 computer accounts" + hi, "12 objects", "held", "MCP"],
+    ["13:47:55", ai, "Tool call search_ldap (lastLogonTimestamp)", "corp.example", "read", "MCP"],
+    ["13:41:09", op("m.chen"), "Attribute changed: description", "FIN-WS-0142", "ok", "LDAP"],
+    ["13:35:18", op("m.chen"), "Task T-2288 completed: query local administrators", "38 computers", "ok", "Tasks"],
+    ["13:22:40", op("a.morgan"), "Terminal session S-0418 opened, PowerShell", "FIN-WS-0142", "ok", "WinRM"],
+    ["12:58:03", op("m.chen"), "Service start type set to Disabled: RemoteRegistry", "12 computers", "fail", "Tasks"],
+    ["12:21:36", op("a.morgan"), "LDAP bind failed: invalid credentials (49, data 52e)", "lab.example", "fail", "LDAP"],
+    ["11:14:50", op("a.morgan"), "Remote command blocked: host is outside project scope", "FIN-LT-0007", "deny", "Policy"],
+    ["11:02:27", op("m.chen"), "Approval A-0409 approved: reset password" + hi, "svc-fin-ws-deploy", "ok", "Tasks"],
+    ["10:48:15", op("a.morgan"), "Credential used for bind, secret not shown", "t0-a.morgan", "ok", "Vault"],
+    ["09:40:11", op("a.morgan"), "Approval A-0407 rejected: stop WinDefend on 6 hosts", "6 computers", "rej", "Tasks"],
+    ["09:39:02", ai, "Proposal A-0407: stop service WinDefend" + hi, "6 computers", "held", "MCP"],
+    ["09:12:44", op("a.morgan"), "Attribute edit blocked: read-only mode", "FIN-WS-0098", "deny", "Policy"],
+    ["09:02:10", sys, "Application started, audit chain verified", "This workstation", "ok", "Shell"],
+  ];
+  document.getElementById("log").innerHTML = rows.map(function (r) {
+    return '<tr class="' + (r[6] ? "is-selected" : "") + '"><td class="num whitespace-nowrap text-muted-foreground">' + r[0] + '</td><td class="whitespace-nowrap">' + r[1] + '</td><td class="max-w-0 w-full truncate">' + r[2] + '</td><td class="mono whitespace-nowrap text-xs">' + r[3] + '</td><td class="whitespace-nowrap">' + res[r[4]] + '</td><td class="whitespace-nowrap text-muted-foreground">' + r[5] + "</td></tr>";
+  }).join("");
+})();
+</script>
+<script src="assets/icons.js"></script>
+<script src="assets/shell.js"></script>
+</body>
+</html>
