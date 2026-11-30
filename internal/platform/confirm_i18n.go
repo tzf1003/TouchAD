@@ -25,7 +25,7 @@ type confirmText struct {
 	targetsCount, targetsMore            string // Printf 模板：共 %d 项 / … 另有 %d 项
 	auditNote                            string
 	risks                                string // 风险项小节标题
-	riskLow, riskMedium, riskHigh        string
+	riskLow, riskHigh                    string
 }
 
 var confirmTexts = map[string]confirmText{
@@ -34,14 +34,14 @@ var confirmTexts = map[string]confirmText{
 		action: "操作：", actor: "发起者：", risk: "风险等级：", targets: "目标：", digest: "内容摘要：",
 		targetsCount: "共 %d 项", targetsMore: "… 另有 %d 项",
 		auditNote: "此操作会被写入审计日志。", risks: "风险项：",
-		riskLow: "低", riskMedium: "中", riskHigh: "高",
+		riskLow: "低", riskHigh: "高",
 	},
 	LangEN: {
 		title: "Confirm high-risk operation", cancel: "Cancel", confirm: "Confirm",
 		action: "Action: ", actor: "Initiated by: ", risk: "Risk level: ", targets: "Targets: ", digest: "Content digest: ",
 		targetsCount: "%d in total", targetsMore: "… and %d more",
 		auditNote: "This operation will be recorded in the audit log.", risks: "Risk items: ",
-		riskLow: "Low", riskMedium: "Medium", riskHigh: "High",
+		riskLow: "Low", riskHigh: "High",
 	},
 }
 
@@ -57,8 +57,6 @@ func (t confirmText) riskName(r access.Risk) string {
 	switch r {
 	case access.RiskLow:
 		return t.riskLow
-	case access.RiskMedium:
-		return t.riskMedium
 	case access.RiskHigh:
 		return t.riskHigh
 	}

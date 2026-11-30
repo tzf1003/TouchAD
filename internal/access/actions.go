@@ -5,20 +5,18 @@ type Risk string
 
 // 风险等级。
 const (
-	RiskLow    Risk = "low"
-	RiskMedium Risk = "medium"
-	RiskHigh   Risk = "high"
+	// RiskLow 是普通动作（含普通写）：经 Guard 判定与审计，但不弹确认框。
+	RiskLow Risk = "low"
+	// RiskHigh 是高风险动作：须 Go 侧原生确认框确认（负责人决定：风险只分这两级，没有「中」；
+	// 每个动作属于哪一级由注册表的 MinRisk 或调用方按内容升级决定）。
+	RiskHigh Risk = "high"
 )
 
 func (r Risk) rank() int {
-	switch r {
-	case RiskHigh:
-		return 3
-	case RiskMedium:
+	if r == RiskHigh {
 		return 2
-	default:
-		return 1
 	}
+	return 1
 }
 
 func maxRisk(a, b Risk) Risk {
@@ -70,6 +68,9 @@ const (
 	// 「审批人须不同于发起人」同理（不复用只读动作名，审计里要能区分）。
 	ActEnableDistinctApprover  = "access.enable_distinct_approver"
 	ActDisableDistinctApprover = "access.disable_distinct_approver"
+	// 「以只读启动」（默认开）：开启=收紧（低风险），关闭=放松（高风险，须原生确认）。
+	ActEnableStartReadOnly  = "access.enable_start_read_only"
+	ActDisableStartReadOnly = "access.disable_start_read_only"
 )
 
 // Phase 2 的动作：目录读取（#15）。
@@ -89,6 +90,15 @@ const (
 	ActDirectoryQueryRead = "directory.query_read"
 	ActDirectoryQuerySave = "directory.query_save"
 	ActDirectoryQueryDrop = "directory.query_delete"
+
+	// 目录写操作（#17）：均为写类且改变目标环境，受全局只读、域只读约束；默认低风险（普通写，不弹框），
+	// 由调用方按内容升级为高风险（删除含子树、移动 OU、改 userAccountControl、改特权组成员、adminCount、安全描述符、
+	// 写敏感属性等）后走 Go 侧原生确认。MCP 来源的高风险写一律拒绝，不弹框。
+	ActDirectoryAdd    = "directory.add"
+	ActDirectoryModify = "directory.modify"
+	ActDirectoryDelete = "directory.delete"
+	ActDirectoryMove   = "directory.move"
+	ActDirectoryRename = "directory.rename"
 )
 
 // DefaultActions 是 P1 的动作注册表。
@@ -97,14 +107,14 @@ func DefaultActions() map[string]ActionSpec {
 		ActDomainRead:          {MinRisk: RiskLow},
 		ActDomainCreate:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDomainUpdate:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActDomainDelete:        {Write: true, MinRisk: RiskMedium, AuditAllowed: true},
+		ActDomainDelete:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDomainTest:          {MinRisk: RiskLow, AuditAllowed: true}, // 连接测试：拨号但不改目标，记审计
 		ActDomainTLSPin:        {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActDomainTLSPinRefresh: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActCredentialRead:      {MinRisk: RiskLow},
 		ActCredentialCreate:    {Write: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActCredentialUpdate:    {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActCredentialDelete:    {Write: true, MinRisk: RiskMedium, AuditAllowed: true},
+		ActCredentialDelete:    {Write: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActSettingsRead:        {MinRisk: RiskLow},
 		// 白名单只含界面偏好（internal/service/settings），不含任何安全开关，故不受全局只读约束。
 		ActSettingsUpdate:  {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
@@ -115,6 +125,8 @@ func DefaultActions() map[string]ActionSpec {
 		// 审批约束的开关：收紧低风险，放松高风险；不受全局只读约束（否则只读下无法收紧）。
 		ActEnableDistinctApprover:  {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDisableDistinctApprover: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskHigh, AuditAllowed: true},
+		ActEnableStartReadOnly:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDisableStartReadOnly:    {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskHigh, AuditAllowed: true},
 		// 目录读取：只读，不受只读模式约束，不改目标环境。
 		ActDirectoryConnect:       {MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryRead:          {MinRisk: RiskLow},
@@ -124,5 +136,11 @@ func DefaultActions() map[string]ActionSpec {
 		ActDirectoryQueryRead:     {MinRisk: RiskLow},
 		ActDirectoryQuerySave:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryQueryDrop:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		// 目录写：写类 + 改变目标；风险由调用方按内容升级。
+		ActDirectoryAdd:    {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDirectoryModify: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDirectoryDelete: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDirectoryMove:   {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDirectoryRename: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
 	}
 }

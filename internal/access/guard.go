@@ -21,6 +21,9 @@ const SettingReadOnly = "sec.read_only"
 const (
 	SettingWriteUntil       = "sec.write_until"       // RFC3339：写模式截止时间
 	SettingDistinctApprover = "sec.distinct_approver" // 审批人须不同于发起人（单人模式默认关）
+	// SettingStartReadOnly：启动时丢弃尚未到期的写模式、一律以只读启动（负责人决定：默认开）。
+	// 只能经 Guard.SetStartReadOnly 修改（关闭它是高风险动作）；缺失或损坏一律按「开」处理（fail closed）。
+	SettingStartReadOnly = "sec.start_read_only"
 
 	DefaultWriteWindow = 45 * time.Minute
 	MinWriteWindow     = time.Minute
@@ -567,4 +570,78 @@ func (g *Guard) SetDistinctApprover(ctx context.Context, actor Actor, on bool) e
 		return fmt.Errorf("access: 已生效，但结果记录写入审计失败: %w", derr)
 	}
 	return werr
+}
+
+// StartReadOnly 报告是否「以只读启动」：默认开；值损坏按开处理。
+func (g *Guard) StartReadOnly(ctx context.Context) (bool, error) {
+	raw, err := g.st.Security().Get(ctx, SettingStartReadOnly)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	var b bool
+	if json.Unmarshal(raw, &b) != nil {
+		return true, nil
+	}
+	return b, nil
+}
+
+// SetStartReadOnly 设置「以只读启动」。开启（收紧）低风险；关闭（放松）高风险，须原生确认。
+func (g *Guard) SetStartReadOnly(ctx context.Context, actor Actor, on bool) error {
+	action, summary, summaryEN := ActEnableStartReadOnly, "开启「以只读启动」（每次启动都回到只读，不沿用上次未到期的写模式）", "Turn on “start read-only” (always start read-only; an unexpired write window is not carried over)"
+	var risks, risksEN []string
+	if !on {
+		action, summary = ActDisableStartReadOnly, "关闭「以只读启动」（应用重启后，未到期的写模式会继续有效）"
+		summaryEN = "Turn off “start read-only” (after a restart an unexpired write window stays in effect)"
+		risks = []string{"重启或崩溃恢复后不会自动回到只读，写模式截止前目录写操作仍会被允许"}
+		risksEN = []string{"After a restart or crash recovery the app will not fall back to read-only; directory writes stay allowed until the write window ends"}
+	}
+	gr, err := g.Check(ctx, Request{Actor: actor, Action: action, Summary: summary, SummaryEN: summaryEN, Risks: risks, RisksEN: risksEN,
+		TargetType: "setting", TargetID: SettingStartReadOnly, Detail: map[string]any{"start_read_only": on}})
+	if err != nil {
+		return err
+	}
+	b, _ := json.Marshal(on)
+	werr := g.st.Security().Set(ctx, SettingStartReadOnly, b)
+	if derr := gr.Done(ctx, werr, map[string]any{"start_read_only": on}); derr != nil && werr == nil {
+		return fmt.Errorf("access: 已生效，但结果记录写入审计失败: %w", derr)
+	}
+	return werr
+}
+
+// ApplyStartupPolicy 在应用启动时（App.WhenReady 之后）调用：若开启「以只读启动」且持久化的写模式尚未到期，
+// 则丢弃它、回到只读并以 system 身份写一条审计。返回是否发生了回落。
+func (g *Guard) ApplyStartupPolicy(ctx context.Context) (reverted bool, err error) {
+	on, err := g.StartReadOnly(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !on {
+		return false, nil
+	}
+	ro, _, err := g.writeState(ctx)
+	if err != nil {
+		return false, err
+	}
+	if ro {
+		// 已是只读（含已到期）：把持久化状态对齐，不写审计噪声。
+		raw, gerr := g.st.Security().Get(ctx, SettingReadOnly)
+		var persistedRO bool
+		if gerr == nil && json.Unmarshal(raw, &persistedRO) == nil && !persistedRO {
+			return g.ExpireWriteMode(ctx)
+		}
+		return false, nil
+	}
+	gr, err := g.Check(ctx, Request{Actor: System, Action: ActEnableReadOnly, Summary: "启动时丢弃未到期的写模式，以只读启动", SummaryEN: "Discard the unexpired write window at startup; start read-only",
+		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": true, "reason": "start_read_only"}})
+	if err != nil {
+		return false, err
+	}
+	werr := g.persistWriteMode(ctx, false, time.Time{})
+	if derr := gr.Done(ctx, werr, map[string]any{"enabled": true, "reason": "start_read_only"}); derr != nil && werr == nil {
+		return true, fmt.Errorf("access: 已回到只读，但结果记录写入审计失败: %w", derr)
+	}
+	return werr == nil, werr
 }

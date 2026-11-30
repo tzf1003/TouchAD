@@ -16,6 +16,7 @@ type AccessStateDTO struct {
 	ReadOnly         bool   `json:"readOnly"`             // 默认 true；写模式到期后回到 true
 	WriteUntil       string `json:"writeUntil,omitempty"` // RFC3339，仅可写时有值
 	DistinctApprover bool   `json:"distinctApprover"`
+	StartReadOnly    bool   `json:"startReadOnly"` // 以只读启动（默认 true）
 	DefaultMinutes   int    `json:"defaultMinutes"`
 	MaxMinutes       int    `json:"maxMinutes"`
 }
@@ -107,8 +108,21 @@ func (s *AccessService) SetDistinctApprover(ctx context.Context, on bool) (Acces
 	return s.State(ctx)
 }
 
+// SetStartReadOnly 设置「以只读启动」（开启=收紧低风险；关闭=放松高风险，系统原生确认框）。
+func (s *AccessService) SetStartReadOnly(ctx context.Context, on bool) (AccessStateDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return AccessStateDTO{}, err
+	}
+	if err := svc.SetStartReadOnly(ctx, a, on); err != nil {
+		return AccessStateDTO{}, s.m.Err(err)
+	}
+	BroadcastAccess(ctx, svc)
+	return s.State(ctx)
+}
+
 func toAccessState(st security.State) AccessStateDTO {
-	d := AccessStateDTO{ReadOnly: st.ReadOnly, DistinctApprover: st.DistinctApprover, DefaultMinutes: st.DefaultMinutes, MaxMinutes: st.MaxMinutes}
+	d := AccessStateDTO{ReadOnly: st.ReadOnly, DistinctApprover: st.DistinctApprover, StartReadOnly: st.StartReadOnly, DefaultMinutes: st.DefaultMinutes, MaxMinutes: st.MaxMinutes}
 	if st.WriteUntil != nil {
 		d.WriteUntil = st.WriteUntil.UTC().Format(time.RFC3339)
 	}
