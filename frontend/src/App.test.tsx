@@ -29,8 +29,8 @@ describe("应用外壳", () => {
 
   it("未到期页面注明所属 Phase", () => {
     state.runtime = true;
-    window.location.hash = "#/users";
+    window.location.hash = "#/remote-management";
     render(<App />);
-    expect(screen.getByText(/计划在 Phase 2 交付/)).toBeInTheDocument();
+    expect(screen.getByText(/计划在 Phase 3 交付/)).toBeInTheDocument();
   });
 });

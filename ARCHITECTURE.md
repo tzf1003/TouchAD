@@ -466,7 +466,7 @@ type StageResult struct {
 | `CredentialService` | P1 基础 / P5 完整 | `List()`、`Create(input)`、`Update(id, input)`、`Delete(id)`；P5：`Rotate`、范围与过期 | 永不返回明文 |
 | `AuditService` | P1 查询 / P5 导出 | `List(filter, offset, limit)`、`Verify()`（校验哈希链，断链时给出序号）；P5（#42）：`Export(filter)` | 查询本身不写审计，校验会留痕 |
 | `DirectoryService` | P2 | `Children`、`Entry`、`Search(…, out)`、`AddEntry`、`ModifyEntry`、`DeleteEntry`、`MoveEntry`、`ExportLDIF`、`ImportLDIF`、`Trusts(domainId)`、`ACL(domainId, dn)`、`GPOs(domainId)`（#20，只读已实现；ACL 为敏感读取动作 `directory.read_acl`，MCP 暂不暴露）、`SavedQueries`、`RevealSecret(dn, attr)` | 写操作必经 Guard 与审计；敏感属性默认遮蔽，查看经 Guard（§8.3） |
-| `UserService` / `ComputerService` / `GroupService` / `OUService` | P2 | `List`、`Get`、`Create`、`Update`、`Delete`、启停、重置密码、成员管理、移动 | 基于目录服务的类型化视图；重置/修改密码仅限加密连接（§6.1） |
+| `ObjectService`（原计划拆为 `UserService` / `ComputerService` / `GroupService` / `OUService`，实现合为一个按 `kind` 区分的类型化服务） | P2 | `List`、`Get`、`Create*`（用户/组/计算机/OU）、`Update`、`Delete`、`SetEnabled`、`Unlock`、`ResetPassword`/`ChangePassword`、`AddMembers`/`RemoveMembers`、`Move`、`Rename` | 基于目录服务的类型化视图，写入全部委托 `service/directory` 的写管线（Guard、两段式审计、写模式限时、乐观并发）；重置/修改密码仅限加密连接（§6.1），动作 `directory.reset_password`/`directory.change_password` 恒为高风险（原生确认）；类型化的移动与删除恒为高风险；计算机页列出的是目录账户，不是在线设备 |
 | `AssetService` | P3 | `List(filter)`、`Get`、`Sync(domainId, progress)`、`Import/Export`、`SetAuthorized`、`SetTags`、`SetNote`、`SetFavorite`、`Probe(ids, out)` | 区分 LDAP 计算机对象与实测在线设备；`Probe` 是手动探测，定时探测由服务内部调度（§6.4） |
 | `RemoteService` | P3/P4 | `Connect`、`Disconnect`、`Exec(…, out)`、`OpenTerminal(sessionId, opts, out)`、`TerminalWrite(termId, data)`、`TerminalResize(termId, cols, rows)`、`CloseTerminal(termId)`、`SystemInfo`、`Processes`、`Services`、`EventLogs`、`Files.*`、`Network`、`Disks` | 仅授权清单内设备 |
 | `TaskService` | P5 | `Create`、`Submit`、`Approve`、`Reject`、`Cancel`、`List`、`Get`、`StreamOutput(taskId, out)` | 队列、并发、超时、审批、目标清单确认；`Approve` 由原生确认框完成（§3.1） |
@@ -642,7 +642,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 凭据加密 | `secret`、`platform` | 1；5（完整化） | #5 #41 |
 | **域目录管理** | | | |
 | 目录树 | `service/directory`、LDAP Explorer | 2 | #15 #16 |
-| 用户/计算机/组/OU 管理 | `service/directory`、对应页面 | 2 | #18 |
+| 用户/计算机/组/OU 管理 | `service/directory`（`objects*.go`、`password.go`）、`ipc.ObjectService`、`frontend/src/pages/objects/` | 2 | #18 |
 | 属性查看与编辑 | `service/directory` | 2 | #16 #17 |
 | LDAP Filter 查询 | `service/directory` | 2 | #16 |
 | LDIF 导入导出 | `service/directory` | 2 | #19 |
