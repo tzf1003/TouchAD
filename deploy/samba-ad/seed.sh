@@ -36,7 +36,11 @@ st computer create SRV01 --computerou="OU=Servers,OU=Corp" --description="测试
 st user create svc-http "$PASS" --userou="OU=Users,OU=Corp"
 st spn add "HTTP/web.lab.touchad.test" svc-http
 
-# 额外灌入（Phase 2 #22）：若提供 SEED_EXTRA 脚本则执行
+# Phase 2 数据（#22）：大 OU、嵌套/大成员组、各种 OS 的计算机、GPO、委派账号、带值的机密属性。
+# 只在 dc-strict 上开启（SEED_PHASE2=1）；其余域控不需要，省下约 40 秒启动时间。
+if [ "${SEED_PHASE2:-}" = "1" ]; then /usr/local/bin/seed-phase2.sh "$BASEDN"; fi
+
+# 额外灌入：若提供 SEED_EXTRA 脚本则执行
 if [ -n "${SEED_EXTRA:-}" ] && [ -x "$SEED_EXTRA" ]; then "$SEED_EXTRA" "$BASEDN"; fi
 
 echo "seed done: $BASEDN"

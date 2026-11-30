@@ -17,7 +17,7 @@ RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "20";\nAcquire::https:
  && [ "$ok" = 1 ] \
  && rm -rf /var/lib/apt/lists/*
 
-COPY entrypoint.sh seed.sh gen-certs.sh rotate-cert.sh /usr/local/bin/
+COPY entrypoint.sh seed.sh seed-phase2.sh gen-certs.sh rotate-cert.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/*.sh && /usr/local/bin/gen-certs.sh
 
 VOLUME ["/var/lib/samba"]
