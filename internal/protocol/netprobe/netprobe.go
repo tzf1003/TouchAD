@@ -107,7 +107,7 @@ func classifyDNS(err error, host string) *diag.Error {
 func classifyDial(err error, addr string) *diag.Error {
 	var ne net.Error
 	switch {
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case isRefused(err):
 		return diag.New(diag.StageTCP, "net.tcp.refused", addr+" 拒绝连接", "端口未监听或被防火墙拒绝；确认端口与协议（389/636/3268/3269）", false, err)
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
 		return diag.New(diag.StageTCP, "net.tcp.timeout", "连接 "+addr+" 超时", "网络不通或被防火墙丢弃；检查路由、VPN 与防火墙", true, err)
@@ -117,4 +117,13 @@ func classifyDial(err error, addr string) *diag.Error {
 		return diag.New(diag.StageTCP, "net.tcp.unreachable", addr+" 不可达", "检查网络、路由与 VPN", true, err)
 	}
 	return diag.New(diag.StageTCP, "net.tcp.failed", "无法连接 "+addr, "检查网络与防火墙", true, err)
+}
+
+// wsaeConnRefused 是 Windows 的 WSAECONNREFUSED。Windows 上 Go 返回的是这个 Winsock 错误码，
+// 而不是 syscall.ECONNREFUSED，errors.Is 对不上；CI 的 windows-latest 上实测过这一点。
+const wsaeConnRefused syscall.Errno = 10061
+
+func isRefused(err error) bool {
+	var errno syscall.Errno
+	return errors.Is(err, syscall.ECONNREFUSED) || (errors.As(err, &errno) && errno == wsaeConnRefused)
 }
