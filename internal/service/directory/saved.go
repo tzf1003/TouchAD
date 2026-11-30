@@ -14,11 +14,17 @@ import (
 // 保存查询的错误码与上限。
 const (
 	CodeQueryNameTaken = "directory.query_name_taken"
-	maxQueryNameLen    = 100
-	maxQueryAttrs      = 200
-	maxQueryBaseDNLen  = 1024
-	maxQueryFilterLen  = 4096
-	maxQueryAttrLen    = 128
+	// 以下错误码对应前端 i18n 的 err.<code>（界面按语言显示；message 只作回退）。
+	CodeQueryBadName       = "directory.query_bad_name"
+	CodeQueryFilterTooLong = "directory.query_filter_too_long"
+	CodeQueryBaseTooLong   = "directory.query_base_too_long"
+	CodeQueryTooManyAttrs  = "directory.query_too_many_attrs"
+	CodeQueryBadAttr       = "directory.query_bad_attr"
+	maxQueryNameLen        = 100
+	maxQueryAttrs          = 200
+	maxQueryBaseDNLen      = 1024
+	maxQueryFilterLen      = 4096
+	maxQueryAttrLen        = 128
 )
 
 // SavedQuery 是一条保存的查询定义。只存定义（Base DN、范围、过滤器、属性列表），从不存结果。
@@ -80,7 +86,7 @@ func (q *Queries) List(ctx context.Context, actor access.Actor, domainID string)
 func (q *Queries) Save(ctx context.Context, actor access.Actor, in SavedQueryInput) (SavedQuery, error) {
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" || len([]rune(in.Name)) > maxQueryNameLen {
-		return SavedQuery{}, errs.New(errs.CodeInvalidArgument, "查询名称不能为空且不超过 100 个字符")
+		return SavedQuery{}, errs.New(CodeQueryBadName, "查询名称不能为空且不超过 100 个字符")
 	}
 	if _, err := ldapScope(in.Scope); err != nil {
 		return SavedQuery{}, err
@@ -90,10 +96,10 @@ func (q *Queries) Save(ctx context.Context, actor access.Actor, in SavedQueryInp
 	}
 	filter := strings.TrimSpace(in.Filter)
 	if len(filter) > maxQueryFilterLen {
-		return SavedQuery{}, errs.New(errs.CodeInvalidArgument, "过滤器过长（最多 4096 个字符）")
+		return SavedQuery{}, errs.New(CodeQueryFilterTooLong, "过滤器过长（最多 4096 个字符）")
 	}
 	if len(in.BaseDN) > maxQueryBaseDNLen {
-		return SavedQuery{}, errs.New(errs.CodeInvalidArgument, "Base DN 过长（最多 1024 个字符）")
+		return SavedQuery{}, errs.New(CodeQueryBaseTooLong, "Base DN 过长（最多 1024 个字符）")
 	}
 	if filter == "" {
 		filter = "(objectClass=*)"
@@ -102,11 +108,11 @@ func (q *Queries) Save(ctx context.Context, actor access.Actor, in SavedQueryInp
 		return SavedQuery{}, filterError(perr)
 	}
 	if len(in.Attributes) > maxQueryAttrs {
-		return SavedQuery{}, errs.New(errs.CodeInvalidArgument, "属性列表过长")
+		return SavedQuery{}, errs.New(CodeQueryTooManyAttrs, "属性列表过长")
 	}
 	for _, a := range in.Attributes {
 		if !validAttrName(a) {
-			return SavedQuery{}, errs.New(errs.CodeInvalidArgument, "属性名不合法："+truncateRunes(a, 40)).WithHint("属性名只能含字母、数字、连字符、点、下划线和分号选项，例如 member;range=0-499")
+			return SavedQuery{}, errs.New(CodeQueryBadAttr, "属性名不合法："+truncateRunes(a, 40)).WithHint("属性名只能含字母、数字、连字符、点、下划线和分号选项，例如 member;range=0-499")
 		}
 	}
 	if in.DomainID != "" {

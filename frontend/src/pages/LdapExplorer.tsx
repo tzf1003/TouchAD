@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Select, TextInput } from "@/components/ui/field";
 import { useI18n, type MessageKey, type Translate } from "@/i18n";
 import { toAppError, type AppError } from "@/lib/errors";
-import { download, entryValues, toCsv, toLdif } from "@/lib/export";
+import { download, entryValues, hasTruncatedValues, toCsv, toLdif } from "@/lib/export";
 import { DirectoryService, DomainService, events, type DirEntryDTO, type DomainDTO, type DirConnectionDTO, type FilterCheckDTO } from "@/mygo";
 import { EntryPanel } from "./ldap/EntryPanel";
 import { DirTree } from "./ldap/Tree";
@@ -80,8 +80,10 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
   const [live, setLive] = useState<DirConnectionDTO>();
   useEffect(() => events.domainConnection.on((c) => c.domainId === domainId && setLive(c)), [domainId]);
   const conn = useMemo(() => mergeConn(connect.data, live), [connect.data, live]);
-  const disconnected = !!conn && !["connected", "connecting", "idle"].includes(conn.state);
+  const disconnected = !!conn && !["connected", "connecting"].includes(conn.state);
   const dom = domains.find((d) => d.id === domainId);
+  // 空闲/降级时 Search 会经连接池按需重拨，不需要用户先点「重新连接」；只有连接中和确定失败的状态才拦住。
+  const canRun = (st?: string) => st === "connected" || st === "idle" || st === "degraded";
 
   const [baseDn, setBaseDn] = useState("");
   const [scope, setScope] = useState<(typeof SCOPES)[number]>("sub");
@@ -93,6 +95,7 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
 
   // 结果
   const [rows, setRows] = useState<DirEntryDTO[]>([]);
+  const truncatedValues = useMemo(() => hasTruncatedValues(rows), [rows]);
   const [page, setPage] = useState<{ cursor: string; done: boolean; truncated: boolean; ms: number; pages: number } | null>(null);
   const [running, setRunning] = useState(false);
   const cursorRef = useRef("");
@@ -215,7 +218,7 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
             className={`font-mono text-sm ${filterBad ? "border-destructive" : ""}`}
           />
           {check ? <Badge variant={check.ok ? "success" : "destructive"}>{check.ok ? t("ldap.filter.valid") : t("ldap.filter.invalid")}</Badge> : null}
-          <Button onClick={() => void run(false)} disabled={running || !!filterBad || conn?.state !== "connected"}>
+          <Button onClick={() => void run(false)} disabled={running || !!filterBad || !canRun(conn?.state)}>
             <Play />
             {t("ldap.run")}
           </Button>
@@ -230,7 +233,7 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-xs text-muted-foreground">{t("ldap.templates")}</span>
           {TEMPLATES.map((tp) => (
-            <Button key={tp.key} variant="outline" size="sm" className="h-7 text-xs" onClick={() => setFilter(tp.filter)}>
+            <Button key={tp.key} variant="outline" size="sm" className="text-xs" onClick={() => setFilter(tp.filter)}>
               {t(`ldap.tpl.${tp.key}` as MessageKey)}
             </Button>
           ))}
@@ -274,14 +277,15 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
             <div className="ml-auto flex items-center gap-1" title={t("ldap.exportNote")}>
               <Download className="size-3.5 text-muted-foreground" />
               <span>{t("ldap.export")}</span>
-              <Button variant="outline" size="sm" className="h-7" disabled={!rows.length} onClick={() => download("results.csv", "text/csv", toCsv(rows, cols))}>
+              <Button variant="outline" size="sm" disabled={!rows.length} onClick={() => download("results.csv", "text/csv", toCsv(rows, cols))}>
                 {t("ldap.export.csv")}
               </Button>
-              <Button variant="outline" size="sm" className="h-7" disabled={!rows.length} onClick={() => download("results.ldif", "text/plain", toLdif(rows))}>
+              <Button variant="outline" size="sm" disabled={!rows.length} onClick={() => download("results.ldif", "text/plain", toLdif(rows))}>
                 {t("ldap.export.ldif")}
               </Button>
             </div>
           </div>
+          {truncatedValues ? <div className="border-b border-warning-border bg-warning-subtle px-3 py-1.5 text-xs">{t("ldap.results.valuesTruncated", { n: 100 })}</div> : null}
           {page?.truncated ? <div className="border-b border-warning-border bg-warning-subtle px-3 py-1.5 text-xs">{t("ldap.results.truncated", { n: MAX_RESULTS })}</div> : null}
           {!page ? (
             <div className="p-4 text-sm text-muted-foreground">{t("ldap.results.idle")}</div>

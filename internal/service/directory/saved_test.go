@@ -45,7 +45,7 @@ func TestSavedQueriesCRUDAndValidation(t *testing.T) {
 	if _, err = q.Save(ctx, local, SavedQueryInput{Name: "x", Scope: "weird", Filter: "(cn=*)"}); errs.Code(err) != errs.CodeInvalidArgument {
 		t.Fatalf("非法范围应拒绝: %v", err)
 	}
-	if _, err = q.Save(ctx, local, SavedQueryInput{Name: " ", Filter: "(cn=*)"}); errs.Code(err) != errs.CodeInvalidArgument {
+	if _, err = q.Save(ctx, local, SavedQueryInput{Name: " ", Filter: "(cn=*)"}); errs.Code(err) != CodeQueryBadName {
 		t.Fatalf("空名称应拒绝: %v", err)
 	}
 	if _, err = q.Save(ctx, local, SavedQueryInput{Name: "无此域", DomainID: "nope", Filter: "(cn=*)"}); errs.Code(err) != errs.CodeNotFound {
@@ -53,15 +53,18 @@ func TestSavedQueriesCRUDAndValidation(t *testing.T) {
 	}
 
 	// 长度与字符集上限：过长的 Base DN / 过滤器、带空白或括号的属性名都拒绝。
-	for name, in := range map[string]SavedQueryInput{
-		"长BaseDN": {Name: "a", BaseDN: strings.Repeat("a", maxQueryBaseDNLen+1), Filter: "(cn=*)"},
-		"长过滤器":    {Name: "b", Filter: "(cn=" + strings.Repeat("a", maxQueryFilterLen) + ")"},
-		"属性名含空格":  {Name: "c", Filter: "(cn=*)", Attributes: []string{"cn sn"}},
-		"属性名含括号":  {Name: "d", Filter: "(cn=*)", Attributes: []string{"cn)(x"}},
-		"空属性名":    {Name: "e", Filter: "(cn=*)", Attributes: []string{""}},
-		"过长属性名":   {Name: "f", Filter: "(cn=*)", Attributes: []string{strings.Repeat("a", maxQueryAttrLen+1)}},
+	for name, c := range map[string]struct {
+		in   SavedQueryInput
+		code string
+	}{
+		"长BaseDN": {SavedQueryInput{Name: "a", BaseDN: strings.Repeat("a", maxQueryBaseDNLen+1), Filter: "(cn=*)"}, CodeQueryBaseTooLong},
+		"长过滤器":    {SavedQueryInput{Name: "b", Filter: "(cn=" + strings.Repeat("a", maxQueryFilterLen) + ")"}, CodeQueryFilterTooLong},
+		"属性名含空格":  {SavedQueryInput{Name: "c", Filter: "(cn=*)", Attributes: []string{"cn sn"}}, CodeQueryBadAttr},
+		"属性名含括号":  {SavedQueryInput{Name: "d", Filter: "(cn=*)", Attributes: []string{"cn)(x"}}, CodeQueryBadAttr},
+		"空属性名":    {SavedQueryInput{Name: "e", Filter: "(cn=*)", Attributes: []string{""}}, CodeQueryBadAttr},
+		"过长属性名":   {SavedQueryInput{Name: "f", Filter: "(cn=*)", Attributes: []string{strings.Repeat("a", maxQueryAttrLen+1)}}, CodeQueryBadAttr},
 	} {
-		if _, err = q.Save(ctx, local, in); errs.Code(err) != errs.CodeInvalidArgument {
+		if _, err = q.Save(ctx, local, c.in); errs.Code(err) != c.code {
 			t.Fatalf("%s 应拒绝: %v", name, err)
 		}
 	}

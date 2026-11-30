@@ -19,10 +19,27 @@ export function entryValues(e: DirEntryDTO, attr: string): string[] {
   return a.values.map((v) => (v.binary ? (v.base64 ?? v.raw) : v.raw));
 }
 
+/** 列表结果里每个属性最多带 100 个值（服务端 ListValuesPerAttr）：有属性被截断时，导出文件必须带标记，不能悄悄缺值。 */
+export function truncationMarker(shown: number, total: number): string {
+  return `[truncated: ${shown} of ${total} values]`;
+}
+
+/** 结果集里是否有被截断的属性（界面据此在导出按钮旁提示）。 */
+export function hasTruncatedValues(entries: DirEntryDTO[]): boolean {
+  return entries.some((e) => e.attributes.some((a) => !a.masked && a.truncated));
+}
+
+function csvValues(e: DirEntryDTO, attr: string): string[] {
+  const vals = entryValues(e, attr);
+  const a = e.attributes.find((x) => x.name.toLowerCase() === attr.toLowerCase());
+  if (a?.truncated) vals.push(truncationMarker(a.values.length, a.count));
+  return vals;
+}
+
 /** CSV：首列 dn，其后是 columns；多值用 `; ` 连接。 */
 export function toCsv(entries: DirEntryDTO[], columns: string[]): string {
   const head = ["dn", ...columns].map(csvCell).join(",");
-  const rows = entries.map((e) => [e.dn, ...columns.map((c) => entryValues(e, c).join("; "))].map(csvCell).join(","));
+  const rows = entries.map((e) => [e.dn, ...columns.map((c) => csvValues(e, c).join("; "))].map(csvCell).join(","));
   return [head, ...rows].join("\r\n") + "\r\n";
 }
 
@@ -44,12 +61,13 @@ function ldifLine(name: string, value: string, base64Already = false): string {
   return out.join("\n");
 }
 
-/** LDIF：被遮蔽的属性被省略；二进制值用 base64。 */
+/** LDIF：被遮蔽的属性被省略；二进制值用 base64；被截断的属性在值前加一行 `#` 注释标记（导入器会忽略注释，所以不要把它当完整备份）。 */
 export function toLdif(entries: DirEntryDTO[]): string {
   const blocks = entries.map((e) => {
     const lines = [ldifLine("dn", e.dn)];
     for (const a of e.attributes) {
       if (a.masked) continue;
+      if (a.truncated) lines.push(`# ${a.name}: ${truncationMarker(a.values.length, a.count)}`);
       for (const v of a.values) {
         if (v.binary && (v.base64 ?? "") !== "") lines.push(ldifLine(a.name, v.base64 as string, true));
         else lines.push(ldifLine(a.name, v.raw));

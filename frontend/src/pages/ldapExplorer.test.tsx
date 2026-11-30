@@ -113,6 +113,22 @@ describe("LDAP 浏览器页面", () => {
     await waitFor(() => expect(m.DirectoryService!.connect!.mock.calls.length).toBe(before + 1));
   });
 
+  it("空闲回收后（idle）仍可运行搜索，并有重新连接入口", async () => {
+    const user = userEvent.setup();
+    m.DirectoryService!.search!.mockResolvedValue({ entries: [alice], done: true, returned: 1, elapsedMs: 3, baseDn: BASE });
+    renderPage();
+    expect(await screen.findByText("dc1.lab.touchad.test")).toBeTruthy();
+    act(() => {
+      (mygo.events.domainConnection as unknown as { emit: (p: unknown) => void }).emit({ domainId: "d1", state: "idle", reason: "空闲超时，已回收连接", secure: true, supportsPaging: true, supportsSort: true, generation: 1 });
+    });
+    expect(await screen.findByText("空闲")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重新连接" })).toBeTruthy();
+    const run = screen.getByRole("button", { name: "运行" });
+    expect(run).toBeEnabled();
+    await user.click(run);
+    expect((await screen.findAllByText("Alice")).length).toBeGreaterThan(0);
+  });
+
   it("过滤器语法错误：显示位置并禁用运行，不发搜索请求", async () => {
     m.DirectoryService!.validateFilter!.mockResolvedValue({ ok: false, issue: { pos: 4, code: "filter.syntax", message: "括号不匹配" } });
     renderPage();
@@ -181,6 +197,28 @@ describe("LDAP 浏览器页面", () => {
     expect((await screen.findAllByText("Alice")).length).toBeGreaterThan(0);
     unmount();
     expect(m.DirectoryService!.closeCursor).toHaveBeenCalledWith("cur-1");
+  });
+
+  it("复制明文后定时清除剪贴板，离开页面也清除", async () => {
+    const writes: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (x: string) => (writes.push(x), Promise.resolve()) } });
+    const pc = entry(`CN=pc1,${BASE}`, { name: [val("pc1")], objectClass: [val("computer")] });
+    pc.attributes.push({ name: "ms-Mcs-AdmPwd", values: [val("已屏蔽", { kind: "masked" })], masked: true, count: 1 });
+    m.DirectoryService!.search!.mockResolvedValue({ entries: [pc], done: true, returned: 1, elapsedMs: 3, baseDn: BASE });
+    m.DirectoryService!.entry!.mockResolvedValue(pc);
+    m.DirectoryService!.revealSecret!.mockResolvedValue({ dn: pc.dn, attr: "ms-Mcs-AdmPwd", values: [val("S3cret!")] });
+    const { unmount } = renderPage();
+    const run = await screen.findByRole("button", { name: "运行" });
+    await waitFor(() => expect(run).toBeEnabled());
+    await userEvent.click(run);
+    await userEvent.click((await screen.findAllByText("pc1"))[0]!);
+    await userEvent.click(await screen.findByRole("button", { name: /显示/ }));
+    await screen.findByText("S3cret!");
+    await userEvent.click(screen.getByRole("button", { name: /复制/ }));
+    await waitFor(() => expect(writes).toEqual(["S3cret!"]));
+    expect(await screen.findByText(/30 秒后自动清除/)).toBeTruthy();
+    unmount(); // 离开页面：立即覆盖清除
+    expect(writes).toEqual(["S3cret!", ""]);
   });
 
   it("保存查询：调用 SaveQuery 并带上当前过滤器/范围", async () => {

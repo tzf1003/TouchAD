@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DirEntryDTO } from "@/mygo";
-import { toCsv, toLdif } from "./export";
+import { hasTruncatedValues, toCsv, toLdif } from "./export";
 
 const entry = (over: Partial<DirEntryDTO> = {}): DirEntryDTO => ({
   dn: "CN=alice,OU=Users,DC=lab,DC=test",
@@ -39,5 +39,13 @@ describe("export", () => {
     const long = "x".repeat(200);
     const ldif = toLdif([entry({ attributes: [{ name: "description", values: [{ raw: long, display: long, kind: "text" }], count: 1 }] })]);
     for (const l of ldif.split("\n")) expect(l.length).toBeLessThanOrEqual(76);
+  });
+
+  it("属性值被截断时，CSV 与 LDIF 都带标记，不悄悄缺值", () => {
+    const e = entry({ attributes: [{ name: "member", values: [{ raw: "CN=a", display: "CN=a", kind: "dn" }, { raw: "CN=b", display: "CN=b", kind: "dn" }], count: 250, truncated: true }] });
+    expect(hasTruncatedValues([e])).toBe(true);
+    expect(hasTruncatedValues([entry()])).toBe(false);
+    expect(toCsv([e], ["member"])).toContain("CN=a; CN=b; [truncated: 2 of 250 values]");
+    expect(toLdif([e])).toContain("# member: [truncated: 2 of 250 values]\nmember: CN=a");
   });
 });

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Copy, Eye, EyeOff } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ErrorState } from "@/components/ErrorState";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,9 @@ import { download, toLdif } from "@/lib/export";
 import { toAppError, type AppError } from "@/lib/errors";
 import { DirectoryService, type AttrDTO, type ValueDTO } from "@/mygo";
 import { className, entryName } from "./helpers";
+
+/** 复制的明文在剪贴板里保留的最长时间。 */
+export const CLIPBOARD_CLEAR_MS = 30_000;
 
 function Flags({ v }: { v: ValueDTO }) {
   if (!v.flags?.length) return null;
@@ -46,6 +49,29 @@ function SecretRow({ domainId, dn, a, reveal }: { domainId: string; dn: string; 
   const [note, setNote] = useState("");
   // 离开该条目/域时清掉明文
   useEffect(() => () => setVals(null), [domainId, dn]);
+  // 复制到系统剪贴板的明文：到时间（或离开页面）就覆盖清除。尽力而为——剪贴板历史/云同步不受我们控制。
+  const clipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clipOwned = useRef(false);
+  const clearClip = () => {
+    if (clipTimer.current) clearTimeout(clipTimer.current);
+    clipTimer.current = null;
+    if (clipOwned.current) {
+      clipOwned.current = false;
+      void navigator.clipboard?.writeText("").catch(() => undefined);
+    }
+  };
+  useEffect(() => clearClip, []);
+  const onCopy = (text: string) => {
+    clearClip();
+    void navigator.clipboard?.writeText(text).then(
+      () => {
+        clipOwned.current = true;
+        setNote(t("ldap.reveal.copied", { s: CLIPBOARD_CLEAR_MS / 1000 }));
+        clipTimer.current = setTimeout(clearClip, CLIPBOARD_CLEAR_MS);
+      },
+      () => undefined,
+    );
+  };
   const onReveal = async () => {
     setBusy(true);
     setNote("");
@@ -68,12 +94,12 @@ function SecretRow({ domainId, dn, a, reveal }: { domainId: string; dn: string; 
               <EyeOff />
               {t("ldap.reveal.hide")}
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void navigator.clipboard?.writeText(vals.map((v) => v.display || v.raw).join("\n"))}>
+            <Button variant="outline" size="sm" onClick={() => onCopy(vals.map((v) => v.display || v.raw).join("\n"))}>
               <Copy />
               {t("ldap.reveal.copy")}
             </Button>
           </div>
-          <div className="text-[11px] text-muted-foreground">{t("ldap.reveal.note")}</div>
+          <div className="text-[11px] text-muted-foreground">{note || t("ldap.reveal.note")}</div>
         </>
       ) : (
         <>

@@ -223,7 +223,7 @@ function TreeInner({
               setRoot(e.target.value);
               setNodes({});
               setOpen(new Set());
-            }} className="h-7 text-xs">
+            }} className="text-xs">
             {ctxs.map((c) => (
               <option key={c.dn} value={c.dn}>
                 {c.dn}
