@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/access/accesstest"
 	"github.com/tzf1003/touchad/internal/audit"
 	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/store"
@@ -23,6 +24,7 @@ func setup(t *testing.T) (*Service, *access.Guard, store.Store, *audit.Recorder)
 	t.Cleanup(func() { _ = db.Close() })
 	rec := audit.New(db.Audit())
 	g := access.NewGuard(db, rec, nil, nil)
+	accesstest.EnableWrites(t, db)
 	return New(db, g), g, db, rec
 }
 

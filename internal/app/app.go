@@ -11,13 +11,17 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"time"
 
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/audit"
 	"github.com/tzf1003/touchad/internal/ipc"
+	"github.com/tzf1003/touchad/internal/protocol/ldapx"
 	"github.com/tzf1003/touchad/internal/redact"
 	"github.com/tzf1003/touchad/internal/secret"
+	"github.com/tzf1003/touchad/internal/service/auditlog"
 	"github.com/tzf1003/touchad/internal/service/credential"
+	"github.com/tzf1003/touchad/internal/service/domain"
 	"github.com/tzf1003/touchad/internal/service/security"
 	"github.com/tzf1003/touchad/internal/service/settings"
 	"github.com/tzf1003/touchad/internal/service/system"
@@ -37,7 +41,12 @@ type App struct {
 	env  system.Env
 	deps Deps
 
-	System *ipc.SystemService
+	System     *ipc.SystemService
+	Domains    *ipc.DomainService
+	Access     *ipc.AccessService
+	Credential *ipc.CredentialService
+	AuditSvc   *ipc.AuditService
+	SettingsIP *ipc.SettingsService
 
 	// Start 之后可用：
 	Store       store.Store
@@ -47,8 +56,16 @@ type App struct {
 	Settings    *settings.Service
 	Credentials *credential.Service
 	Security    *security.Service
+	Domain      *domain.Service
+	AuditLog    *auditlog.Service
 	Operator    access.Actor
+
+	stop context.CancelFunc
 }
+
+// WriteModeSweepInterval 是检查写模式是否到期并补写审计的间隔。
+// 判定本身按时间计算、不依赖它；它只负责把「自动回到只读」落审计并通知页面。
+const WriteModeSweepInterval = 20 * time.Second
 
 // New 构造外壳，不做任何 I/O。
 func New(env system.Env, deps Deps, log *slog.Logger) *App {
@@ -56,11 +73,15 @@ func New(env system.Env, deps Deps, log *slog.Logger) *App {
 		log = slog.Default()
 	}
 	m := ipc.NewMapper(log, redact.String)
-	return &App{log: log, env: env, deps: deps, System: ipc.NewSystemService(m)}
+	return &App{log: log, env: env, deps: deps,
+		System: ipc.NewSystemService(m), Domains: ipc.NewDomainService(m), Access: ipc.NewAccessService(m),
+		Credential: ipc.NewCredentialService(m), AuditSvc: ipc.NewAuditService(m), SettingsIP: ipc.NewSettingsService(m)}
 }
 
 // Bindings 返回要交给 mygo.Bind 的服务。
-func (a *App) Bindings() []any { return []any{a.System} }
+func (a *App) Bindings() []any {
+	return []any{a.System, a.Domains, a.Access, a.Credential, a.AuditSvc, a.SettingsIP}
+}
 
 // Start 在 App.WhenReady 之后调用：打开数据库（含迁移）、装配 Guard 与业务服务。
 func (a *App) Start(ctx context.Context) error {
@@ -97,12 +118,50 @@ func (a *App) Start(ctx context.Context) error {
 		}
 		return system.Component{Name: "keystore", Status: "ok"}
 	})
+	a.Domain = domain.New(db, a.Guard, a.Credentials, ldapx.NetDialer{})
+	a.AuditLog = auditlog.New(a.Guard, a.Audit)
+	actor := func() access.Actor { return a.Operator }
+
+	a.Domain.SetNotify(ipc.BroadcastDomain)
+	a.Audit.SetNotify(func(r store.AuditRecord) { ipc.BroadcastAudit(auditlog.ToRecord(r)) })
+
 	ipc.AttachSystem(a.System, sys)
+	ipc.AttachDomain(a.Domains, a.Domain, actor)
+	ipc.AttachAccess(a.Access, a.Security, actor)
+	ipc.AttachCredential(a.Credential, a.Credentials, actor)
+	ipc.AttachAudit(a.AuditSvc, a.AuditLog, actor)
+	ipc.AttachSettings(a.SettingsIP, a.Settings, actor)
+
+	sweepCtx, cancel := context.WithCancel(context.Background())
+	a.stop = cancel
+	go a.sweepWriteMode(sweepCtx)
 	return nil
+}
+
+// sweepWriteMode 周期性检查限时写模式：到期则落回只读、补写审计并通知页面。
+func (a *App) sweepWriteMode(ctx context.Context) {
+	t := time.NewTicker(WriteModeSweepInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if expired, err := a.Security.ExpireWriteMode(ctx); err != nil {
+				a.log.Warn("写模式到期处理失败", "err", redact.String(err.Error()))
+			} else if expired {
+				a.log.Info("写模式已到期，自动回到只读")
+				ipc.BroadcastAccess(ctx, a.Security)
+			}
+		}
+	}
 }
 
 // Close 释放资源（退出时调用）。
 func (a *App) Close() error {
+	if a.stop != nil {
+		a.stop()
+	}
 	if a.Store != nil {
 		return a.Store.Close()
 	}

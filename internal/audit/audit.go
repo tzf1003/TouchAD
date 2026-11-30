@@ -39,6 +39,16 @@ type Entry struct {
 type Recorder struct {
 	repo store.AuditRepo
 	mu   sync.Mutex // 进程内串行化：配合仓储事务保证链不分叉
+
+	notifyMu sync.RWMutex
+	notify   func(store.AuditRecord)
+}
+
+// SetNotify 注册追加通知（ipc 用它广播 audit:appended）。回调在写入成功后同步调用，必须快速返回、不得再写审计。
+func (a *Recorder) SetNotify(fn func(store.AuditRecord)) {
+	a.notifyMu.Lock()
+	a.notify = fn
+	a.notifyMu.Unlock()
 }
 
 // New 构造 Recorder。
@@ -126,7 +136,20 @@ func (a *Recorder) Append(ctx context.Context, e Entry) (store.AuditRecord, erro
 		e.RequestID = store.NewID()
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	rec, err := a.appendLocked(ctx, e, detail)
+	a.mu.Unlock()
+	if err == nil {
+		a.notifyMu.RLock()
+		fn := a.notify
+		a.notifyMu.RUnlock()
+		if fn != nil {
+			fn(rec)
+		}
+	}
+	return rec, err
+}
+
+func (a *Recorder) appendLocked(ctx context.Context, e Entry, detail json.RawMessage) (store.AuditRecord, error) {
 	return a.repo.AppendChained(ctx, func(prev *store.AuditRecord) (store.AuditRecord, error) {
 		r := store.AuditRecord{
 			Seq: 1, ID: store.NewID(), RequestID: e.RequestID, Phase: e.Phase, TS: store.Now(), Actor: e.Actor,

@@ -8,7 +8,7 @@
 
 ```sh
 docker compose -f deploy/samba-ad/compose.yaml up -d --build --wait   # 首次构建约 4–6 分钟（apt 层），之后很快
-go test -tags integration ./internal/protocol/...
+go test -tags integration ./internal/protocol/... ./internal/service/...
 docker compose -f deploy/samba-ad/compose.yaml down -v
 ```
 

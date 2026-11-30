@@ -63,6 +63,9 @@ const (
 	// 只读开关拆成两个动作，风险等级由注册表决定，而不是由调用方传入（调用方漏传就会绕过原生确认）。
 	ActEnableReadOnly  = "access.enable_read_only"  // 收紧：低风险
 	ActDisableReadOnly = "access.disable_read_only" // 放开：高风险，须原生确认
+	// 「审批人须不同于发起人」同理（不复用只读动作名，审计里要能区分）。
+	ActEnableDistinctApprover  = "access.enable_distinct_approver"
+	ActDisableDistinctApprover = "access.disable_distinct_approver"
 )
 
 // DefaultActions 是 P1 的动作注册表。
@@ -84,5 +87,8 @@ func DefaultActions() map[string]ActionSpec {
 		ActAuditVerify:     {MinRisk: RiskLow, AuditAllowed: true},
 		ActEnableReadOnly:  {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDisableReadOnly: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskHigh, AuditAllowed: true},
+		// 审批约束的开关：收紧低风险，放松高风险；不受全局只读约束（否则只读下无法收紧）。
+		ActEnableDistinctApprover:  {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDisableDistinctApprover: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskHigh, AuditAllowed: true},
 	}
 }

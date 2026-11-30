@@ -1,0 +1,113 @@
+# IPC 接口（Phase 1）
+
+页面（前端）与 Go 后端之间的全部接口。**唯一权威是代码**：`frontend/src/mygo.ts` 由 `mygo generate` 生成并提交，CI 校验它与 Go 绑定一致；
+本文说明约定与每个服务的语义。Go 侧每个绑定类型的导出方法清单由 `internal/ipc/surface_test.go` 锁定，新增导出方法必须同时更新那张清单与本文。
+
+> 为什么要锁清单：MyGo 把绑定类型的**所有导出方法**都暴露给页面，而页面能调用全部绑定（ARCHITECTURE §2.2）。装配入口等内部方法因此做成包级函数（`AttachDomain(s, svc, actor)`），不是方法。
+
+## 1. 约定
+
+- **分层**：`internal/ipc` 只依赖 `internal/service/*` 与 `internal/access`（类型），不依赖 `protocol/*`、`store/*`（`internal/archtest` 检查）。服务层定义自己的类型，ipc 转成带 `json` 标签的 DTO。
+- **启动顺序**：绑定在 `App.Run` 之前完成，数据库/钥匙串在 `WhenReady` 之后才打开。装配完成前调用任何方法都返回 `app.not_ready`（可重试）。
+- **操作者**：页面**不传** actor。ipc 层固定使用本机操作者 `local:<用户名>`；将来多主体（MCP）由各自入口提供自己的 actor。
+- **不返回机密**：口令只在 `CredentialService.Create/Update` 的入参里出现一次，之后无任何字段可读出它（也没有口令指纹；需要「是否设置过口令」时用后端状态而不是哈希）。
+- **所有写操作**经 `access.Guard`（只读检查 → 策略 → 高风险原生确认 → 审计「决定」记录），完成后补「结果」记录（见 §4）。
+- **纯文本**：目标环境来的字符串（LDAP 属性、主机名、错误详情）页面一律按文本渲染。
+
+## 2. 错误：AppError
+
+Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错误消息，页面只经 `toAppError`（`frontend/src/lib/errors.ts`）读取：
+
+```json
+{"code":"ldap.tls.unknown_authority","message":"服务器证书不受信任（颁发者未知）","stage":"tls","hint":"在域设置里导入域的根 CA 证书","retryable":false}
+```
+
+- 原始错误（可能带路径/主机/内部细节）**只写本地日志**，且先经 `internal/redact`；页面只拿到上面的 5 个字段。
+- 页面按 `code` 查本地化文案（`i18n` 目录里的 `err.<code>`），查不到才回退 `message`。
+- `isCallError` 为假或消息不是该 JSON 时一律视为 `internal`。
+
+### 错误码
+
+| 前缀 | 码 | 含义 |
+|---|---|---|
+| 通用 | `internal` `cancelled` `timeout` `invalid_argument` `not_found` `conflict` `app.not_ready` | `app.not_ready` 与 `timeout` 可重试 |
+| access（Guard 拒绝） | `access.read_only` `access.domain_read_only` `access.confirm_required` `access.confirm_declined` `access.confirm_busy` `access.confirm_rate_limited` `access.approver_required` `access.policy` `access.unknown_action` `access.actor` | 用户取消原生确认 = `access.confirm_declined`，页面须把相关开关恢复原状并显示「已取消」 |
+| credential | `credential.keystore_unavailable` `credential.in_use` `credential.decrypt_failed` | 钥匙串不可用时拒绝保存凭据 |
+| domain | `domain.name_taken` | |
+| settings | `settings.key_not_allowed` `settings.invalid_value` | 通用设置只接受界面偏好白名单 |
+| net / ldap | `net.dns.*` `net.tcp.*` `ldap.tls.*` `ldap.bind.*` `ldap.kerberos.*` `ldap.rootdse.failed` `ldap.config.*` `ldap.modify.insecure_password` | 来自协议层，随 `stage` 给出失败阶段 |
+| 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |
+
+## 3. 服务
+
+### SystemService
+| 方法 | 说明 |
+|---|---|
+| `Info()` → `SystemInfoDTO` | 版本、平台、是否开发模式、数据目录、操作者 |
+| `Health()` → `HealthDTO` | 各组件状态（数据库、钥匙串…），`status: ok/degraded` |
+| `OpenExternal(url)` | 仅 `http/https`，用系统浏览器打开；其他协议一律拒绝 |
+
+### DomainService
+| 方法 | 说明 |
+|---|---|
+| `List()` / `Get(id)` | 读取，**不含**任何口令；含 `lastTest*`、`namingContexts` |
+| `Create(input)` / `Update(id, input)` | `Update` 是整体替换。安全降级（`readOnly` 关、`tlsSkipVerify` 开、`allowPlaintextBind` 开）每一项都是**高风险**，触发原生确认；取消则整个调用失败且不改库 |
+| `Delete(id)` | 删除域；其审计保留 |
+| `Test(id, diag)` / `TestDraft(input, diag)` / `Discover(input, diag)` | 真实连接。`diag` 是 `Channel<StageDTO>`，按 dns→tcp→tls→kerberos→bind→rootdse 实时推送；返回 `TestResultDTO`。**连接失败是结果（`ok:false`+`error`），不是调用错误**；Guard 拒绝才是调用错误（明文绑定被拒例外：作为 bind 阶段失败返回，便于页面直接展示） |
+
+事件 `domain:status`（`DomainDTO`）：测试结果落库后广播，列表据此刷新。
+
+### AccessService
+| 方法 | 说明 |
+|---|---|
+| `State()` | `{readOnly, writeUntil?, distinctApprover, defaultMinutes, maxMinutes}` |
+| `EnableWriteMode(minutes)` | 开启**限时**写模式（0 = 默认 45 分钟，上限 8 小时）；高风险，原生确认；到期自动回只读（后端按时间判定，不依赖页面） |
+| `SetReadOnly()` | 立即回到只读（低风险） |
+| `SetDistinctApprover(on)` | 「审批人须不同于发起人」。开启时单人模式的高风险操作会被 `access.approver_required` 拒绝；关闭它本身是高风险、允许本人确认 |
+
+默认**只读**（失败即关闭）。事件 `access:changed`（`AccessStateDTO`）：状态变化或写模式到期时广播。
+
+### CredentialService
+`List()` / `Create(dto)` / `Update(id, dto)`（口令字段为 `null` 表示不改）/ `Delete(id)`。被域引用的凭据不能删除（`credential.in_use`）。钥匙串不可用时 `Create/Update` 返回 `credential.keystore_unavailable`。
+
+### AuditService
+| 方法 | 说明 |
+|---|---|
+| `List(filter, offset, limit)` | `AuditPageDTO{records,total}`；`filter` 可按 `actor/action/domainId/requestId/result/phase/since/until` |
+| `Verify()` | 校验哈希链；失败给出 `brokenSeq` 与原因 |
+
+事件 `audit:appended`（`AuditRecordDTO`）：每条审计写入后广播。
+
+### SettingsService
+`Get(key)` / `List()` / `Set(key, jsonText)`：值是 **JSON 文本**。键白名单只含界面偏好：`ui.theme`、`ui.language`、`ui.table_density`、`ui.session_timeout`、`operator.name`。
+**安全相关开关（读写模式、审批人约束、风险阈值）不在这里**，只能走 `AccessService` 的专用方法。
+
+## 4. 审计的两阶段
+
+每次受 Guard 管控的操作写两条记录，共享 `requestId`：
+
+1. `phase=decision`：Guard 的决定，`result` 为 `allowed` 或 `denied`；
+2. `phase=outcome`：操作完成后的结果，`result` 为 `ok` / `error` / `cancelled`，`detail` 含错误码与 `duration_ms`。
+
+只有 `allowed` 决定而没有 `outcome`（进程在中途退出）时，页面显示「结果未知」。页面按 `requestId` 合并两条。
+
+## 5. Channel 约定
+
+- 流式输出用 `Channel<T>`；Go 侧 `Send` 返回 `ErrChannelClosed` 时（页面已离开）应停止并返回。
+- Channel 参数永远是最后一个参数；`ctx` 在页面窗口销毁或调用取消时取消。
+- Channel 载荷也是 DTO，同样不含机密，错误详情已脱敏。
+
+## 6. 事件
+
+| 名称 | 载荷 | 何时 |
+|---|---|---|
+| `domain:status` | `DomainDTO` | 域连接测试结果落库后 |
+| `access:changed` | `AccessStateDTO` | 读写状态变化或写模式到期 |
+| `audit:appended` | `AuditRecordDTO` | 新增审计记录 |
+
+## 7. 新增接口的检查清单
+
+1. 服务层实现 + 单测；写操作走 Guard 并有审计测试。
+2. ipc 层 DTO（`json` 标签）、`AttachX` 装配、错误经 `Mapper.Err`。
+3. 更新 `surface_test.go` 与本文；`bun run generate` 并提交 `mygo.ts`。
+4. 前端文案进 `frontend/src/i18n/{zh-CN,en}.ts`（两份必须同键，有测试）。

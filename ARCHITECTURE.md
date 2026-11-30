@@ -653,3 +653,20 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | MyGo 版本年轻（v0.x） | API 可能变动 | 固定版本；升级单独 PR；`mygo` 导入面收敛在三个包（§3） |
 | WebView2 运行时（Win10） | 缺少运行时则无法显示页面 | P1 验证安装包行为，必要时引导安装（#12） |
 | 本机审计防篡改 | 本机管理员可改库 | 哈希链仅可检测；P5 支持外发（#42） |
+
+### 13.5 Phase 1 实现与文档的偏差、负责人新增决定（2026-11-30）
+
+实现 Phase 1 时遇到的、文档未覆盖或与文档不同的点；这些已在代码与 `docs/ipc.md` 落地，合并时请一并确认。
+
+| 项 | 内容 | 位置 |
+|---|---|---|
+| 审计表列 | `audit_logs` 增加 `request_id`、`phase`（decision/outcome）两列，判定与结果共享 `request_id`；`result` 取值为 decision→`allowed/denied`、outcome→`ok/error/cancelled`，由表 CHECK 约束 | `internal/store/migrations/*/0001_init.sql` |
+| 安全开关存储 | 读写状态、审批人约束等放在 `sec.` 前缀键，通用 `SettingsRepo` 拒绝读写该前缀；Guard 经专用仓储访问 | `internal/store` |
+| 默认只读、限时写 | 全局默认只读（失败即关闭）；`EnableWriteMode` 开启限时写模式（默认 45 分钟，1 分钟–8 小时），到期按时间判定自动回只读并补写审计（负责人决定） | `internal/access` |
+| 审批人约束 | 「审批人须不同于发起人」做成配置项；单人模式关闭时允许本人经原生确认框确认；关闭该约束本身是高风险且允许本人确认，避免锁死（负责人决定） | `internal/access` |
+| 确认只用原生框 | 高风险确认只用 Go 侧原生确认框，不加页面内输入确认；两级定义留给 #17 | `internal/platform/confirm.go` |
+| 界面语言 | 简体中文 + 英文，默认中文；文案全部走 `frontend/src/i18n`（两份同键有测试）；后端错误按 `code` 本地化（负责人决定） | `frontend/src/i18n` |
+| Samba 靶场签名策略 | Samba 默认 `ldap server require strong auth = yes` 在 TLS 上也拒绝未签名 GSSAPI，go-ldap 的 Kerberos 路径因此在默认 Samba 上不可用；strict 域控用 `allow_sasl_over_tls`（明文拒绝、TLS 放行），lenient 用 `no`。这是 Samba 行为，不等于 Windows，Windows 上结论待 `winlab`（#21/#51） | `deploy/samba-ad` |
+| StartTLS 诊断 | go-ldap 的 `StartTLS` 用 `%v` 丢掉握手错误类型，诊断对该路径按文本兜底 | `internal/protocol/ldapx/errors.go` |
+| CSP 的 `style-src` | 基线要求 `style-src 'self'`；目前 `index.html` 带 `'unsafe-inline'`（React 内联 style 属性所需），收紧需逐处改造，留待后续并在 PR 里说明；MyGo 桥接所需 `connect-src` 在 Windows/macOS 实机未测 | `frontend/index.html` |
+| 凭据指纹 | 不存储、不返回口令的 SHA-256 之类指纹 | `internal/service/credential` |

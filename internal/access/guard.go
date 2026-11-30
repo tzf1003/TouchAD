@@ -16,6 +16,17 @@ import (
 // 只能由 Guard.SetReadOnly 写入；通用 SettingsService 的键白名单不含它（防止绕过 Guard 关闭只读）。
 const SettingReadOnly = "sec.read_only"
 
+// 写模式限时（负责人决定）：默认只读；开启写模式后到期自动回只读，不依赖定时器——
+// 每次判定都按 SettingWriteUntil 与当前时间计算，定时器（ExpireWriteMode）只负责补写一条审计。
+const (
+	SettingWriteUntil       = "sec.write_until"       // RFC3339：写模式截止时间
+	SettingDistinctApprover = "sec.distinct_approver" // 审批人须不同于发起人（单人模式默认关）
+
+	DefaultWriteWindow = 45 * time.Minute
+	MinWriteWindow     = time.Minute
+	MaxWriteWindow     = 8 * time.Hour
+)
+
 // Request 是一次授权请求（最终形态，见 ARCHITECTURE.md §3.1）。
 type Request struct {
 	Actor      Actor
@@ -34,9 +45,17 @@ type Request struct {
 	// 供操作员与页面里显示的摘要核对。二者由 Go 侧业务代码生成，不来自页面。
 	Targets []string
 	Digest  string
+	// Plaintext 表示这次请求会在未加密的连接上发送凭据（简单绑定口令，或 Kerberos 取票）。
+	// PlaintextAllowed 是该域的「允许明文绑定」开关。Plaintext 且未允许 → Guard 直接拒绝；
+	// 允许时风险一律提升为 high（须原生确认，且审计 risk=high）。ldapx 在协议层还会再拒绝一次（纵深防御）。
+	Plaintext        bool
+	PlaintextAllowed bool
 	// Detail 写入审计（会脱敏）。
 	Detail any
 }
+
+// CodePlaintextRefused 是明文绑定被拒绝的错误码（与 ldapx 的诊断码一致，页面可用同一份文案）。
+const CodePlaintextRefused = "ldap.bind.plaintext_refused"
 
 // ConfirmRequest 是交给 Confirmer 的确认请求。
 type ConfirmRequest struct {
@@ -152,6 +171,9 @@ func NewGuard(st store.Store, rec *audit.Recorder, policy Policy, actions map[st
 }
 
 // SetConfirmer 注入确认器。未注入时所有高风险动作被拒绝（fail closed）。
+// SetClock 替换 Guard 的时钟（仅供测试推进「取消冷却」，生产代码不要调用）。
+func (g *Guard) SetClock(now func() time.Time) { g.now = now }
+
 func (g *Guard) SetConfirmer(c Confirmer) {
 	g.mu.Lock()
 	g.confirmer = c
@@ -221,6 +243,16 @@ func (gr *Grant) entry(phase, result string, detail any) audit.Entry {
 
 // Check 执行 §3.1 的判定序列并写「判定记录」。允许时返回 Grant，拒绝时返回 *DeniedError（审计写入失败时也拒绝，fail closed）。
 func (g *Guard) Check(ctx context.Context, req Request) (*Grant, error) {
+	return g.check(ctx, req, false)
+}
+
+// checkAllowingSelfApproval 仅用于「取消审批人约束」本身：要放松这条约束，只能由本人经原生确认框确认，
+// 否则一旦开启就再也关不掉。
+func (g *Guard) checkAllowingSelfApproval(ctx context.Context, req Request) (*Grant, error) {
+	return g.check(ctx, req, true)
+}
+
+func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*Grant, error) {
 	if req.ProjectID == "" {
 		req.ProjectID = store.DefaultProjectID
 	}
@@ -274,10 +306,20 @@ func (g *Guard) Check(ctx context.Context, req Request) (*Grant, error) {
 	if ok, reason := g.policy.Allow(req, spec); !ok {
 		return deny("access.policy", reason)
 	}
+	if req.Plaintext {
+		if !req.PlaintextAllowed {
+			return deny(CodePlaintextRefused, "明文 LDAP 连接上默认不发送凭据：请改用 LDAPS 或 StartTLS（或在域设置里开启「允许明文绑定」，高风险）")
+		}
+		gr.risk = RiskHigh
+	}
 	// 4. 风险：高风险须 Go 侧确认；MCP 永不能确认（只能走提案/审批，P6）。
 	if gr.risk == RiskHigh {
 		if req.Actor.Kind() == "mcp" {
 			return deny("access.confirm_required", "高风险操作不能由 MCP 直接发起，请提交提案由操作员审批")
+		}
+		if d, _ := g.DistinctApprover(ctx); d && !selfApprovalOK {
+			// 已要求审批人不同于发起人，但 Phase 1 只有本机单操作者，没有第二个审批通道（Phase 5/6）。fail closed。
+			return deny("access.approver_required", "已配置「审批人须不同于发起人」，当前没有可用的审批通道；单人使用请在设置里关闭该约束")
 		}
 		c := g.getConfirmer()
 		if c == nil {
@@ -312,37 +354,168 @@ func (g *Guard) Check(ctx context.Context, req Request) (*Grant, error) {
 	return gr, nil
 }
 
-// GlobalReadOnly 读取全局只读开关。
+// GlobalReadOnly 报告当前是否处于只读：默认只读（fail closed）；写模式到期即视为只读。
 func (g *Guard) GlobalReadOnly(ctx context.Context) (bool, error) {
+	ro, _, err := g.writeState(ctx)
+	return ro, err
+}
+
+// WriteUntil 返回写模式的截止时间；当前为只读时 ok=false。
+func (g *Guard) WriteUntil(ctx context.Context) (until time.Time, ok bool, err error) {
+	ro, until, err := g.writeState(ctx)
+	if err != nil || ro {
+		return time.Time{}, false, err
+	}
+	return until, true, nil
+}
+
+func (g *Guard) writeState(ctx context.Context) (readOnly bool, until time.Time, err error) {
 	raw, err := g.st.Security().Get(ctx, SettingReadOnly)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, time.Time{}, nil // 从未开启过写模式：默认只读
+	}
+	if err != nil {
+		return true, time.Time{}, err
+	}
+	var ro bool
+	if json.Unmarshal(raw, &ro) != nil || ro {
+		return true, time.Time{}, nil // 值损坏或已只读（fail closed）
+	}
+	rawU, err := g.st.Security().Get(ctx, SettingWriteUntil)
+	if errors.Is(err, store.ErrNotFound) {
+		return true, time.Time{}, nil // 写模式必须带截止时间
+	}
+	if err != nil {
+		return true, time.Time{}, err
+	}
+	var us string
+	t, perr := time.Time{}, error(nil)
+	if json.Unmarshal(rawU, &us) != nil {
+		return true, time.Time{}, nil
+	}
+	if t, perr = time.Parse(time.RFC3339, us); perr != nil || !g.now().Before(t) {
+		return true, time.Time{}, nil
+	}
+	return false, t, nil
+}
+
+// SetReadOnly 开启只读（收紧，低风险，立即生效）；关闭只读 = 开启默认时长的写模式（高风险，须原生确认）。
+func (g *Guard) SetReadOnly(ctx context.Context, actor Actor, enabled bool) error {
+	if enabled {
+		return g.setReadOnly(ctx, actor)
+	}
+	return g.EnableWriteMode(ctx, actor, DefaultWriteWindow)
+}
+
+func (g *Guard) setReadOnly(ctx context.Context, actor Actor) error {
+	gr, err := g.Check(ctx, Request{Actor: actor, Action: ActEnableReadOnly, Summary: "开启全局只读模式",
+		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": true}})
+	if err != nil {
+		return err
+	}
+	werr := g.persistWriteMode(ctx, false, time.Time{})
+	if derr := gr.Done(ctx, werr, map[string]any{"enabled": true}); derr != nil && werr == nil {
+		return fmt.Errorf("access: 已生效，但结果记录写入审计失败: %w", derr)
+	}
+	return werr
+}
+
+// EnableWriteMode 开启限时写模式：d 截断到 [MinWriteWindow, MaxWriteWindow]，0 取默认 45 分钟。
+// 高风险：经 Guard、原生确认（确认框里写明时长）并审计；到期自动回只读。
+func (g *Guard) EnableWriteMode(ctx context.Context, actor Actor, d time.Duration) error {
+	if d <= 0 {
+		d = DefaultWriteWindow
+	}
+	d = min(max(d, MinWriteWindow), MaxWriteWindow)
+	until := g.now().Add(d).UTC()
+	summary := fmt.Sprintf("开启写模式 %d 分钟（到期自动回到只读）", int(d.Minutes()))
+	// 风险等级（high）由注册表决定。
+	gr, err := g.Check(ctx, Request{Actor: actor, Action: ActDisableReadOnly, Summary: summary,
+		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": false, "minutes": int(d.Minutes())}})
+	if err != nil {
+		return err
+	}
+	werr := g.persistWriteMode(ctx, true, until)
+	if derr := gr.Done(ctx, werr, map[string]any{"enabled": false, "until": until.Format(time.RFC3339)}); derr != nil && werr == nil {
+		return fmt.Errorf("access: 已生效，但结果记录写入审计失败: %w", derr)
+	}
+	return werr
+}
+
+func (g *Guard) persistWriteMode(ctx context.Context, write bool, until time.Time) error {
+	ro, _ := json.Marshal(!write)
+	us := ""
+	if write {
+		us = until.UTC().Format(time.RFC3339)
+	}
+	b, _ := json.Marshal(us)
+	// 先写截止时间再放开只读：中途失败时停在只读（fail closed）。
+	if err := g.st.Security().Set(ctx, SettingWriteUntil, b); err != nil {
+		return err
+	}
+	return g.st.Security().Set(ctx, SettingReadOnly, ro)
+}
+
+// ExpireWriteMode 在写模式已到期时把持久化状态落回只读并补写一条系统审计；未到期或本就只读则什么也不做。
+// 判定本身不依赖它（writeState 按时间计算），所以定时器偶尔漏跑不影响安全。
+func (g *Guard) ExpireWriteMode(ctx context.Context) (expired bool, err error) {
+	raw, err := g.st.Security().Get(ctx, SettingReadOnly)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	var persistedRO bool
+	if json.Unmarshal(raw, &persistedRO) != nil || persistedRO {
+		return false, nil
+	}
+	ro, _, err := g.writeState(ctx)
+	if err != nil || !ro {
+		return false, err
+	}
+	gr, err := g.Check(ctx, Request{Actor: System, Action: ActEnableReadOnly, Summary: "写模式到期，自动回到只读",
+		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": true, "reason": "write_mode_expired"}})
+	if err != nil {
+		return false, err
+	}
+	werr := g.persistWriteMode(ctx, false, time.Time{})
+	_ = gr.Done(ctx, werr, map[string]any{"enabled": true, "reason": "write_mode_expired"})
+	return werr == nil, werr
+}
+
+// DistinctApprover 报告是否要求审批人不同于发起人（默认否：单人模式允许本人经原生确认框确认）。
+func (g *Guard) DistinctApprover(ctx context.Context) (bool, error) {
+	raw, err := g.st.Security().Get(ctx, SettingDistinctApprover)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return true, err
 	}
 	var b bool
-	if err := json.Unmarshal(raw, &b); err != nil {
-		return true, nil // 值损坏时按只读处理（fail closed）
+	if json.Unmarshal(raw, &b) != nil {
+		return true, nil
 	}
 	return b, nil
 }
 
-// SetReadOnly 设置全局只读。开启（收紧）为低风险；关闭为高风险，须经 Guard、原生确认并写审计。
-func (g *Guard) SetReadOnly(ctx context.Context, actor Actor, enabled bool) error {
-	action, summary := ActEnableReadOnly, "开启全局只读模式"
-	if !enabled {
-		action, summary = ActDisableReadOnly, "关闭全局只读模式（之后写类操作将被允许）"
+// SetDistinctApprover 设置「审批人须不同于发起人」。开启（收紧）低风险；关闭（放松）高风险。
+// Phase 1 没有第二个审批通道，开启后高风险动作会被拒绝（access.approver_required）——这是配置项的预留，不是功能。
+func (g *Guard) SetDistinctApprover(ctx context.Context, actor Actor, on bool) error {
+	action, summary := ActEnableDistinctApprover, "要求审批人不同于发起人"
+	if !on {
+		action, summary = ActDisableDistinctApprover, "取消「审批人须不同于发起人」（之后本人可经原生确认框确认高风险操作）"
 	}
-	// 风险等级由动作注册表决定（关闭 = high），不依赖调用方传入。
-	gr, err := g.Check(ctx, Request{Actor: actor, Action: action, Summary: summary,
-		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": enabled}})
+	// 关闭这一约束本身要确认，所以此处不受 distinct 自身的拒绝影响：用一次性 bypass。
+	gr, err := g.checkAllowingSelfApproval(ctx, Request{Actor: actor, Action: action, Summary: summary,
+		TargetType: "setting", TargetID: SettingDistinctApprover, Detail: map[string]any{"distinct_approver": on}})
 	if err != nil {
 		return err
 	}
-	b, _ := json.Marshal(enabled)
-	werr := g.st.Security().Set(ctx, SettingReadOnly, b)
-	if derr := gr.Done(ctx, werr, map[string]any{"enabled": enabled}); derr != nil && werr == nil {
+	b, _ := json.Marshal(on)
+	werr := g.st.Security().Set(ctx, SettingDistinctApprover, b)
+	if derr := gr.Done(ctx, werr, map[string]any{"distinct_approver": on}); derr != nil && werr == nil {
 		return fmt.Errorf("access: 已生效，但结果记录写入审计失败: %w", derr)
 	}
 	return werr

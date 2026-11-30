@@ -94,6 +94,9 @@ func classifyTLS(err error, host string, startTLS bool) *diag.Error {
 	return diag.New(diag.StageTLS, code, msg, hint, false, err)
 }
 
+// PlaintextRefusal 返回明文绑定被策略拒绝的诊断，供上层（Guard 已先行拒绝时）在分阶段结果里展示同样的文案。
+func PlaintextRefusal(kind AuthKind) *diag.Error { return refusePlaintext(kind) }
+
 // refusePlaintext 是明文绑定的策略拒绝（发生在任何网络 I/O 之前）。
 func refusePlaintext(kind AuthKind) *diag.Error {
 	what := "口令"

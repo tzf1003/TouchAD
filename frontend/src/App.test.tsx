@@ -3,12 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ runtime: false }));
 vi.mock("@/lib/runtime", () => ({ hasRuntime: () => state.runtime }));
-vi.mock("@/mygo", () => ({
-  SystemService: {
-    health: vi.fn().mockRejectedValue(new Error("no backend")),
-    info: vi.fn().mockRejectedValue(new Error("no backend")),
-  },
-}));
+vi.mock("@/mygo", async () => (await import("@/test/mygoMock")).createMygoMock());
 vi.mock("mygo-runtime", () => ({ isCallError: () => false, isMyGo: () => state.runtime }));
 
 import { App } from "./App";

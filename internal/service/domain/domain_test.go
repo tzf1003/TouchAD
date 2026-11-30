@@ -1,0 +1,293 @@
+package domain
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/access/accesstest"
+	"github.com/tzf1003/touchad/internal/audit"
+	"github.com/tzf1003/touchad/internal/protocol/diag"
+	"github.com/tzf1003/touchad/internal/protocol/ldapx"
+	"github.com/tzf1003/touchad/internal/secret"
+	"github.com/tzf1003/touchad/internal/service/credential"
+	"github.com/tzf1003/touchad/internal/store"
+	"github.com/tzf1003/touchad/internal/store/sqlite"
+)
+
+// fakeDialer 只用于单测：记录收到的 Endpoint/Auth，返回预设结果。
+type fakeDialer struct {
+	mu    sync.Mutex
+	calls []ldapx.Endpoint
+	auths []ldapx.Auth
+	err   error
+}
+
+func (f *fakeDialer) Dial(_ context.Context, ep ldapx.Endpoint, a ldapx.Auth, report diag.Reporter) (ldapx.Conn, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, ep)
+	f.auths = append(f.auths, a)
+	f.mu.Unlock()
+	if report != nil {
+		report(diag.StageResult{Stage: diag.StageTCP, Status: diag.StatusOK, Elapsed: time.Millisecond})
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	return fakeConn{}, nil
+}
+
+type fakeConn struct{}
+
+func (fakeConn) RootDSE(context.Context) (ldapx.RootDSE, error) {
+	return ldapx.RootDSE{DefaultNamingContext: "DC=lab,DC=test", NamingContexts: []string{"DC=lab,DC=test"}, DNSHostName: "dc1.lab.test"}, nil
+}
+func (fakeConn) Search(context.Context, ldapx.SearchRequest) ([]ldapx.Entry, error) { return nil, nil }
+func (fakeConn) Secure() bool                                                       { return true }
+func (fakeConn) Close() error                                                       { return nil }
+
+type fakeCreds struct{}
+
+func (fakeCreds) Resolve(context.Context, string) (credential.Resolved, error) {
+	return credential.Resolved{Info: credential.Info{ID: "c1", Username: "u"}, Secret: secret.FromString("pw")}, nil
+}
+
+type scriptedConfirm struct {
+	answer bool
+	reqs   []access.ConfirmRequest
+}
+
+func (c *scriptedConfirm) Confirm(_ context.Context, r access.ConfirmRequest) (bool, error) {
+	c.reqs = append(c.reqs, r)
+	return c.answer, nil
+}
+
+type env struct {
+	svc  *Service
+	rec  *audit.Recorder
+	g    *access.Guard
+	conf *scriptedConfirm
+	dial *fakeDialer
+	st   store.Store
+	adv  func(time.Duration) // 推进 Guard 时钟，越过取消冷却
+}
+
+var op = access.Local("tester")
+
+func setup(t *testing.T) env {
+	t.Helper()
+	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	rec := audit.New(db.Audit())
+	g := access.NewGuard(db, rec, nil, nil)
+	accesstest.EnableWrites(t, db)
+	conf := &scriptedConfirm{answer: true}
+	g.SetConfirmer(conf)
+	d := &fakeDialer{}
+	clock := time.Now()
+	g.SetClock(func() time.Time { return clock })
+	return env{New(db, g, fakeCreds{}, d), rec, g, conf, d, db, func(x time.Duration) { clock = clock.Add(x) }}
+}
+
+func base() Input {
+	return Input{Name: "lab", Servers: []Server{{Host: "dc1.lab.test"}}, Transport: TransportLDAPS, AuthType: AuthSimple, ReadOnly: true}
+}
+
+func audits(t *testing.T, e env) []store.AuditRecord {
+	t.Helper()
+	rs, _, err := e.rec.List(context.Background(), store.AuditFilter{}, store.Page{Limit: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rs
+}
+
+func TestCreateValidatesAndDefaults(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	bad := []Input{
+		{},
+		{Name: "x", Servers: []Server{{Host: "bad host!"}}, Transport: TransportLDAPS, AuthType: AuthSimple},
+		{Name: "x", Servers: []Server{{Host: "a"}}, Transport: "tcp", AuthType: AuthSimple},
+		{Name: "x", Servers: []Server{{Host: "a"}}, Transport: TransportLDAPS, AuthType: AuthKerberos},
+	}
+	for i, in := range bad {
+		if _, err := e.svc.Create(ctx, op, in); err == nil {
+			t.Errorf("bad[%d] 应被拒绝", i)
+		}
+	}
+	info, err := e.svc.Create(ctx, op, base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.EffectivePort != 636 || info.TimeoutSec != 10 {
+		t.Fatalf("默认值不对: %+v", info)
+	}
+	if _, err := e.svc.Create(ctx, op, base()); err == nil || !strings.Contains(err.Error(), CodeNameTaken) {
+		t.Fatalf("重名应报 %s，得到 %v", CodeNameTaken, err)
+	}
+}
+
+// 安全降级（关只读 / 跳过证书校验 / 允许明文绑定）必须经原生确认；被取消则不改库。
+func TestSecurityDowngradeRequiresConfirm(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	info, err := e.svc.Create(ctx, op, base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(e.conf.reqs)
+	in := toInputInfo(info)
+	in.ReadOnly = false
+	in.TLSSkipVerify = true
+	e.conf.answer = false
+	if _, err := e.svc.Update(ctx, op, info.ID, in); err == nil {
+		t.Fatal("取消确认应失败")
+	}
+	if len(e.conf.reqs) != n+1 {
+		t.Fatal("降级必须弹确认")
+	}
+	cur, _ := e.svc.Get(ctx, op, info.ID)
+	if !cur.ReadOnly || cur.TLSSkipVerify {
+		t.Fatalf("被取消的降级不得生效: %+v", cur)
+	}
+	e.conf.answer = true
+	e.adv(access.DeclineCooldown + time.Second)
+	if _, err := e.svc.Update(ctx, op, info.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	// 非降级的修改不弹窗。
+	n = len(e.conf.reqs)
+	in.Name = "lab2"
+	if _, err := e.svc.Update(ctx, op, info.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.conf.reqs) != n {
+		t.Fatal("非降级修改不应弹确认")
+	}
+}
+
+func toInputInfo(i Info) Input {
+	return Input{Name: i.Name, DNSName: i.DNSName, BaseDN: i.BaseDN, NetBIOSName: i.NetBIOSName, Servers: i.Servers, Port: i.Port, Transport: i.Transport,
+		UseGC: i.UseGC, AuthType: i.AuthType, CredentialID: i.CredentialID, Realm: i.Realm, KDCs: i.KDCs, TLSCAPEM: i.TLSCAPEM, TimeoutSec: i.TimeoutSec,
+		TLSSkipVerify: i.TLSSkipVerify, AllowPlaintextBind: i.AllowPlaintextBind, ReadOnly: i.ReadOnly}
+}
+
+// 明文 389 + 凭据且未开启 AllowPlaintextBind：Guard 拒绝，拨号器一次都不会被调用，审计里有 denied。
+func TestPlaintextBindRefusedWithoutDial(t *testing.T) {
+	e := setup(t)
+	in := base()
+	in.Transport = TransportLDAP
+	in.CredentialID = "c1"
+	res, err := e.svc.TestDraft(context.Background(), op, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OK || res.Error == nil || res.Error.Code != access.CodePlaintextRefused {
+		t.Fatalf("应返回 plaintext_refused: %+v", res)
+	}
+	if len(e.dial.calls) != 0 {
+		t.Fatal("被拒绝时不得拨号")
+	}
+	var denied bool
+	for _, r := range audits(t, e) {
+		if r.Result == store.ResultDenied {
+			denied = true
+		}
+	}
+	if !denied {
+		t.Fatal("拒绝必须留痕")
+	}
+}
+
+// 开启 AllowPlaintextBind 后：高风险、要原生确认，通过后才拨号，且审计 risk=high。
+func TestPlaintextBindAllowedIsHighRiskConfirmed(t *testing.T) {
+	e := setup(t)
+	in := base()
+	in.Transport = TransportLDAP
+	in.CredentialID = "c1"
+	in.AllowPlaintextBind = true
+	e.conf.answer = false
+	res, _ := e.svc.TestDraft(context.Background(), op, in, nil)
+	if res.OK || len(e.dial.calls) != 0 {
+		t.Fatal("取消确认不得拨号")
+	}
+	e.conf.answer = true
+	e.adv(access.DeclineCooldown + time.Second)
+	res, err := e.svc.TestDraft(context.Background(), op, in, nil)
+	if err != nil || !res.OK || len(e.dial.calls) != 1 {
+		t.Fatalf("res=%+v err=%v calls=%d", res, err, len(e.dial.calls))
+	}
+	last := e.conf.reqs[len(e.conf.reqs)-1]
+	if last.Risk != access.RiskHigh || !strings.Contains(last.Summary, "只保护口令") {
+		t.Fatalf("确认文案缺关键提示: %+v", last)
+	}
+	if res.Discovery == nil || res.Discovery.BaseDN != "DC=lab,DC=test" {
+		t.Fatalf("discovery = %+v", res.Discovery)
+	}
+}
+
+func TestTestPersistsResultAndNotifies(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	info, _ := e.svc.Create(ctx, op, base())
+	var got []Info
+	e.svc.SetNotify(func(i Info) { got = append(got, i) })
+	var stages []Stage
+	res, err := e.svc.Test(ctx, op, info.ID, sinkFn(func(s Stage) error { stages = append(stages, s); return nil }))
+	if err != nil || !res.OK {
+		t.Fatalf("%+v %v", res, err)
+	}
+	cur, _ := e.svc.Get(ctx, op, info.ID)
+	if cur.LastTestStatus != "ok" || cur.LastTestAt == nil || len(cur.NamingContexts) != 1 {
+		t.Fatalf("最近一次测试未落库: %+v", cur)
+	}
+	if len(got) != 1 || len(stages) == 0 {
+		t.Fatalf("通知=%d 阶段=%d", len(got), len(stages))
+	}
+	// 判定 + 结果两条记录用同一个 request_id。
+	byReq := map[string]int{}
+	for _, r := range audits(t, e) {
+		if r.Action == access.ActDomainTest {
+			byReq[r.RequestID]++
+		}
+	}
+	for id, n := range byReq {
+		if n != 2 {
+			t.Fatalf("request %s 有 %d 条记录，应为 2（判定+结果）", id, n)
+		}
+	}
+}
+
+func TestDialFailureIsResultNotError(t *testing.T) {
+	e := setup(t)
+	e.dial.err = diag.New(diag.StageTCP, "net.tcp.refused", "连接被拒绝", "检查端口", true, errors.New("refused"))
+	res, err := e.svc.TestDraft(context.Background(), op, base(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OK || res.Error == nil || res.Error.Code != "net.tcp.refused" {
+		t.Fatalf("%+v", res)
+	}
+	var outcomeErr bool
+	for _, r := range audits(t, e) {
+		if r.Phase == "outcome" && r.Result == store.ResultError {
+			outcomeErr = true
+		}
+	}
+	if !outcomeErr {
+		t.Fatal("失败应记 outcome=error")
+	}
+}
+
+type sinkFn func(Stage) error
+
+func (f sinkFn) Send(s Stage) error { return f(s) }

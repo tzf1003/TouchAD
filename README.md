@@ -76,6 +76,7 @@ docker compose -f deploy/samba-ad/compose.yaml down -v
 | [ROADMAP.md](ROADMAP.md) | Phase 1–6 的范围、验收标准与对应 issue |
 | [AGENTS.md](AGENTS.md) | 协作规范（issue → 分支 → 草稿 PR → 交叉评审 → 合并） |
 | [HANDOFF.md](HANDOFF.md) | 在飞状态快照 |
+| [docs/ipc.md](docs/ipc.md) | 页面 ↔ Go 的 IPC 接口：服务、方法、错误码、事件、Channel 约定 |
 | `docs/design/` | 设计系统与界面设计稿（进行中，[#14](https://github.com/tzf1003/TouchAD/issues/14)） |
 
 ## 参与贡献

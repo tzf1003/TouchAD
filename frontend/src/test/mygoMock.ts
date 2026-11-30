@@ -1,0 +1,32 @@
+import { vi } from "vitest";
+
+/**
+ * 测试用的 @/mygo 替身：只存在于 *.test.* 里，不进产品代码路径。
+ * 每个服务方法都是 vi.fn，用例按需 mockResolvedValue / mockRejectedValue。默认全部「后端不可用」。
+ */
+function service(...methods: string[]) {
+  return Object.fromEntries(methods.map((m) => [m, vi.fn().mockRejectedValue(new Error("no backend"))]));
+}
+
+function event() {
+  const listeners = new Set<(p: unknown) => void>();
+  return {
+    on: vi.fn((cb: (p: unknown) => void) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    }),
+    emit: (p: unknown) => listeners.forEach((cb) => cb(p)),
+  };
+}
+
+export function createMygoMock() {
+  return {
+    SystemService: service("health", "info", "openExternal"),
+    DomainService: service("create", "delete", "discover", "get", "list", "test", "testDraft", "update"),
+    AccessService: service("enableWriteMode", "setDistinctApprover", "setReadOnly", "state"),
+    CredentialService: service("create", "delete", "list", "update"),
+    AuditService: service("list", "verify"),
+    SettingsService: service("get", "list", "set"),
+    events: { accessChanged: event(), auditAppended: event(), domainStatus: event() },
+  };
+}

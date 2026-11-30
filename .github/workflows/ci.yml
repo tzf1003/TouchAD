@@ -138,7 +138,7 @@ jobs:
       - name: 启动靶场（首次构建较慢，等待 healthcheck 通过）
         run: docker compose -f deploy/samba-ad/compose.yaml up -d --build --wait
       - name: 集成测试
-        run: go test -tags integration -count=1 -v ./internal/protocol/...
+        run: go test -tags integration -count=1 -v ./internal/protocol/... ./internal/service/...
         env:
           TOUCHAD_REQUIRE_LAB: "1"
       - name: 失败时导出靶场日志
