@@ -43,7 +43,8 @@ jobs:
           go mod tidy
           git diff --exit-code go.mod go.sum
 
-      - name: 导入规则（internal/archtest）
+      # 依赖规则 + 禁用符号（NTLMBind/NTLMBindWithHash、dangerouslySetInnerHTML、srcdoc、<iframe）+ CSP 基线（源文件）。
+      - name: 架构与安全策略检查（internal/archtest）
         run: go test ./internal/archtest/...
 
       - name: mygo.ts 生成物是最新的
@@ -87,6 +88,25 @@ jobs:
 
       - name: 构建应用（mygo build）
         run: bun run build -- -skip-installer
+      - name: CSP 基线（frontend/dist/index.html）
+        run: go test -count=1 -run 'TestCSPBaseline' ./internal/archtest/...
+        env:
+          TOUCHAD_REQUIRE_DIST: "1"
+
+      - name: 断言发布产物不是开发构建（IsDev() 为假）
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            bin=build/windows-amd64/TouchAD.exe
+          else
+            bin="$(ls build/darwin-*/TouchAD.app/Contents/MacOS/TouchAD | head -n1)"
+          fi
+          echo "产物: $bin"
+          # GUI 子系统的 exe 在 bash 里不会等待；经管道读取以等到进程退出。
+          env -u MYGO_ENV "$bin" --selfcheck selfcheck.json | cat
+          cat selfcheck.json
+          grep -q '"dev":false' selfcheck.json || { echo "::error::发布产物是开发构建（IsDev() 为真）"; exit 1; }
+
       - name: 上传构建产物
         uses: actions/upload-artifact@v7
         with:

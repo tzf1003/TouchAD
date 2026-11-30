@@ -5,8 +5,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"log/slog"
+	"os"
+	"runtime"
 
 	"github.com/egoist/mygo"
 
@@ -14,7 +17,23 @@ import (
 	"github.com/tzf1003/touchad/internal/platform"
 )
 
+// selfcheck 供 CI 断言发布产物不是开发构建（开发构建信任回环地址上任意端口的页面，ARCHITECTURE.md §2.2）：
+// `touchad --selfcheck <文件>` 写出构建信息后立即退出，不启动应用、无任何其他副作用。
+func selfcheck(path string) error {
+	b, err := json.Marshal(map[string]any{"dev": mygo.IsDev(), "os": runtime.GOOS, "arch": runtime.GOARCH})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o600)
+}
+
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--selfcheck" {
+		if err := selfcheck(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	mygo.App.SetName("TouchAD")
 
 	a := app.New(platform.Env{}, slog.Default())
