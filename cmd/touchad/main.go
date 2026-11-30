@@ -7,9 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"log"
-	"log/slog"
 	"os"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 
@@ -35,15 +35,21 @@ func main() {
 		return
 	}
 	mygo.App.SetName("TouchAD")
+	// 所有 slog 输出先经脱敏 Handler（ARCHITECTURE.md §8.3）：以后直接 slog.Info(... "password", x) 也不会原样落盘。
+	logger := setupLogging(os.Stderr)
 
-	a := app.New(platform.Env{}, slog.Default())
+	var win atomic.Pointer[mygo.Window] // 对话框在其它 goroutine 读取父窗口
+	a := app.New(platform.Env{}, app.Deps{
+		KeyStore:  platform.KeyStore{},
+		Confirmer: platform.NativeConfirmer{Parent: win.Load},
+	}, logger)
 	mygo.Bind(a.Bindings()...)
 
 	mygo.App.WhenReady(func() {
 		if err := a.Start(context.Background()); err != nil {
 			log.Fatalf("启动失败: %v", err)
 		}
-		platform.OpenMainWindow()
+		win.Store(platform.OpenMainWindow())
 	})
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = a.Close() })
 

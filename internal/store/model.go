@@ -1,0 +1,225 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// 常见错误；仓储实现必须用 errors.Is 可识别的形式返回。
+var (
+	ErrNotFound = errors.New("store: 记录不存在")
+	ErrConflict = errors.New("store: 记录冲突（唯一约束或外键）")
+)
+
+// DefaultProjectID 是 P1 唯一的默认项目（P5 起才启用多项目）。
+const DefaultProjectID = "default"
+
+// Project 是项目/演练范围。
+type Project struct {
+	ID          string
+	Name        string
+	Description string
+	CreatedAt   time.Time
+}
+
+// Credential 只含密文；明文永远不进入仓储层。
+type Credential struct {
+	ID         string
+	ProjectID  string
+	Name       string
+	Kind       string // password | kerberos_keytab | ssh_key …
+	Username   string
+	Realm      string
+	Ciphertext []byte
+	Nonce      []byte
+	KeyVersion int
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+// Server 是域控候选：Host 用于 TLS 证书校验与 Kerberos SPN，Addr（可选）是实际拨号地址（IP 直连时用）。
+type Server struct {
+	Host string `json:"host"`
+	Addr string `json:"addr,omitempty"`
+}
+
+// Domain 是一个域连接配置。
+type Domain struct {
+	ID            string
+	ProjectID     string
+	Name          string
+	DNSName       string
+	BaseDN        string
+	NetBIOSName   string
+	Servers       []Server
+	Port          int
+	Transport     string // ldap | ldaps | starttls
+	UseGC         bool
+	AuthType      string // simple | kerberos
+	CredentialID  string // 空表示未绑定
+	Realm         string
+	KDCs          []string
+	TLSCAPEM      string
+	TLSSkipVerify bool
+	// AllowPlaintextBind 显式允许在明文 389 上做简单绑定（口令明文过网，高风险，须经 Guard 确认与审计）。默认 false。
+	AllowPlaintextBind bool
+	ReadOnly           bool
+	TimeoutSec         int
+	NamingContexts     []string
+	LastTestAt         *time.Time
+	LastTestStatus     string
+	LastTestError      string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+// Audit 的 Phase 与 Result 取值。
+const (
+	PhaseDecision = "decision" // Guard 的判定记录（动作执行前）
+	PhaseOutcome  = "outcome"  // 动作的执行结果记录（与判定记录共享 RequestID）
+
+	// 判定记录的结果：allowed | denied；结果记录的结果：ok | error | cancelled（ARCHITECTURE.md §5.1）。
+	ResultAllowed   = "allowed"
+	ResultDenied    = "denied"
+	ResultOK        = "ok"
+	ResultError     = "error"
+	ResultCancelled = "cancelled"
+)
+
+// ValidAuditResult 判断 result 是否与 phase 相容。
+func ValidAuditResult(phase, result string) bool {
+	switch phase {
+	case PhaseDecision:
+		return result == ResultAllowed || result == ResultDenied
+	case PhaseOutcome:
+		return result == ResultOK || result == ResultError || result == ResultCancelled
+	}
+	return false
+}
+
+// AuditRecord 是审计日志的一行（只追加）。
+type AuditRecord struct {
+	Seq        int64 // 链内序号，从 1 开始连续
+	ID         string
+	RequestID  string // 关联同一次请求的判定与结果记录
+	Phase      string
+	TS         time.Time
+	Actor      string
+	ProjectID  string
+	Action     string
+	TargetType string
+	TargetID   string
+	DomainID   string
+	Result     string
+	Risk       string
+	Detail     json.RawMessage // 已脱敏的规范化 JSON 对象
+	PrevHash   string
+	Hash       string
+}
+
+// AuditFilter 是审计查询条件，零值字段不参与过滤。
+type AuditFilter struct {
+	Actor     string
+	Action    string
+	DomainID  string
+	RequestID string
+	Result    string
+	Phase     string
+	Since     time.Time
+	Until     time.Time
+}
+
+// Page 是分页参数；Limit<=0 取默认 100，上限 1000。
+type Page struct {
+	Offset int
+	Limit  int
+}
+
+// Normalize 返回规整后的分页参数。
+func (p Page) Normalize() Page {
+	if p.Limit <= 0 {
+		p.Limit = 100
+	}
+	if p.Limit > 1000 {
+		p.Limit = 1000
+	}
+	if p.Offset < 0 {
+		p.Offset = 0
+	}
+	return p
+}
+
+// SettingsRepo 是应用设置（KV，value 为 JSON）。
+type SettingsRepo interface {
+	Get(ctx context.Context, key string) (json.RawMessage, error) // 不存在返回 ErrNotFound
+	Set(ctx context.Context, key string, value json.RawMessage) error
+	List(ctx context.Context) (map[string]json.RawMessage, error)
+}
+
+// SecurityPrefix 是安全开关键的保留前缀：这些键与通用设置存放在同一张表，
+// 但通用 SettingsRepo 读不到、写不了，只有 SecurityRepo（供 access 使用）能读写（ARCHITECTURE.md §3.1）。
+const SecurityPrefix = "sec."
+
+// ErrReservedKey 表示通用设置接口被用来触碰安全开关键（或安全接口被用于普通键）。
+var ErrReservedKey = errors.New("store: 键属于保留命名空间")
+
+// SecurityRepo 保存全局只读等安全开关。只应被 internal/access 使用；
+// 通用的 SettingsRepo 对 `sec.` 前缀的键一律拒绝。
+type SecurityRepo interface {
+	Get(ctx context.Context, key string) (json.RawMessage, error) // 不存在返回 ErrNotFound
+	Set(ctx context.Context, key string, value json.RawMessage) error
+}
+
+// ProjectRepo 管理项目。
+type ProjectRepo interface {
+	Get(ctx context.Context, id string) (Project, error)
+	List(ctx context.Context) ([]Project, error)
+}
+
+// CredentialRepo 管理密文凭据。
+type CredentialRepo interface {
+	Create(ctx context.Context, c Credential) error
+	Update(ctx context.Context, c Credential) error
+	Get(ctx context.Context, id string) (Credential, error)
+	List(ctx context.Context, projectID string) ([]Credential, error)
+	Delete(ctx context.Context, id string) error // 仍被域引用时返回 ErrConflict
+}
+
+// DomainRepo 管理域连接。
+type DomainRepo interface {
+	Create(ctx context.Context, d Domain) error
+	Update(ctx context.Context, d Domain) error
+	Get(ctx context.Context, id string) (Domain, error)
+	List(ctx context.Context, projectID string) ([]Domain, error)
+	Delete(ctx context.Context, id string) error
+	// RecordTest 只更新最近一次连接测试的结果与发现到的命名上下文。
+	RecordTest(ctx context.Context, id string, at time.Time, status, errText string, namingContexts []string) error
+}
+
+// AuditRepo 只追加。哈希链由 internal/audit 计算，仓储只负责在一个事务里
+// 读取链尾、写入新行（AppendChained），防止并发写出分叉的链。
+type AuditRepo interface {
+	// AppendChained 在事务内读取链尾，调用 build 生成待写记录（填充 Seq/PrevHash/Hash），再写入。
+	AppendChained(ctx context.Context, build func(prev *AuditRecord) (AuditRecord, error)) (AuditRecord, error)
+	List(ctx context.Context, f AuditFilter, p Page) ([]AuditRecord, int, error) // 新到旧；返回总数
+	// Scan 按 Seq 升序遍历全部记录，供校验。fn 返回错误则中止。
+	Scan(ctx context.Context, fn func(AuditRecord) error) error
+}
+
+// Store 聚合各仓储。业务只依赖本接口。
+type Store interface {
+	Settings() SettingsRepo
+	Security() SecurityRepo
+	Projects() ProjectRepo
+	Credentials() CredentialRepo
+	Domains() DomainRepo
+	Audit() AuditRepo
+
+	// InTx 在事务内运行 fn；fn 里只能使用传入的 Store。fn 返回错误则回滚。
+	InTx(ctx context.Context, fn func(tx Store) error) error
+	// Driver 返回数据库驱动名（sqlite | postgres），供 Health 展示。
+	Driver() string
+	Close() error
+}
