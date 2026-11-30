@@ -1,0 +1,30 @@
+import path from "node:path";
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig, type Plugin } from "vite";
+
+// index.html 的 CSP 禁止内联脚本与远程脚本（ARCHITECTURE.md §2.2）。
+// 开发服务器需要 HMR 内联脚本与 WebSocket，故仅在 serve 时放宽；构建产物保持严格。
+function devCsp(): Plugin {
+  return {
+    name: "touchad-dev-csp",
+    apply: "serve",
+    transformIndexHtml: (html) =>
+      html.replace(
+        /<meta http-equiv="Content-Security-Policy"[^>]*>/,
+        `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://localhost:5173 http://localhost:5173; object-src 'none'; base-uri 'none'; form-action 'none'" />`,
+      ),
+  };
+}
+
+export default defineConfig({
+  plugins: [react(), tailwindcss(), devCsp()],
+  resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
+  server: {
+    // mygo dev 加载 mygo.config.ts 里的 devUrl。
+    port: 5173,
+    strictPort: true,
+    watch: { ignored: ["**/.mygo/**", "**/build/**"] },
+  },
+  build: { outDir: "dist", emptyOutDir: true },
+});
