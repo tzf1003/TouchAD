@@ -142,8 +142,8 @@ func TestLabPhase2DelegationAndAccessDenied(t *testing.T) {
 	if recs := lim.auditRecs(t, string(access.ActDirectoryModify)); len(recs) < 2 {
 		t.Fatalf("拒绝的写也应有两段审计: %d", len(recs))
 	}
-	if _, err := lim.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: lim.domID, DN: target1, Password: secret.FromString("TouchAD-Lab-Denied1!")}); codeOf(err) != CodeWriteDenied && codeOf(err) != CodePasswordPolicy {
-		// Samba 对无权重置口令返回 insufficient_access；不能是别的码，更不能成功。
+	if _, err := lim.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: lim.domID, DN: target1, Password: secret.FromString("TouchAD-Lab-Denied1!")}); codeOf(err) != CodeWriteDenied {
+		// Samba 对无权重置口令返回 insufficient_access → directory.write_access_denied；不接受其它码（含口令策略），更不能成功。
 		t.Fatalf("无委派账号重置口令应被拒绝: %v", err)
 	}
 
@@ -233,10 +233,14 @@ func TestLabPhase2SensitiveMaskAndReveal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MCP 搜索 LAPS 对象: %v", err)
 	}
+	sawLaps := false
 	for _, e := range msr.Entries {
 		for _, a := range e.Attributes {
-			if strings.EqualFold(a.Name, "ms-Mcs-AdmPwd") && !a.Masked {
-				t.Fatal("MCP 搜索结果里 ms-Mcs-AdmPwd 应被屏蔽")
+			if strings.EqualFold(a.Name, "ms-Mcs-AdmPwd") {
+				sawLaps = true
+				if !a.Masked {
+					t.Fatal("MCP 搜索结果里 ms-Mcs-AdmPwd 应被屏蔽")
+				}
 			}
 			for _, v := range a.Values {
 				if v.Raw != "" {
@@ -244,6 +248,9 @@ func TestLabPhase2SensitiveMaskAndReveal(t *testing.T) {
 				}
 			}
 		}
+	}
+	if !sawLaps {
+		t.Fatalf("MCP 搜索应返回 ms-Mcs-AdmPwd（已屏蔽），而不是整个属性消失: %+v", msr.Entries)
 	}
 
 	// RevealSecret：拒绝确认 → 没有值；同意确认 → 明文，审计只有 DN 与属性名。

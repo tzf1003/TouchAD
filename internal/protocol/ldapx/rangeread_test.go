@@ -2,6 +2,7 @@ package ldapx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -14,12 +15,21 @@ type rangeConn struct {
 	vals     []string
 	step     int
 	requests []string // 每次 Search 请求的属性，便于断言续取序列
+	// failAt>0：第 failAt 次 Search 返回 errFake（模拟续取中途出错）。
+	failAt int
 	// brokenAfter>0：第 N 次续取起不再返回范围属性（模拟异常服务器，防死循环）。
 	brokenAfter int
 }
 
 func (c *rangeConn) Search(_ context.Context, req SearchRequest) ([]Entry, error) {
 	c.requests = append(c.requests, strings.Join(req.Attributes, ","))
+	// 保险：防死循环类退化立刻失败而不是挂到 go test 超时。
+	if len(c.requests) > 300 {
+		return nil, errRunaway
+	}
+	if c.failAt > 0 && len(c.requests) == c.failAt {
+		return nil, errFake
+	}
 	lo := 0
 	for _, a := range req.Attributes {
 		if _, l, _, ok := parseRange(a); ok {
@@ -37,6 +47,11 @@ func (c *rangeConn) Search(_ context.Context, req SearchRequest) ([]Entry, error
 	}
 	return []Entry{{DN: req.BaseDN, Attributes: map[string][]string{"cn": {"g"}, name: c.vals[lo:hi]}}}, nil
 }
+
+var (
+	errFake    = errors.New("fake: 续取失败")
+	errRunaway = errors.New("fake: 请求次数失控")
+)
 
 func members(n int) []string {
 	out := make([]string, n)
@@ -76,6 +91,10 @@ func TestReadEntryRangeManySegmentsAndCap(t *testing.T) {
 	if err != nil || len(res.Entry.Attributes["member"]) != 1200 || res.Truncated["member"] != 1200 {
 		t.Fatalf("上限截断: %v n=%d trunc=%v", err, len(res.Entry.Attributes["member"]), res.Truncated)
 	}
+	// 取到上限（1000<1200 → 续取第二段=2000>=1200）后必须停止：只有首次 + 一次续取，不再取第三段。
+	if len(c.requests) != 2 {
+		t.Fatalf("达到上限应停止续取: %v", c.requests)
+	}
 }
 
 func TestReadEntryRangeStopsWhenServerStopsSegmenting(t *testing.T) {
@@ -86,6 +105,35 @@ func TestReadEntryRangeStopsWhenServerStopsSegmenting(t *testing.T) {
 	}
 	if len(c.requests) != 2 || len(res.Entry.Attributes["member"]) != 1000 {
 		t.Fatalf("服务器不再返回范围属性时应停止而不是死循环: req=%d n=%d", len(c.requests), len(res.Entry.Attributes["member"]))
+	}
+}
+
+func TestReadEntryRangeContinuationErrorIsReturned(t *testing.T) {
+	c := &rangeConn{vals: members(3000), step: 1000, failAt: 2}
+	res, _, err := ReadEntry(context.Background(), c, "CN=g,DC=x", []string{"member"}, 0)
+	if !errors.Is(err, errFake) {
+		t.Fatalf("续取出错必须返回该错误，而不是吞掉返回部分结果: %v", err)
+	}
+	if len(res.Entry.Attributes) != 0 {
+		t.Fatalf("出错时不应返回部分结果: %+v", res.Entry)
+	}
+	// 第三段出错同样返回。
+	c = &rangeConn{vals: members(3000), step: 1000, failAt: 3}
+	if _, _, err := ReadEntry(context.Background(), c, "CN=g,DC=x", []string{"member"}, 0); !errors.Is(err, errFake) {
+		t.Fatalf("第三段出错应返回错误: %v", err)
+	}
+}
+
+// 服务器每段只回 1 个值：续取次数必须被 maxRangeRounds 截住并报错，而不是循环到取完 5000 个值。
+func TestReadEntryRangeRoundsCapped(t *testing.T) {
+	c := &rangeConn{vals: members(5000), step: 1}
+	_, _, err := ReadEntry(context.Background(), c, "CN=g,DC=x", []string{"member"}, 0)
+	if !errors.Is(err, ErrRangeRounds) {
+		t.Fatalf("续取次数超限应返回 ErrRangeRounds: %v", err)
+	}
+	// 首次 Search + maxRangeRounds 次续取。
+	if len(c.requests) != maxRangeRounds+1 {
+		t.Fatalf("请求次数 = %d，期望 %d", len(c.requests), maxRangeRounds+1)
 	}
 }
 

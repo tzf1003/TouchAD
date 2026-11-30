@@ -2,10 +2,18 @@ package ldapx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 )
+
+// maxRangeRounds 是范围检索续取次数的上限：正常的 AD 每段 1500 个值、值数上限 5000，几轮就够；
+// 超过说明服务器行为异常（每段只回很少的值或反复回同一段），报错而不是无限续取。
+const maxRangeRounds = 100
+
+// ErrRangeRounds 表示范围检索续取次数超过 maxRangeRounds。
+var ErrRangeRounds = errors.New("ldap.range.too_many_rounds: 范围检索续取次数超限，服务器返回的分段异常")
 
 // ReadResult 是 ReadEntry 的结果：多值属性已按范围检索合并。
 type ReadResult struct {
@@ -48,7 +56,7 @@ func ReadEntry(ctx context.Context, c Conn, dn string, attrs []string, maxValues
 		}
 	}
 	merge(ents[0])
-	for len(pending) > 0 {
+	for rounds := 0; len(pending) > 0; rounds++ {
 		var req []string
 		for base, from := range pending {
 			if len(res.Entry.Attributes[base]) >= maxValues {
@@ -60,6 +68,9 @@ func ReadEntry(ctx context.Context, c Conn, dn string, attrs []string, maxValues
 		}
 		if len(req) == 0 {
 			break
+		}
+		if rounds >= maxRangeRounds {
+			return ReadResult{}, true, ErrRangeRounds
 		}
 		more, err := c.Search(ctx, SearchRequest{BaseDN: dn, Scope: ScopeBase, Filter: "(objectClass=*)", Attributes: req})
 		if err != nil {
