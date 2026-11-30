@@ -46,6 +46,12 @@ const (
 	CodeSensitiveQuery = "directory.sensitive_filter" // Guard 拒绝码：MCP 来源的过滤器引用了敏感属性
 )
 
+// Value 是解码后的属性值（ipc 经此别名引用，不直接依赖 protocol 层）。
+type Value = adattr.Value
+
+// TreeAttributes 是目录树节点需要的最小属性集（树里只显示名称与对象类型）。
+var TreeAttributes = []string{"objectClass", "name", "description", "systemFlags"}
+
 // SearchRequest 是一次分页搜索。Cursor 非空表示继续上一页（其余字段忽略，PageSize 可调）。
 type SearchRequest struct {
 	DomainID   string   `json:"domainId"`

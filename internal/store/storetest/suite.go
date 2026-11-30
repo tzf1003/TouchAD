@@ -22,17 +22,18 @@ type Factory func(t *testing.T) store.Store
 func Run(t *testing.T, newStore Factory) {
 	t.Helper()
 	cases := map[string]func(*testing.T, store.Store){
-		"默认项目":         testDefaultProject,
-		"设置读写":         testSettings,
-		"凭据增删改查":       testCredentials,
-		"凭据被域引用时不可删除":  testCredentialInUse,
-		"域增删改查与JSON字段": testDomains,
-		"域记录连接测试结果":    testDomainRecordTest,
-		"域证书固定读写":      testDomainTLSPins,
-		"事务提交与回滚":      testTx,
-		"审计追加链与分页过滤":   testAudit,
-		"审计并发追加不分叉":    testAuditConcurrent,
-		"审计只追加（不可改删）":  testAuditAppendOnly,
+		"默认项目":          testDefaultProject,
+		"设置读写":          testSettings,
+		"凭据增删改查":        testCredentials,
+		"凭据被域引用时不可删除":   testCredentialInUse,
+		"域增删改查与JSON字段":  testDomains,
+		"域记录连接测试结果":     testDomainRecordTest,
+		"域证书固定读写":       testDomainTLSPins,
+		"事务提交与回滚":       testTx,
+		"审计追加链与分页过滤":    testAudit,
+		"审计并发追加不分叉":     testAuditConcurrent,
+		"审计只追加（不可改删）":   testAuditAppendOnly,
+		"保存查询增删改查与项目隔离": testSavedQueries,
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })
@@ -451,5 +452,73 @@ func testAuditAppendOnly(t *testing.T, s store.Store) {
 		Delete(context.Context, string) error
 	}); ok {
 		t.Fatalf("AuditRepo 不应提供 Delete: %s", r.ID)
+	}
+}
+
+func testSavedQueries(t *testing.T, s store.Store) {
+	now := store.Now()
+	d := newDomain("sq", "")
+	if err := s.Domains().Create(ctx(), d); err != nil {
+		t.Fatal(err)
+	}
+	q := store.SavedQuery{ID: store.NewID(), ProjectID: store.DefaultProjectID, DomainID: d.ID, Name: "启用的用户", BaseDN: "OU=Corp,DC=corp,DC=example",
+		Scope: "sub", Filter: "(&(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))", Attributes: []string{"cn", "mail"}, CreatedAt: now, UpdatedAt: now}
+	if err := s.SavedQueries().Create(ctx(), q); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.SavedQueries().Get(ctx(), store.DefaultProjectID, q.ID)
+	if err != nil || got.Filter != q.Filter || got.DomainID != d.ID || len(got.Attributes) != 2 || got.Scope != "sub" {
+		t.Fatalf("往返不一致: %+v %v", got, err)
+	}
+	dup := q
+	dup.ID = store.NewID()
+	if err := s.SavedQueries().Create(ctx(), dup); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("同项目同名应 ErrConflict: %v", err)
+	}
+	bad := q
+	bad.ID, bad.Name, bad.Scope = store.NewID(), "bad", "weird"
+	if err := s.SavedQueries().Create(ctx(), bad); err == nil {
+		t.Fatal("非法 scope 应被拒绝")
+	}
+	// 全域查询：DomainID 为空。
+	all := store.SavedQuery{ID: store.NewID(), ProjectID: store.DefaultProjectID, Name: "全部计算机", Scope: "sub", Filter: "(objectClass=computer)", CreatedAt: now, UpdatedAt: now}
+	if err := s.SavedQueries().Create(ctx(), all); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := s.SavedQueries().Get(ctx(), store.DefaultProjectID, all.ID); g.DomainID != "" || g.Attributes == nil {
+		t.Fatalf("全域查询字段不对: %+v", g)
+	}
+	q.Name, q.Filter, q.Attributes = "启用的用户2", "(objectClass=user)", nil
+	q.UpdatedAt = store.Now()
+	if err := s.SavedQueries().Update(ctx(), q); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := s.SavedQueries().Get(ctx(), store.DefaultProjectID, q.ID); g.Name != "启用的用户2" || g.Filter != "(objectClass=user)" || len(g.Attributes) != 0 {
+		t.Fatalf("更新未生效: %+v", g)
+	}
+	l, err := s.SavedQueries().List(ctx(), store.DefaultProjectID)
+	if err != nil || len(l) != 2 {
+		t.Fatalf("List: %v %v", l, err)
+	}
+	// 项目隔离：别的项目看不到、改不了、删不了。
+	if l, _ := s.SavedQueries().List(ctx(), "other"); len(l) != 0 {
+		t.Fatalf("其他项目不应看到: %+v", l)
+	}
+	if _, err := s.SavedQueries().Get(ctx(), "other", q.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("跨项目 Get 应 ErrNotFound: %v", err)
+	}
+	if err := s.SavedQueries().Delete(ctx(), "other", q.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("跨项目 Delete 应 ErrNotFound: %v", err)
+	}
+	other := q
+	other.ProjectID = "other"
+	if err := s.SavedQueries().Update(ctx(), other); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("跨项目 Update 应 ErrNotFound: %v", err)
+	}
+	if err := s.SavedQueries().Delete(ctx(), store.DefaultProjectID, q.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SavedQueries().Get(ctx(), store.DefaultProjectID, q.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("删除后应 ErrNotFound: %v", err)
 	}
 }

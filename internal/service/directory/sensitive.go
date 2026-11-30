@@ -39,6 +39,6 @@ var knownNonSensitive = map[string]bool{
 	"member": true, "memberof": true, "useraccountcontrol": true, "objectguid": true, "objectsid": true, "whencreated": true,
 	"whenchanged": true, "grouptype": true, "primarygroupid": true, "lastlogontimestamp": true, "pwdlastset": true,
 	"operatingsystem": true, "dnshostname": true, "objectcategory": true, "systemflags": true, "instancetype": true,
-	"showinadvancedviewonly": true, "isdeleted": true, "usnchanged": true, "usncreated": true, "childcount": true,
-	"subrefs": true, "namingcontexts": true, "title": true, "department": true, "company": true, "telephonenumber": true,
+	"showinadvancedviewonly": true, "isdeleted": true, "usnchanged": true, "usncreated": true,
+	"subrefs": true, "title": true, "department": true, "company": true, "telephonenumber": true,
 }

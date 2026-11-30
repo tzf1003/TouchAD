@@ -297,3 +297,17 @@ func TestConfidentialLoadFailureFailsClosed(t *testing.T) {
 	}
 	reject2("(secretish=x)")
 }
+
+// AD 范围检索的中间分段（member;range=0-1499）在列表里值不全，必须带截断标志；最后一段（-*）与普通属性不带。
+func TestShapeMarksOpenRangeTruncated(t *testing.T) {
+	e := setup(t, 1)
+	out := e.svc.shape("d1", ldapx.Entry{DN: "CN=g," + baseDN, Attributes: map[string][]string{
+		"member;range=0-1499": {"CN=a"}, "member;range=1500-*": {"CN=b"}, "cn": {"g"}}}, ListValuesPerAttr, nil)
+	got := map[string]bool{}
+	for _, a := range out.Attributes {
+		got[a.Name] = a.Truncated
+	}
+	if !got["member;range=0-1499"] || got["member;range=1500-*"] || got["cn"] {
+		t.Fatalf("截断标志不对: %v", got)
+	}
+}

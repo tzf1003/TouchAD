@@ -220,6 +220,29 @@ type DomainRepo interface {
 	RecordTest(ctx context.Context, id string, at time.Time, status, errText string, namingContexts []string) error
 }
 
+// SavedQuery 是保存的 LDAP 查询。只存查询条件，不存任何结果（结果里可能有敏感值）。
+type SavedQuery struct {
+	ID         string
+	ProjectID  string
+	DomainID   string // 空 = 对所有域可用
+	Name       string
+	BaseDN     string
+	Scope      string // base | one | sub
+	Filter     string
+	Attributes []string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+}
+
+// SavedQueryRepo 管理保存的查询；所有读取都按项目隔离。
+type SavedQueryRepo interface {
+	Create(ctx context.Context, q SavedQuery) error // 同项目同名返回 ErrConflict
+	Update(ctx context.Context, q SavedQuery) error // 按 id 与 project_id 匹配；不存在 ErrNotFound
+	Get(ctx context.Context, projectID, id string) (SavedQuery, error)
+	List(ctx context.Context, projectID string) ([]SavedQuery, error)
+	Delete(ctx context.Context, projectID, id string) error
+}
+
 // AuditRepo 只追加。哈希链由 internal/audit 计算，仓储只负责在一个事务里
 // 读取链尾、写入新行（AppendChained），防止并发写出分叉的链。
 type AuditRepo interface {
@@ -238,6 +261,7 @@ type Store interface {
 	Credentials() CredentialRepo
 	Domains() DomainRepo
 	Audit() AuditRepo
+	SavedQueries() SavedQueryRepo
 
 	// InTx 在事务内运行 fn；fn 里只能使用传入的 Store。fn 返回错误则回滚。
 	InTx(ctx context.Context, fn func(tx Store) error) error

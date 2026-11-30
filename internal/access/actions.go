@@ -83,6 +83,10 @@ const (
 	ActDirectoryReadSensitive = "directory.read_sensitive"
 	// ActDirectoryReadSecret 读取一个敏感属性（LAPS/BitLocker/gMSA 等）的明文值：高风险，须 Go 侧原生确认，审计只记 DN 与属性名。
 	ActDirectoryReadSecret = "directory.read_secret"
+	// 保存查询（#16）：只改本机数据库里的查询定义（不含结果），不改目标环境，故不受全局只读约束；写操作照样审计。
+	ActDirectoryQueryRead = "directory.query_read"
+	ActDirectoryQuerySave = "directory.query_save"
+	ActDirectoryQueryDrop = "directory.query_delete"
 )
 
 // DefaultActions 是 P1 的动作注册表。
@@ -114,5 +118,8 @@ func DefaultActions() map[string]ActionSpec {
 		ActDirectoryRead:          {MinRisk: RiskLow},
 		ActDirectoryReadSensitive: {MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryReadSecret:    {MinRisk: RiskHigh, AuditAllowed: true},
+		ActDirectoryQueryRead:     {MinRisk: RiskLow},
+		ActDirectoryQuerySave:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDirectoryQueryDrop:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 	}
 }

@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,7 @@ func TestMigrateIdempotentAcrossReopen(t *testing.T) {
 			t.Fatalf("第 %d 次打开: %v", i+1, err)
 		}
 		var n int
-		if err := db.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != 2 {
+		if err := db.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != wantMigrations(t) {
 			t.Fatalf("schema_migrations 行数 = %d, %v", n, err)
 		}
 		_ = db.Close()
@@ -61,10 +62,23 @@ func TestModifiedAppliedMigrationRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 模拟「已应用的迁移被改动」：用不同内容的同版本迁移再迁移一次。
-	ms, err := loadMigrations(fstest.MapFS{
-		"0001_init.sql":            {Data: []byte("-- tampered\nSELECT 1;")},
-		"0002_domain_tls_pins.sql": {Data: []byte("SELECT 1;")},
-	})
+	// 只改第一个迁移的内容；其余迁移用真实内容（否则会因「数据库含有未知版本」先失败）。
+	tampered := fstest.MapFS{"0001_init.sql": {Data: []byte("-- tampered\nSELECT 1;")}}
+	entries, err := fs.ReadDir(migrations.SQLite(), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() == "0001_init.sql" {
+			continue
+		}
+		b, err := fs.ReadFile(migrations.SQLite(), e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tampered[e.Name()] = &fstest.MapFile{Data: b}
+	}
+	ms, err := loadMigrations(tampered)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,4 +144,14 @@ func TestFileCreatedOnDisk(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// wantMigrations 是内置迁移文件的个数：新增迁移时不必再改这个测试。
+func wantMigrations(t *testing.T) int {
+	t.Helper()
+	ms, err := loadMigrations(migrations.SQLite())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(ms)
 }
