@@ -16,7 +16,7 @@ func TestBoundServicesExportedSurface(t *testing.T) {
 		want []string
 	}{
 		"DomainService":     {NewDomainService(m), []string{"Create", "Delete", "Discover", "Get", "List", "PinCertificate", "Test", "TestDraft", "UnpinCertificate", "Update"}},
-		"DirectoryService":  {NewDirectoryService(m), []string{"Children", "CloseCursor", "Connect", "Connection", "DeleteQuery", "Disconnect", "Entry", "ListQueries", "RevealSecret", "SaveQuery", "Schema", "Search", "ValidateFilter"}},
+		"DirectoryService":  {NewDirectoryService(m), []string{"ACL", "Children", "CloseCursor", "Connect", "Connection", "DeleteQuery", "Disconnect", "Entry", "GPOs", "ListQueries", "RevealSecret", "SaveQuery", "Schema", "Search", "Trusts", "ValidateFilter"}},
 		"AccessService":     {NewAccessService(m), []string{"EnableWriteMode", "SetDistinctApprover", "SetReadOnly", "State"}},
 		"CredentialService": {NewCredentialService(m), []string{"Create", "Delete", "List", "Update"}},
 		"AuditService":      {NewAuditService(m), []string{"List", "Verify"}},
@@ -46,6 +46,15 @@ func TestServicesNotReadyBeforeAttach(t *testing.T) {
 	}
 	if _, err := NewDirectoryService(m).RevealSecret(ctx, "d", "dn", "a"); !errors.Is(err, ErrNotReady) {
 		t.Errorf("DirectoryService.RevealSecret: %v", err)
+	}
+	if _, err := NewDirectoryService(m).ACL(ctx, "d", "dn"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("DirectoryService.ACL: %v", err)
+	}
+	if _, err := NewDirectoryService(m).Trusts(ctx, "d"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("DirectoryService.Trusts: %v", err)
+	}
+	if _, err := NewDirectoryService(m).GPOs(ctx, "d"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("DirectoryService.GPOs: %v", err)
 	}
 	if _, err := NewAccessService(m).State(ctx); !errors.Is(err, ErrNotReady) {
 		t.Errorf("AccessService.State: %v", err)

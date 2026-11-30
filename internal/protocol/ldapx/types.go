@@ -108,7 +108,20 @@ type SearchRequest struct {
 	Attributes []string
 	SizeLimit  int // 0 = 服务器默认
 	TimeLimit  time.Duration
+	// SDFlags 非零时附带 LDAP_SERVER_SD_FLAGS_OID 控件（1.2.840.113556.1.4.801），只取安全描述符的指定部分。
+	// 只读 OWNER/GROUP/DACL（SDFlagsReadACL）不要求 SeSecurityPrivilege；带 SACL 位则需要。
+	SDFlags int32
 }
+
+// nTSecurityDescriptor 的部分选择位（MS-ADTS §3.1.1.3.4.1.11）。
+const (
+	SDFlagOwner int32 = 1
+	SDFlagGroup int32 = 2
+	SDFlagDACL  int32 = 4
+	SDFlagSACL  int32 = 8
+	// SDFlagsReadACL 是只读查看 ACL 用的组合：所有者、主组与 DACL，不含 SACL（不需要审计权限）。
+	SDFlagsReadACL = SDFlagOwner | SDFlagGroup | SDFlagDACL
+)
 
 // Entry 是一条结果。属性值一律是字符串；二进制属性以原始字节的字符串形式保存，由调用方决定如何展示。
 type Entry struct {

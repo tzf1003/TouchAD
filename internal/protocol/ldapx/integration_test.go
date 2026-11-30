@@ -11,6 +11,7 @@ package ldapx
 
 import (
 	"context"
+	"encoding/hex"
 	"net"
 	"os"
 	"os/exec"
@@ -402,5 +403,41 @@ func TestLabGlobalCatalog(t *testing.T) {
 				t.Fatalf("RootDSE：%v %+v", err, rd)
 			}
 		})
+	}
+}
+
+// SDFlags 控件：只取 OWNER/GROUP/DACL 时，返回的安全描述符不含 SACL（Control 的 SACL_PRESENT 位为 0）；
+// 不带控件时（管理员有审计权限）则含 SACL。证明控件真的发到了服务器并生效。
+func TestLabSDFlagsControl(t *testing.T) {
+	d := strictDC
+	requireLab(t, d)
+	ca := labCA(t, d)
+	c, _, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldaps), Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}},
+		Auth{Kind: AuthSimple, Username: "Administrator@lab.touchad.test", Password: secret.FromString("TouchAD-Lab-Admin1!")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(flags int32) []byte {
+		ents, err := c.Search(context.Background(), SearchRequest{BaseDN: "OU=Corp," + labBase, Scope: ScopeBase, Filter: "(objectClass=*)", Attributes: []string{"nTSecurityDescriptor"}, SDFlags: flags})
+		if err != nil || len(ents) != 1 {
+			t.Fatalf("读取失败：%v %d", err, len(ents))
+		}
+		v := ents[0].Get("nTSecurityDescriptor")
+		if len(v) != 1 {
+			t.Fatalf("没有返回 nTSecurityDescriptor：%v", ents[0].Attributes)
+		}
+		return []byte(v[0])
+	}
+	const saclPresent, daclPresent = 0x0010, 0x0004
+	ctl := func(b []byte) uint16 { return uint16(b[2]) | uint16(b[3])<<8 }
+	acl := get(SDFlagsReadACL)
+	if acl[0] != 1 || ctl(acl)&daclPresent == 0 || ctl(acl)&saclPresent != 0 {
+		t.Fatalf("OWNER|GROUP|DACL 应含 DACL 且不含 SACL：control=%#x", ctl(acl))
+	}
+	if all := get(SDFlagsReadACL | SDFlagSACL); ctl(all)&saclPresent == 0 {
+		t.Fatalf("带 SACL 位时管理员应能读到 SACL：control=%#x", ctl(all))
+	}
+	if p := os.Getenv("TOUCHAD_DUMP_SD"); p != "" {
+		_ = os.WriteFile(p, []byte(hex.EncodeToString(acl)+"\n"), 0o600)
 	}
 }

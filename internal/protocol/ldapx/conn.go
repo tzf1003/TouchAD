@@ -64,8 +64,12 @@ func (c *conn) RootDSE(ctx context.Context) (RootDSE, error) {
 }
 
 func (c *conn) Search(ctx context.Context, req SearchRequest) ([]Entry, error) {
+	var controls []goldap.Control
+	if req.SDFlags != 0 {
+		controls = append(controls, &goldap.ControlMicrosoftSDFlags{ControlValue: req.SDFlags})
+	}
 	sr := goldap.NewSearchRequest(req.BaseDN, scopeOf(req.Scope), goldap.NeverDerefAliases, req.SizeLimit, int(req.TimeLimit.Seconds()), false,
-		req.Filter, req.Attributes, nil)
+		req.Filter, req.Attributes, controls)
 	res, err := c.call(ctx, sr)
 	if err != nil {
 		if res == nil || !goldap.IsErrorWithCode(err, goldap.LDAPResultSizeLimitExceeded) {
