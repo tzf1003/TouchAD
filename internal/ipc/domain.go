@@ -129,6 +129,8 @@ type TestResultDTO struct {
 	Discovery *DiscoveryDTO  `json:"discovery,omitempty"`
 	// PinMismatch 非空：失败原因是证书公钥与已固定的不一致；此时没有向服务器发送任何凭据，也没有「跳过校验」的出路。
 	PinMismatch *PinMismatchDTO `json:"pinMismatch,omitempty"`
+	// AuditFailed：测试已完成、结果有效，但「结果」记录没能写进审计日志；界面须明确提示，不得当作成功静默放过。
+	AuditFailed bool `json:"auditFailed,omitempty"`
 }
 
 // DomainStatusEvent 在域的连接状态变化（测试完成）后广播。
@@ -315,7 +317,7 @@ func toStage(s domain.Stage) StageDTO {
 }
 
 func toTestResult(r domain.TestResult) TestResultDTO {
-	out := TestResultDTO{OK: r.OK, Server: r.Server, Secure: r.Secure, ElapsedMs: r.ElapsedMs, Error: toStageError(r.Error), Stages: make([]StageDTO, 0, len(r.Stages))}
+	out := TestResultDTO{OK: r.OK, Server: r.Server, Secure: r.Secure, ElapsedMs: r.ElapsedMs, Error: toStageError(r.Error), AuditFailed: r.AuditFailed, Stages: make([]StageDTO, 0, len(r.Stages))}
 	for _, s := range r.Stages {
 		out.Stages = append(out.Stages, toStage(s))
 	}

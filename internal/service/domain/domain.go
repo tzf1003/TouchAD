@@ -23,6 +23,7 @@ import (
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
+	"github.com/tzf1003/touchad/internal/redact"
 	"github.com/tzf1003/touchad/internal/service/credential"
 	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/store"
@@ -686,10 +687,7 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 	}
 	plan, err := s.buildAuth(ctx, in)
 	if err != nil {
-		if derr := gr.Done(ctx, err, nil); derr != nil {
-			slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDomainTest, "err", derr)
-		}
-		return res, err
+		return res, withAuditGap(err, gr.Done(ctx, err, nil), access.ActDomainTest)
 	}
 	defer plan.zero()
 
@@ -764,8 +762,9 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 		}
 	}
 	if derr := gr.Done(ctx, doneErr, detail); derr != nil {
-		// 测试结果本身有效，不因审计写入失败而丢弃；记日志以便排查。
-		slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDomainTest, "err", derr)
+		// 测试结果本身有效，不因审计写入失败而丢弃；但要让用户看到审计缺口（AuditFailed），不是只写日志。
+		slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDomainTest, "err", redact.String(derr.Error()))
+		res.AuditFailed = true
 	}
 	if refresh != nil {
 		s.refreshPin(ctx, actor, *refresh)

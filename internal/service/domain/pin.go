@@ -307,11 +307,8 @@ func (s *Service) PinCertificate(ctx context.Context, actor access.Actor, id, ho
 	}
 	ep := endpoint(toInput(d), sv, nil) // 不带 pin：要看的是对端现在出示的证书，不是它是否命中旧 pin
 	info, ferr := s.dialer.FetchCert(ctx, ep)
-	if derr := fg.Done(ctx, ferr, map[string]any{"host": sv.Host}); derr != nil {
-		slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDomainTest, "err", derr)
-	}
-	if ferr != nil {
-		return Info{}, ferr
+	if err := withAuditGap(ferr, fg.Done(ctx, ferr, map[string]any{"host": sv.Host}), access.ActDomainTest); err != nil {
+		return Info{}, err // 取证书的审计闭环缺失时不继续固定（固定本身是安全决定）
 	}
 	for _, p := range hostPins {
 		if p.SPKISHA256 == info.SPKISHA256 {
