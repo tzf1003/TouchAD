@@ -47,7 +47,7 @@ func TestMigrateIdempotentAcrossReopen(t *testing.T) {
 			t.Fatalf("第 %d 次打开: %v", i+1, err)
 		}
 		var n int
-		if err := db.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != 2 {
+		if err := db.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != wantMigrations(t) {
 			t.Fatalf("schema_migrations 行数 = %d, %v", n, err)
 		}
 		_ = db.Close()
@@ -130,4 +130,14 @@ func TestFileCreatedOnDisk(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// wantMigrations 是内置迁移文件的个数：新增迁移时不必再改这个测试。
+func wantMigrations(t *testing.T) int {
+	t.Helper()
+	ms, err := loadMigrations(migrations.SQLite())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(ms)
 }

@@ -15,6 +15,25 @@ export interface AccessStateDTO {
   maxMinutes: number;
 }
 
+/** AttrDTO 是条目的一个属性。 */
+export interface AttrDTO {
+  name: string;
+  values: ValueDTO[];
+  masked?: boolean;
+  count: number;
+  truncated?: boolean;
+}
+
+/** AttrSchemaDTO 是架构里一个属性的摘要。 */
+export interface AttrSchemaDTO {
+  name: string;
+  syntaxOid: string;
+  syntax: string;
+  singleValued: boolean;
+  systemOnly: boolean;
+  confidential: boolean;
+}
+
 /** AuditFilterDTO 是查询条件，空值不过滤。时间用 RFC3339。 */
 export interface AuditFilterDTO {
   actor: string;
@@ -100,6 +119,56 @@ export interface CredentialUpdateDTO {
   password: string | null;
 }
 
+/** DirConnectionDTO 是目录连接的状态与服务器能力。 */
+export interface DirConnectionDTO {
+  domainId: string;
+  state: string;
+  reason?: string;
+  code?: string;
+  server?: string;
+  secure: boolean;
+  defaultNamingContext?: string;
+  configurationNamingContext?: string;
+  schemaNamingContext?: string;
+  rootDomainNamingContext?: string;
+  namingContexts?: string[];
+  supportsPaging: boolean;
+  supportsSort: boolean;
+  generation: number;
+  at?: string;
+}
+
+/** DirEntryDTO 是一个目录条目。 */
+export interface DirEntryDTO {
+  dn: string;
+  attributes: AttrDTO[];
+}
+
+/** DirPageDTO 是一页结果；cursor 非空表示还有下一页（交回 Search/Children 即可继续）。 */
+export interface DirPageDTO {
+  entries: DirEntryDTO[];
+  cursor?: string;
+  done: boolean;
+  truncated?: boolean;
+  truncatedReason?: string;
+  returned: number;
+  elapsedMs: number;
+  baseDn: string;
+}
+
+/** DirSearchDTO 是一次搜索的参数。cursor 非空时表示继续上一页（其余字段忽略）。 */
+export interface DirSearchDTO {
+  domainId: string;
+  baseDn: string;
+  /** base | one | sub */
+  scope: string;
+  filter: string;
+  attributes: string[];
+  pageSize: number;
+  maxResults: number;
+  cursor: string;
+}
+
 /** DiscoveryDTO 是探测到的域信息。 */
 export interface DiscoveryDTO {
   dnsName: string;
@@ -171,6 +240,29 @@ export interface DomainInputDTO {
   readOnly: boolean;
 }
 
+/** FilterCheckDTO 是过滤器校验结果（纯本地解析，不发请求）。 */
+export interface FilterCheckDTO {
+  ok: boolean;
+  issue?: FilterIssueDTO;
+  reads?: string;
+  attributes?: string[];
+  sensitive?: string[];
+}
+
+/** FilterIssueDTO 是过滤器语法问题（pos 是 0 起的字符位置）。 */
+export interface FilterIssueDTO {
+  pos: number;
+  code: string;
+  message: string;
+}
+
+/** FlagDTO 是位标志的一位（userAccountControl 等）。 */
+export interface FlagDTO {
+  name: string;
+  mask: number;
+  on: boolean;
+}
+
 /** HealthComponentDTO 是单个组件的健康状态。 */
 export interface HealthComponentDTO {
   name: string;
@@ -207,6 +299,36 @@ export interface PinMismatchDTO {
   host: string;
   pinned: PinDTO[];
   peer: CertDTO;
+}
+
+/** SavedQueryDTO 是保存的查询（只存条件，不存结果）。 */
+export interface SavedQueryDTO {
+  id: string;
+  domainId: string;
+  name: string;
+  baseDn: string;
+  scope: string;
+  filter: string;
+  attributes: string[];
+  updatedAt: string;
+}
+
+/** SavedQueryInputDTO 是新建/更新保存查询的表单；id 为空表示新建。 */
+export interface SavedQueryInputDTO {
+  id: string;
+  domainId: string;
+  name: string;
+  baseDn: string;
+  scope: string;
+  filter: string;
+  attributes: string[];
+}
+
+/** SecretDTO 是 RevealSecret 的结果。明文只存在于这一次返回里：页面不得放进查询缓存、导出或日志。 */
+export interface SecretDTO {
+  dn: string;
+  attr: string;
+  values: ValueDTO[];
 }
 
 /** ServerDTO 是域控候选。 */
@@ -258,6 +380,20 @@ export interface TestResultDTO {
   pinMismatch?: PinMismatchDTO;
 }
 
+/**
+ * ValueDTO 是一个属性值：raw 是原始值（二进制为十六进制），display 是解码后的展示值。
+ * 被屏蔽的敏感属性只有 kind="masked" 的占位值，明文只能经 RevealSecret 取得。
+ */
+export interface ValueDTO {
+  raw: string;
+  display: string;
+  kind: string;
+  binary?: boolean;
+  base64?: string;
+  flags?: FlagDTO[];
+  notes?: string[];
+}
+
 // ---- Services ----
 
 /** SystemService 是绑定给前端的薄适配层。导出方法即页面可调用的全部接口。实现在 AttachSystem 之后才可用（启动无副作用，见 AGENTS.md）。 */
@@ -296,6 +432,39 @@ export const DomainService = {
   unpinCertificate: bind<[string, string, string], DomainDTO>("DomainService.UnpinCertificate", (id: string, host: string, spkiSha256: string) => [id, host, spkiSha256]),
   /** Update 整体替换域配置。放宽安全开关同样要原生确认。 */
   update: bind<[string, DomainInputDTO], DomainDTO>("DomainService.Update", (id: string, in_: DomainInputDTO) => [id, in_]),
+} as const;
+
+/** DirectoryService 是目录读取（LDAP Explorer）的绑定适配层：全部只读，经 Guard 读检查。 */
+export const DirectoryService = {
+  /** Children 懒加载一个容器的直接子对象（单层搜索，分页）。cursor 非空时取下一页。 */
+  children: bind<[string, string, string, number], DirPageDTO>("DirectoryService.Children", (domainID: string, dn: string, cursor: string, pageSize: number) => [domainID, dn, cursor, pageSize]),
+  /** CloseCursor 放弃一个未读完的游标（切换节点、关闭页面时调用；幂等）。 */
+  closeCursor: bind<[string], void>("DirectoryService.CloseCursor", (cursor: string) => [cursor]),
+  /** Connect 确保与域控的目录连接已建立并返回连接信息与命名上下文。 */
+  connect: bind<[string], DirConnectionDTO>("DirectoryService.Connect", (domainID: string) => [domainID]),
+  /** Connection 返回当前连接状态（不发请求）。 */
+  connection: bind<[string], DirConnectionDTO>("DirectoryService.Connection", (domainID: string) => [domainID]),
+  /** DeleteQuery 删除一个保存的查询。 */
+  deleteQuery: bind<[string], void>("DirectoryService.DeleteQuery", (id: string) => [id]),
+  /** Disconnect 主动断开目录连接（会让该域未读完的游标失效）。 */
+  disconnect: bind<[string], void>("DirectoryService.Disconnect", (domainID: string) => [domainID]),
+  /** Entry 读取一个条目的全部属性（可指定属性子集）：值已解码，敏感属性已屏蔽。 */
+  entry: bind<[string, string, string[]], DirEntryDTO>("DirectoryService.Entry", (domainID: string, dn: string, attributes: string[]) => [domainID, dn, attributes]),
+  /** ListQueries 返回保存的查询（domainId 为空 = 全部域通用的与所有域的）。 */
+  listQueries: bind<[string], SavedQueryDTO[]>("DirectoryService.ListQueries", (domainID: string) => [domainID]),
+  /**
+   * RevealSecret 取回一个敏感属性（LAPS、BitLocker、gMSA 等）的明文值。
+   * 高风险：Go 侧弹系统原生确认框；取消则无值返回并记拒绝审计。页面不得缓存、导出或记录返回值。
+   */
+  revealSecret: bind<[string, string, string], SecretDTO>("DirectoryService.RevealSecret", (domainID: string, dn: string, attr: string) => [domainID, dn, attr]),
+  /** SaveQuery 新建或更新（id 非空）一个保存的查询。过滤器语法在保存前校验；只存条件，不存结果。 */
+  saveQuery: bind<[SavedQueryInputDTO], SavedQueryDTO>("DirectoryService.SaveQuery", (in_: SavedQueryInputDTO) => [in_]),
+  /** Schema 读取架构里的属性摘要（语法、单/多值、系统只读、机密），用于属性选择器与值的展示。 */
+  schema: bind<[string], AttrSchemaDTO[]>("DirectoryService.Schema", (domainID: string) => [domainID]),
+  /** Search 分页搜索。首次调用给条件，之后只传 cursor 取下一页；结果超过 maxResults 时 truncated=true。 */
+  search: bind<[DirSearchDTO], DirPageDTO>("DirectoryService.Search", (in_: DirSearchDTO) => [in_]),
+  /** ValidateFilter 在本地校验过滤器语法（不发请求）：给出错误位置与原因、白话读法与涉及的属性。 */
+  validateFilter: bind<[string, string], FilterCheckDTO>("DirectoryService.ValidateFilter", (domainID: string, filter: string) => [domainID, filter]),
 } as const;
 
 /**
@@ -354,6 +523,8 @@ export const events = {
   accessChanged: event<AccessStateDTO>("access:changed"),
   /** AuditAppendedEvent 在新审计记录写入后广播。 */
   auditAppended: event<AuditRecordDTO>("audit:appended"),
+  /** DirectoryConnectionEvent 在目录连接状态变化（连接、降级、重连、断开）时广播。 */
+  domainConnection: event<DirConnectionDTO>("domain:connection"),
   /** DomainStatusEvent 在域的连接状态变化（测试完成）后广播。 */
   domainStatus: event<DomainDTO>("domain:status"),
 } as const;

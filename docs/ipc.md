@@ -1,4 +1,4 @@
-# IPC 接口（Phase 1）
+# IPC 接口（Phase 1–2）
 
 页面（前端）与 Go 后端之间的全部接口。**唯一权威是代码**：`frontend/src/mygo.ts` 由 `mygo generate` 生成并提交，CI 校验它与 Go 绑定一致；
 本文说明约定与每个服务的语义。Go 侧每个绑定类型的导出方法清单由 `internal/ipc/surface_test.go` 锁定，新增导出方法必须同时更新那张清单与本文。
@@ -37,6 +37,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | directory（#15；IPC 服务随 #16 绑定） | `directory.invalid_filter` `directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired` `directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter` | `cursor_expired`：连接已重建或游标空闲过期，重新发起查询；结果数恰好是页大小整数倍时，最后会多出一页空页（`done=true`，服务器协议如此）；游标被淘汰/出错/超过总量上限时服务端会收到放弃分页请求；`sensitive_filter`：MCP 来源的过滤器引用了敏感属性，被 Guard 拒绝并审计 |
 | settings | `settings.key_not_allowed` `settings.invalid_value` | 通用设置只接受界面偏好白名单 |
 | net / ldap | `net.dns.*` `net.tcp.*` `ldap.tls.*`（含 `ldap.tls.pin_mismatch`）`ldap.bind.*` `ldap.kerberos.*` `ldap.rootdse.failed` `ldap.config.*` `ldap.modify.insecure_password` | 来自协议层，随 `stage` 给出失败阶段 |
+| directory | `directory.invalid_filter`（带位置与原因，不发请求）`directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired`（连接重建后旧分页游标失效，重新查询）`directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter`（MCP 来源按敏感属性过滤）`directory.query_name_taken` | 目录读取与保存查询 |
 | 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |
 
 ## 3. 服务
@@ -61,6 +62,24 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 `DomainDTO.tlsPins[]`：已固定的公钥（`host/spkiSha256/certSha256/subject/issuer/notBefore/notAfter/pinnedAt/reissuedAt?/expiry`，`expiry` 为 `ok|soon|expired`，30 天内到期为 `soon`）。`lastTestStatus=tls_error` 表示服务器出示的公钥与已固定的不一致；此时 `TestResultDTO.pinMismatch{host,pinned[],peer}` 给出并排对照，错误码 `ldap.tls.pin_mismatch`，**没有向服务器发送任何凭据**，诊断里也不提供「跳过校验」的出路。pin 跟主机走，636 / GC 3269 / StartTLS 共用；明文 389/3268 不适用。同一把密钥换发新证书时 pin 仍然匹配，Go 侧自动刷新记录的证书信息并写一条 `domain.tls_pin_refresh` 审计；`reissuedAt` 记录最近一次换发刷新的时间（界面据此显示「证书已换发，公钥未变」）。`TestDraft` / `Discover` 同样按主机使用已保存的 pin：编辑已固定的域时草稿测试不会退回 CA 链或跳过校验；改成没有 pin 的新主机则不继承 pin，开着跳过校验并带已保存凭据时走高风险确认。
 
 事件 `domain:status`（`DomainDTO`）：测试结果落库后广播，列表据此刷新。
+
+### DirectoryService
+目录只读能力（#15 #16）。所有读取先过 `access.Guard`（`directory.read`；读敏感属性名为 `directory.read_sensitive`，会审计属性名），连接按域复用并自动重连。页面不传 actor。
+
+| 方法 | 说明 |
+|---|---|
+| `Connect(domainId)` / `Connection(domainId)` / `Disconnect(domainId)` | 建立/查询/释放该域的目录连接；返回 `DirConnectionDTO`（状态、服务器、命名上下文、是否支持分页/排序） |
+| `Children(domainId, dn, cursor, pageSize)` | 目录树懒加载：`dn` 的下一级子对象，`cursor` 非空时取下一页；返回 `DirPageDTO`（`entries/cursor/done/truncated/returned/elapsedMs`） |
+| `Search(DirSearchDTO)` | 分页搜索（`baseDn/scope/filter/attributes/pageSize/maxResults/cursor`）；过滤器先在本地校验，语法错误返回 `directory.invalid_filter`（含位置）且**不发请求**；结果有上限与 `truncated` 标志 |
+| `CloseCursor(cursor)` | 放弃未取完的分页 |
+| `Entry(domainId, dn, attributes)` | 读一个条目：值按语法解码（SID/GUID/时间/UAC 位…），保留原始值；多值属性自动做范围检索 |
+| `ValidateFilter(domainId, filter)` | 只做语法校验与「读作：…」白话说明，不连接目录 |
+| `Schema(domainId)` | 属性架构（语法、单/多值、是否机密） |
+| `RevealSecret(domainId, dn, attribute)` | 取一个敏感属性的**明文值**：高风险动作 `directory.read_secret`，原生确认 + 审计（只记 DN 与属性名，不记值）；MCP 来源一律拒绝。返回值页面不得缓存、不得进导出 |
+| `ListQueries(domainId)` / `SaveQuery(dto)` / `DeleteQuery(id)` | 保存的查询（仅存定义、不存结果；项目隔离；保存前校验过滤器）；写入本机库，经 Guard 审计 |
+
+敏感属性（ARCHITECTURE §8.3）在所有读取路径上都被替换为遮蔽标记（`masked:true`，值为「已屏蔽」），不进日志与审计。
+事件 `domain:connection`（`DirConnectionDTO`）：连接状态变化（connecting/connected/degraded/…）时广播。
 
 ### AccessService
 | 方法 | 说明 |
@@ -111,6 +130,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | 名称 | 载荷 | 何时 |
 |---|---|---|
 | `domain:status` | `DomainDTO` | 域连接测试结果落库后 |
+| `domain:connection` | `DirConnectionDTO` | 目录连接状态变化 |
 | `access:changed` | `AccessStateDTO` | 读写状态变化或写模式到期 |
 | `audit:appended` | `AuditRecordDTO` | 新增审计记录 |
 

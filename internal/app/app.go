@@ -50,12 +50,13 @@ type App struct {
 	env  system.Env
 	deps Deps
 
-	System     *ipc.SystemService
-	Domains    *ipc.DomainService
-	Access     *ipc.AccessService
-	Credential *ipc.CredentialService
-	AuditSvc   *ipc.AuditService
-	SettingsIP *ipc.SettingsService
+	System      *ipc.SystemService
+	Domains     *ipc.DomainService
+	DirectoryIP *ipc.DirectoryService
+	Access      *ipc.AccessService
+	Credential  *ipc.CredentialService
+	AuditSvc    *ipc.AuditService
+	SettingsIP  *ipc.SettingsService
 
 	// Start 之后可用：
 	Store       store.Store
@@ -84,13 +85,13 @@ func New(env system.Env, deps Deps, log *slog.Logger) *App {
 	}
 	m := ipc.NewMapper(log, redact.String)
 	return &App{log: log, env: env, deps: deps,
-		System: ipc.NewSystemService(m), Domains: ipc.NewDomainService(m), Access: ipc.NewAccessService(m),
+		System: ipc.NewSystemService(m), Domains: ipc.NewDomainService(m), DirectoryIP: ipc.NewDirectoryService(m), Access: ipc.NewAccessService(m),
 		Credential: ipc.NewCredentialService(m), AuditSvc: ipc.NewAuditService(m), SettingsIP: ipc.NewSettingsService(m)}
 }
 
 // Bindings 返回要交给 mygo.Bind 的服务。
 func (a *App) Bindings() []any {
-	return []any{a.System, a.Domains, a.Access, a.Credential, a.AuditSvc, a.SettingsIP}
+	return []any{a.System, a.Domains, a.DirectoryIP, a.Access, a.Credential, a.AuditSvc, a.SettingsIP}
 }
 
 // Start 在 App.WhenReady 之后调用：打开数据库（含迁移）、装配 Guard 与业务服务。
@@ -132,6 +133,8 @@ func (a *App) Start(ctx context.Context) error {
 	})
 	a.Domain = domain.New(db, a.Guard, a.Credentials, ldapx.NetDialer{})
 	a.Directory = directory.New(a.Guard, a.Domain, 0)
+	a.Directory.SetNotify(ipc.BroadcastDirectory)
+	queries := directory.NewQueries(db, a.Guard)
 	a.Domain.OnChange(a.Directory.Forget) // 域配置变更/删除时回收对应的目录连接
 	a.AuditLog = auditlog.New(a.Guard, a.Audit)
 	actor := func() access.Actor { return a.Operator }
@@ -141,6 +144,7 @@ func (a *App) Start(ctx context.Context) error {
 
 	ipc.AttachSystem(a.System, sys)
 	ipc.AttachDomain(a.Domains, a.Domain, actor)
+	ipc.AttachDirectory(a.DirectoryIP, a.Directory, queries, actor)
 	ipc.AttachAccess(a.Access, a.Security, actor)
 	ipc.AttachCredential(a.Credential, a.Credentials, actor)
 	ipc.AttachAudit(a.AuditSvc, a.AuditLog, actor)

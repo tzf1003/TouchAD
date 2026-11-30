@@ -16,6 +16,7 @@ func TestBoundServicesExportedSurface(t *testing.T) {
 		want []string
 	}{
 		"DomainService":     {NewDomainService(m), []string{"Create", "Delete", "Discover", "Get", "List", "PinCertificate", "Test", "TestDraft", "UnpinCertificate", "Update"}},
+		"DirectoryService":  {NewDirectoryService(m), []string{"Children", "CloseCursor", "Connect", "Connection", "DeleteQuery", "Disconnect", "Entry", "ListQueries", "RevealSecret", "SaveQuery", "Schema", "Search", "ValidateFilter"}},
 		"AccessService":     {NewAccessService(m), []string{"EnableWriteMode", "SetDistinctApprover", "SetReadOnly", "State"}},
 		"CredentialService": {NewCredentialService(m), []string{"Create", "Delete", "List", "Update"}},
 		"AuditService":      {NewAuditService(m), []string{"List", "Verify"}},
@@ -39,6 +40,12 @@ func TestServicesNotReadyBeforeAttach(t *testing.T) {
 	ctx := context.Background()
 	if _, err := NewDomainService(m).List(ctx); !errors.Is(err, ErrNotReady) {
 		t.Errorf("DomainService.List: %v", err)
+	}
+	if _, err := NewDirectoryService(m).Search(ctx, DirSearchDTO{}); !errors.Is(err, ErrNotReady) {
+		t.Errorf("DirectoryService.Search: %v", err)
+	}
+	if _, err := NewDirectoryService(m).RevealSecret(ctx, "d", "dn", "a"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("DirectoryService.RevealSecret: %v", err)
 	}
 	if _, err := NewAccessService(m).State(ctx); !errors.Is(err, ErrNotReady) {
 		t.Errorf("AccessService.State: %v", err)
