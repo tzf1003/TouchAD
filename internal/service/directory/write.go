@@ -361,6 +361,14 @@ func (s *Service) run(ctx context.Context, actor access.Actor, p *plan) (WriteRe
 		req.Risks, req.RisksEN = p.risk.Risks, p.risk.RisksEN
 	}
 	req.Detail = map[string]any{"dn": p.dn, "changes": p.changes, "extra": p.extra, "risk": riskName(p.risk.High)}
+	if cov := importCover(ctx); cov != nil {
+		// LDIF 导入批次已整体确认过的高风险记录不再逐条弹框（仍逐条审计）。但确认只覆盖「预览清单里列出的」高风险：
+		// 执行时出现预览里没有的高风险原因（目录在确认后变化，或对本文件里刚新建的对象改动），拒绝这条并让批次停止。
+		if !riskCovered(ctx, p.risk) {
+			return WriteResult{}, errs.Wrap(CodeWriteConflict, "执行时的风险原因超出了预览里列出并确认过的范围：目录在预览之后发生了变化，已放弃这一条", errRiskEscalated)
+		}
+		req.Covered = cov
+	}
 	gr, err := s.guard.Check(ctx, req)
 	if err != nil {
 		return WriteResult{}, err
@@ -824,6 +832,28 @@ func (s *Service) RenameEntry(ctx context.Context, actor access.Actor, in Rename
 }
 
 func (s *Service) relocate(ctx context.Context, actor access.Actor, action, domainID, dn, newRDN, newParent, newDN string, ex Expect, summary, summaryEN, kind string, forceHigh bool) (WriteResult, error) {
+	return s.relocateOpt(ctx, actor, action, domainID, dn, newRDN, newParent, newDN, ex, summary, summaryEN, kind, forceHigh, true)
+}
+
+// relocateOpt 同 relocate，可指定是否删除旧 RDN 值（LDIF modrdn 的 deleteoldrdn）。
+// relocateRisk 是移动/改名的唯一风险分类：实际执行（relocateOpt）与 LDIF 预览（check）都调用它，
+// 预览与执行的风险原因因此一致——批次确认只覆盖预览里列出的原因，两处各拼一份必然漂移（#19 评审 B3）。
+func (s *Service) relocateRisk(domainID string, pre ldapx.Entry, dn, newDN, kind string, forceHigh bool) WriteRisk {
+	risk := classifyStructural(pre, kind)
+	risk.merge(s.location(domainID, dn))
+	risk.merge(s.location(domainID, newDN))
+	if forceHigh {
+		risk.add(riskMoveChangesPolicyZH, riskMoveChangesPolicyEN)
+	}
+	return risk
+}
+
+const (
+	riskMoveChangesPolicyZH = "移动会改变对象适用的组策略与继承的权限委派"
+	riskMoveChangesPolicyEN = "Moving changes the Group Policy that applies to the object and the permissions it inherits"
+)
+
+func (s *Service) relocateOpt(ctx context.Context, actor access.Actor, action, domainID, dn, newRDN, newParent, newDN string, ex Expect, summary, summaryEN, kind string, forceHigh, deleteOld bool) (WriteResult, error) {
 	if err := s.readOnlyGate(ctx, actor, action, domainID, dn, summary, summaryEN); err != nil {
 		return WriteResult{}, err
 	}
@@ -838,16 +868,13 @@ func (s *Service) relocate(ctx context.Context, actor access.Actor, action, doma
 	if err := s.conflict(pre, pre, ex); err != nil {
 		return WriteResult{}, err
 	}
-	risk := classifyStructural(pre, kind)
-	risk.merge(s.location(domainID, dn))
-	risk.merge(s.location(domainID, newDN))
-	if forceHigh {
-		risk.add("移动会改变对象适用的组策略与继承的权限委派", "Moving changes the Group Policy that applies to the object and the permissions it inherits")
-	}
+	risk := s.relocateRisk(domainID, pre, dn, newDN, kind, forceHigh)
 	return s.run(ctx, actor, &plan{
 		action: action, domainID: domainID, dn: dn, pre: pre, exists: true, risk: risk, expect: ex, resultDN: newDN,
 		summary: summary, summaryEN: summaryEN, digest: digestOf(dn, kind, newDN),
 		extra: map[string]any{"new_dn": newDN},
-		exec:  func(ctx context.Context, c ldapx.Conn) error { return c.ModifyDN(ctx, dn, newRDN, newParent, true) },
+		exec: func(ctx context.Context, c ldapx.Conn) error {
+			return c.ModifyDN(ctx, dn, newRDN, newParent, deleteOld)
+		},
 	})
 }

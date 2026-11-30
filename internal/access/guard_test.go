@@ -703,3 +703,81 @@ func TestApplyStartupPolicyFailsClosedWhenAuditFails(t *testing.T) {
 		t.Fatalf("审计失败后必须是只读: ro=%v err=%v", ro, werr)
 	}
 }
+
+// 批次确认覆盖：导入批次经原生确认一次，批次内的高风险单条请求不再弹框，但照常判定并在审计里标明所属批次。
+func TestCoveredHighRiskRequestsSkipConfirmButStayAudited(t *testing.T) {
+	g, rec, _ := setup(t)
+	ctx := context.Background()
+	c := &fakeConfirmer{answer: true}
+	g.SetConfirmer(c)
+	actor := Local("op")
+	batch, err := g.Check(ctx, Request{Actor: actor, Action: ActDirectoryImport, Summary: "导入 LDIF"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.calls) != 1 || c.calls[0].Risk != RiskHigh {
+		t.Fatalf("批次应恰好确认一次: %+v", c.calls)
+	}
+	one := Request{Actor: actor, Action: ActDirectoryDelete, Risk: RiskHigh, Covered: batch}
+	for i := 0; i < 3; i++ {
+		gr, err := g.Check(ctx, one)
+		if err != nil {
+			t.Fatalf("第 %d 条: %v", i, err)
+		}
+		_ = gr.Done(ctx, nil, nil)
+	}
+	if len(c.calls) != 1 {
+		t.Fatalf("批次内的单条不应再弹框: %d 次", len(c.calls))
+	}
+	found := 0
+	for _, r := range records(t, rec) {
+		if r.Action == ActDirectoryDelete && r.Phase == store.PhaseDecision && strings.Contains(string(r.Detail), batch.RequestID()) {
+			found++
+		}
+	}
+	if found != 3 {
+		t.Fatalf("判定审计应写明所属批次 %s，得到 %d 条", batch.RequestID(), found)
+	}
+
+	// 不满足条件的覆盖一律拒绝，且不会因此弹框：其他发起者 / 其他域 / 非导入批次 / 已结束批次。
+	bad := []Request{
+		{Actor: Local("other"), Action: ActDirectoryDelete, Risk: RiskHigh, Covered: batch},
+		{Actor: actor, Action: ActDirectoryDelete, Risk: RiskHigh, DomainID: "d2", Covered: batch},
+	}
+	for i, r := range bad {
+		if _, err := g.Check(ctx, r); !errors.Is(err, ErrDenied) {
+			t.Fatalf("案例 %d 应拒绝: %v", i, err)
+		}
+	}
+	// 导入批次自己不能被另一个导入批次覆盖（否则可以绕过它自己的确认框）。
+	if _, err := g.Check(ctx, Request{Actor: actor, Action: ActDirectoryImport, Covered: batch}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("导入不能被覆盖: %v", err)
+	}
+	notBatch, err := g.Check(ctx, Request{Actor: actor, Action: ActDirectoryModify})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Check(ctx, Request{Actor: actor, Action: ActDirectoryDelete, Risk: RiskHigh, Covered: notBatch}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("非导入批次不能作为覆盖: %v", err)
+	}
+	_ = batch.Done(ctx, nil, nil)
+	if _, err := g.Check(ctx, one); !errors.Is(err, ErrDenied) {
+		t.Fatalf("已结束的批次不能再覆盖: %v", err)
+	}
+	if len(c.calls) != 1 {
+		t.Fatalf("拒绝路径不应弹框: %d", len(c.calls))
+	}
+}
+
+func TestImportBatchRequiresConfirmationAndDeniesMCP(t *testing.T) {
+	g, _, _ := setup(t)
+	ctx := context.Background()
+	c := &fakeConfirmer{answer: false}
+	g.SetConfirmer(c)
+	if _, err := g.Check(ctx, Request{Actor: Local("op"), Action: ActDirectoryImport}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("拒绝确认应被拒: %v", err)
+	}
+	if _, err := g.Check(ctx, Request{Actor: MCP("x"), Action: ActDirectoryImport}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("MCP 不能导入: %v", err)
+	}
+}

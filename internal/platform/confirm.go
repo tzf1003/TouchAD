@@ -78,14 +78,16 @@ func confirmDetail(req access.ConfirmRequest, lang string) string {
 			fmt.Fprintf(&b, "  ! %s\n", sanitize(r, maxRiskItemRunes))
 		}
 	}
-	if n := len(req.Targets); n > 0 {
+	if n := max(len(req.Targets), req.TargetsTotal); n > 0 {
 		fmt.Fprintf(&b, "%s"+t.targetsCount+"\n", t.targets, n)
 		for i, tg := range req.Targets {
 			if i == maxListedTargets {
-				fmt.Fprintf(&b, "  "+t.targetsMore+"\n", n-maxListedTargets)
 				break
 			}
 			fmt.Fprintf(&b, "  · %s\n", sanitize(tg, 120))
+		}
+		if listed := min(len(req.Targets), maxListedTargets); n > listed {
+			fmt.Fprintf(&b, "  "+t.targetsMore+"\n", n-listed)
 		}
 	}
 	if d := sanitize(req.Digest, 64); d != "" {

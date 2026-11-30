@@ -12,6 +12,7 @@ import { toAppError, type AppError } from "@/lib/errors";
 import { download, entryValues, hasTruncatedValues, LIST_VALUES_PER_ATTR, toCsv, toLdif } from "@/lib/export";
 import { DirectoryService, DomainService, events, type DirEntryDTO, type DomainDTO, type DirConnectionDTO, type FilterCheckDTO } from "@/mygo";
 import { EntryPanel } from "./ldap/EntryPanel";
+import { LdifExportButton, LdifImportButton } from "./ldap/LdifDialogs";
 import { DirTree } from "./ldap/Tree";
 import { className, entryName, mergeConn, parentDn, parseAttrList, TEMPLATES } from "./ldap/helpers";
 
@@ -187,6 +188,10 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
           </Button>
         ) : null}
         <Badge variant="outline">{t("ldap.readOnlySearch")}</Badge>
+        <div className="ml-auto flex items-center gap-2">
+          <LdifImportButton domainId={domainId} onDone={() => setEpoch((n) => n + 1)} />
+          <LdifExportButton domainId={domainId} defaultBase={base} defaultScope={scope} defaultFilter={filter} />
+        </div>
       </div>
 
       {connect.error ? <ErrorState error={toAppError(connect.error)} /> : null}

@@ -106,6 +106,17 @@ const (
 	ActDirectoryChangePassword = "directory.change_password"
 )
 
+// LDIF 导入导出（#19）。
+const (
+	// ActDirectoryImport 是一次 LDIF 导入批次的整体请求：写类、改变目标环境，注册表最低风险即高风险——
+	// 须 Go 侧原生确认（显示记录数、操作分布、内容摘要与按风险项汇总的清单）。批次内每条记录仍各自经 Guard
+	// 并写两段式审计；其中本应单独弹框的高风险记录由本批次的确认覆盖（Request.Covered）。
+	ActDirectoryImport = "directory.import"
+	// ActDirectoryExport 把目录内容导出到本机文件：读取类，允许时写审计（范围、条数、被排除的敏感属性名）。
+	// 导出内容包含敏感属性值时由调用方升级为高风险（原生确认）。
+	ActDirectoryExport = "directory.export"
+)
+
 // DefaultActions 是 P1 的动作注册表。
 func DefaultActions() map[string]ActionSpec {
 	return map[string]ActionSpec{
@@ -147,6 +158,8 @@ func DefaultActions() map[string]ActionSpec {
 		ActDirectoryDelete: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryMove:   {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryRename: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDirectoryImport: {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},
+		ActDirectoryExport: {MinRisk: RiskLow, AuditAllowed: true},
 		// 口令：写类 + 改变目标 + 恒为高风险。
 		ActDirectoryResetPassword:  {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActDirectoryChangePassword: {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},

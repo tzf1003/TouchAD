@@ -45,15 +45,22 @@ type fakeConn struct {
 	writeErr error       // 非空：所有写操作返回它
 	insecure atomic.Bool // true：Secure() 返回 false（明文连接）
 	changes  [][]ldapx.Change
+	// afterWrite 非空：每次写成功后（锁外）调用，参数是该次写的记录；用来模拟「第 n 条写完时写模式到期」等时序。
+	afterWrite func(op string)
 }
 
 func (c *fakeConn) recordWrite(op string) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.writeErr != nil {
+		c.mu.Unlock()
 		return c.writeErr
 	}
 	c.writes = append(c.writes, op)
+	hook := c.afterWrite
+	c.mu.Unlock()
+	if hook != nil {
+		hook(op)
+	}
 	return nil
 }
 
@@ -89,6 +96,11 @@ func (c *fakeConn) Search(ctx context.Context, r ldapx.SearchRequest) ([]ldapx.E
 	}
 	if e, ok := c.byDN[r.BaseDN]; ok {
 		return []ldapx.Entry{e}, nil
+	}
+	for dn, e := range c.byDN { // DN 比较忽略大小写（与真实服务器一致）
+		if ldapx.SameDN(dn, r.BaseDN) {
+			return []ldapx.Entry{e}, nil
+		}
 	}
 	return nil, nil
 }
@@ -178,11 +190,13 @@ func (o *fakeOpener) Fingerprint(context.Context, string) (string, error) {
 type confirm struct {
 	answer bool
 	n      int
-	during func() // 非空时在回答前执行：模拟确认框挂着期间状态变化
+	during func()                // 非空时在回答前执行：模拟确认框挂着期间状态变化
+	last   access.ConfirmRequest // 最近一次收到的确认请求（供断言确认框里写了什么）
 }
 
-func (c *confirm) Confirm(context.Context, access.ConfirmRequest) (bool, error) {
+func (c *confirm) Confirm(_ context.Context, req access.ConfirmRequest) (bool, error) {
 	c.n++
+	c.last = req
 	if c.during != nil {
 		c.during()
 	}

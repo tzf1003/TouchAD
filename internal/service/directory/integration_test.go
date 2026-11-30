@@ -81,12 +81,20 @@ type labConfirm struct {
 	mu     sync.Mutex
 	answer bool
 	reqs   []access.ConfirmRequest
+	during func() // 非空时在本次确认返回前调用一次（模拟「确认期间目录发生变化」），调用后自动清空
 }
 
 func (c *labConfirm) Confirm(_ context.Context, r access.ConfirmRequest) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.reqs = append(c.reqs, r)
+	d := c.during
+	c.during = nil
+	if d != nil {
+		c.mu.Unlock()
+		d()
+		c.mu.Lock()
+	}
 	return c.answer, nil
 }
 
