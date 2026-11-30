@@ -9,7 +9,7 @@
 #   OU=P2Bulk                      5000 个 contact（bulk00000…bulk04999），分页/性能验收
 #   OU=P2Lab                       其余 Phase 2 数据的根，下设：
 #     OU=Accounts                  p2-helpdesk（委派账号）、p2-limited（无任何委派）、p2-secret-reader（可读机密属性）、p2-nested
-#     OU=Groups                    嵌套组 P2-Nest-L1…L4、成环组 P2-Cycle-A/B、大成员组 P2-BigGroup（1600 个成员，超过 1500 的单次范围检索上限）
+#     OU=Groups                    嵌套组 P2-Nest-L1…L4、成环组 P2-Cycle-A/B、大成员组 P2-BigGroup（1600 个成员；Samba 不像 Windows 那样分段返回，范围检索的续取逻辑见 ldapx 单测与 #82）
 #     OU=Computers                 不同 OS 属性的计算机（Windows 10/11、Server 2012R2/2019/2022、Ubuntu、macOS、未登记 OS、已禁用）
 #     OU=Delegated                 委派给 p2-helpdesk 的 OU：只能重置口令与改 description/telephoneNumber/pwdLastSet/lockoutTime
 #     OU=Secrets                   带值的敏感属性：ms-Mcs-AdmPwd（LAPS，靶场自行扩展架构）、msFVE-RecoveryPassword（BitLocker）；p2-secret-reader 对该 OU 有 CONTROL_ACCESS
@@ -27,6 +27,8 @@ LAB="OU=P2Lab,$BASEDN"
 T0=$(date +%s)
 
 st() { samba-tool "$@" >/dev/null; }
+# 已是成员就跳过（重跑安全）。
+addmem() { samba-tool group listmembers "$1" 2>/dev/null | grep -qx "$2" || st group addmembers "$1" "$2"; }
 have() { ldbsearch -H "$LDB" -s base -b "$1" dn 2>/dev/null | grep -q '^dn:'; }
 sid_of() { ldbsearch -H "$LDB" -b "$BASEDN" "(sAMAccountName=$1)" objectSid 2>/dev/null | awk '/^objectSid:/{print $2}'; }
 ou() { have "OU=$1,$2" || ldbadd -H "$LDB" >/dev/null <<EOF
@@ -41,9 +43,14 @@ step() { echo "seed-phase2: $* (+$(( $(date +%s) - T0 ))s)"; }
 # Samba 自带架构没有 ms-Mcs-AdmPwd。这里按 Microsoft LAPS（legacy）的定义扩展：OID 与 AdmPwd.PS 的架构扩展一致，
 # searchFlags 904 含机密位 0x80，所以非管理员（没有 CONTROL_ACCESS）连属性都读不到——和真实 AD 上的 LAPS 一样。
 # 写架构需要 smb.conf 里的 dsdb:schema update allowed；只在这一步临时打开，写完即还原。
-if ! have "CN=ms-Mcs-AdmPwd,$SCHEMA"; then
+# 哨兵取该段最后一步（Computer 类已带 mayContain），中途失败重跑会从缺的那一步补起。
+computer_has_laps() { ldbsearch -H "$LDB" -s base -b "CN=Computer,$SCHEMA" mayContain 2>/dev/null | grep -qi '^mayContain: ms-Mcs-AdmPwdExpirationTime$'; }
+restore_smbconf() { sed -i '/dsdb:schema update allowed/d' /etc/samba/smb.conf; }
+if ! computer_has_laps; then
   step "扩展架构：ms-Mcs-AdmPwd / ms-Mcs-AdmPwdExpirationTime"
+  trap restore_smbconf EXIT   # 任何一步失败（set -e）也要把开关还原
   sed -i '/^\[global\]/a\\tdsdb:schema update allowed = yes' /etc/samba/smb.conf
+  if ! have "CN=ms-Mcs-AdmPwd,$SCHEMA"; then
   ldbmodify -H "$LDB" >/dev/null <<EOF
 dn: CN=ms-Mcs-AdmPwd,$SCHEMA
 changetype: add
@@ -79,6 +86,7 @@ searchFlags: 0
 schemaIDGUID:: mfFkv4OqzUKWs7xcJ35rdg==
 showInAdvancedViewOnly: TRUE
 EOF
+  fi
   # mayContain 必须在属性对象提交之后另起一个事务，否则同一事务里架构还看不到新属性。
   ldbmodify -H "$LDB" >/dev/null <<EOF
 dn: CN=Computer,$SCHEMA
@@ -87,7 +95,8 @@ add: mayContain
 mayContain: ms-Mcs-AdmPwd
 mayContain: ms-Mcs-AdmPwdExpirationTime
 EOF
-  sed -i '/dsdb:schema update allowed/d' /etc/samba/smb.conf
+  restore_smbconf
+  trap - EXIT
 fi
 
 # ---------------------------------------------------------------- 2. 大 OU：5000 个 contact
@@ -100,7 +109,8 @@ if ! have "OU=P2Bulk,$BASEDN"; then
 fi
 
 # ---------------------------------------------------------------- 3. OU 结构与账号
-if ! have "$LAB"; then
+# 哨兵：本段最后一个对象 p2-target3；各对象单独判断，中途失败后重跑从缺的补起。
+if ! have "CN=p2-target3,OU=Delegated,$LAB"; then
   step "建 OU=P2Lab 结构与测试账号"
   ou P2Lab "$BASEDN"
   for o in Accounts Groups Computers Delegated Secrets Policy; do ou "$o" "$LAB"; done
@@ -109,11 +119,11 @@ if ! have "$LAB"; then
   # p2-secret-reader：对 OU=Secrets 有 CONTROL_ACCESS，能读机密属性（LAPS/BitLocker）；对别处没有写权限。
   # p2-nested：嵌套组最深一层的成员。
   for u in p2-helpdesk p2-limited p2-secret-reader p2-nested; do
-    st user create "$u" "$PASS" --userou="OU=Accounts,OU=P2Lab" --description="Phase 2 靶场测试账号"
+    have "CN=$u,OU=Accounts,$LAB" || st user create "$u" "$PASS" --userou="OU=Accounts,OU=P2Lab" --description="Phase 2 靶场测试账号"
   done
   # 被委派的目标用户：没有口令（PASSWD_NOTREQD 启用），测试里会重置它们。
   for i in 1 2 3; do
-    ldbadd -H "$LDB" >/dev/null <<EOF
+    have "CN=p2-target$i,OU=Delegated,$LAB" || ldbadd -H "$LDB" >/dev/null <<EOF
 dn: CN=p2-target$i,OU=Delegated,$LAB
 objectClass: top
 objectClass: person
@@ -127,20 +137,21 @@ EOF
 fi
 
 # ---------------------------------------------------------------- 4. 组：嵌套、成环、大成员
-if ! have "CN=P2-BigGroup,OU=Groups,$LAB"; then
+# 哨兵：大组的最后一个成员（member 写入是单个事务，要么全有要么全无）。
+if ! ldbsearch -H "$LDB" -s base -b "CN=P2-BigGroup,OU=Groups,$LAB" member 2>/dev/null | grep -q "^member: CN=bulk01599,"; then
   step "建嵌套组/成环组/大成员组"
   for g in P2-Nest-L1 P2-Nest-L2 P2-Nest-L3 P2-Nest-L4 P2-Cycle-A P2-Cycle-B P2-BigGroup; do
-    st group add "$g" --groupou="OU=Groups,OU=P2Lab" --description="Phase 2 靶场测试组"
+    have "CN=$g,OU=Groups,$LAB" || st group add "$g" --groupou="OU=Groups,OU=P2Lab" --description="Phase 2 靶场测试组"
   done
   # L1 ⊃ L2 ⊃ L3 ⊃ L4 ⊃ p2-nested（memberOf 带嵌套时 p2-nested 属于全部四层）
-  st group addmembers P2-Nest-L1 P2-Nest-L2
-  st group addmembers P2-Nest-L2 P2-Nest-L3
-  st group addmembers P2-Nest-L3 P2-Nest-L4
-  st group addmembers P2-Nest-L4 p2-nested
+  addmem P2-Nest-L1 P2-Nest-L2
+  addmem P2-Nest-L2 P2-Nest-L3
+  addmem P2-Nest-L3 P2-Nest-L4
+  addmem P2-Nest-L4 p2-nested
   # A ⊃ B ⊃ A：IN_CHAIN 展开必须能终止
-  st group addmembers P2-Cycle-A P2-Cycle-B
-  st group addmembers P2-Cycle-B P2-Cycle-A
-  # 大成员组：1600 个 contact。超过 Samba 的 MaxValRange（1500），读 member 必须用范围检索。
+  addmem P2-Cycle-A P2-Cycle-B
+  addmem P2-Cycle-B P2-Cycle-A
+  # 大成员组：1600 个 contact（Samba 对默认请求不分段，一次返回全部；Windows 才会按 1500 分段）。
   {
     echo "dn: CN=P2-BigGroup,OU=Groups,$LAB"
     echo "changetype: modify"
@@ -150,10 +161,11 @@ if ! have "CN=P2-BigGroup,OU=Groups,$LAB"; then
 fi
 
 # ---------------------------------------------------------------- 5. 计算机（不同 OS 属性）
-if ! have "CN=P2-WIN10,OU=Computers,$LAB"; then
+if ! have "CN=P2-DISABLED,OU=Computers,$LAB"; then   # 哨兵：本段最后一个对象
   step "建计算机对象"
   # 名称|操作系统|版本|UAC|描述
   while IFS='|' read -r name os ver uac desc; do
+    have "CN=$name,OU=Computers,$LAB" && continue
     {
       echo "dn: CN=$name,OU=Computers,$LAB"
       echo "objectClass: top"; echo "objectClass: person"; echo "objectClass: organizationalPerson"
@@ -179,10 +191,12 @@ EOF
 fi
 
 # ---------------------------------------------------------------- 6. 敏感属性：带值的 LAPS 与 BitLocker
-if ! have "CN=P2-LAPS01,OU=Secrets,$LAB"; then
+# 哨兵：本段最后一个对象（BitLocker 恢复信息子对象）。
+FVE_DN="CN=2026-01-15T08:30:00-08:00{6F1E3A52-8B1D-4C7A-9E10-5B2D7C4A9001},CN=P2-BITLOCK01,OU=Secrets,$LAB"
+if ! have "$FVE_DN"; then
   step "写入带值的敏感属性（LAPS / BitLocker）"
   for n in P2-LAPS01 P2-BITLOCK01; do
-    ldbadd -H "$LDB" >/dev/null <<EOF
+    have "CN=$n,OU=Secrets,$LAB" || ldbadd -H "$LDB" >/dev/null <<EOF
 dn: CN=$n,OU=Secrets,$LAB
 objectClass: top
 objectClass: person
@@ -197,7 +211,7 @@ operatingSystemVersion: 10.0 (22631)
 EOF
   done
   # LAPS：口令明文存在 ms-Mcs-AdmPwd；到期时间（FILETIME）不是秘密。
-  ldbmodify -H "$LDB" >/dev/null <<EOF
+  ldbsearch -H "$LDB" -s base -b "CN=P2-LAPS01,OU=Secrets,$LAB" ms-Mcs-AdmPwd 2>/dev/null | grep -q '^ms-Mcs-AdmPwd:' || ldbmodify -H "$LDB" >/dev/null <<EOF
 dn: CN=P2-LAPS01,OU=Secrets,$LAB
 changetype: modify
 add: ms-Mcs-AdmPwd
@@ -208,7 +222,7 @@ ms-Mcs-AdmPwdExpirationTime: 134000000000000000
 EOF
   # BitLocker：计算机下的 msFVE-RecoveryInformation 子对象，msFVE-RecoveryPassword 带机密位。
   ldbadd -H "$LDB" >/dev/null <<EOF
-dn: CN=2026-01-15T08:30:00-08:00{6F1E3A52-8B1D-4C7A-9E10-5B2D7C4A9001},CN=P2-BITLOCK01,OU=Secrets,$LAB
+dn: $FVE_DN
 objectClass: top
 objectClass: msFVE-RecoveryInformation
 msFVE-RecoveryGuid:: UjoebQ0WekyeEFstfEqQAQ==
@@ -220,10 +234,11 @@ fi
 GPO_A="{7A1B2C3D-0022-4A22-9A22-0000000000B1}"
 GPO_B="{7A1B2C3D-0022-4A22-9A22-0000000000B2}"
 POL="CN=Policies,CN=System,$BASEDN"
-if ! have "CN=$GPO_A,$POL"; then
+# 哨兵：本段最后一步（OU=Policy 的 gPLink 已写入）。
+if ! ldbsearch -H "$LDB" -s base -b "OU=Policy,$LAB" gPLink 2>/dev/null | tr -d "\n " | grep -q "$GPO_B"; then
   step "建 GPO 并链接到 OU=Policy"
   mkgpo() { # id 名称 flags 版本
-    ldbadd -H "$LDB" >/dev/null <<EOF
+    have "CN=$1,$POL" || ldbadd -H "$LDB" >/dev/null <<EOF
 dn: CN=$1,$POL
 objectClass: top
 objectClass: container
@@ -257,7 +272,7 @@ EOF
 fi
 
 # ---------------------------------------------------------------- 8. 委派与机密读取权限（ACL）
-# 重新跑时 dsacl set 会重复追加相同的 ACE，所以用「p2-helpdesk 的 ACE 是否已在」来判断。
+# 重新跑时 dsacl set 会重复追加相同的 ACE，所以两块各用「对应账号的 ACE 是否已在」来判断（中途失败后只补缺的那块）。
 HELPDESK_SID="$(sid_of p2-helpdesk)"
 READER_SID="$(sid_of p2-secret-reader)"
 if ! samba-tool dsacl get --objectdn="OU=Delegated,$LAB" 2>/dev/null | grep -q "$HELPDESK_SID"; then
@@ -269,6 +284,9 @@ if ! samba-tool dsacl get --objectdn="OU=Delegated,$LAB" 2>/dev/null | grep -q "
   for guid in bf967950-0de6-11d0-a285-00aa003049e2 bf967a49-0de6-11d0-a285-00aa003049e2 bf967a0a-0de6-11d0-a285-00aa003049e2 28630ebf-41d5-11d1-a9c1-0000f80367c1; do
     samba-tool dsacl set --objectdn="OU=Delegated,$LAB" --sddl="(OA;CI;RPWP;$guid;$USER_CLASS;$HELPDESK_SID)" >/dev/null
   done
+fi
+if ! samba-tool dsacl get --objectdn="OU=Secrets,$LAB" 2>/dev/null | grep -q "$READER_SID"; then
+  step "设置机密属性读取权限"
   # 机密属性：读属性 + CONTROL_ACCESS（带机密位的属性要同时有 CONTROL_ACCESS；msFVE 子对象的默认 ACL 不给普通用户读权限，所以显式授予 RP）。
   samba-tool dsacl set --objectdn="OU=Secrets,$LAB" --sddl="(A;CI;RPCR;;;$READER_SID)" >/dev/null
 fi

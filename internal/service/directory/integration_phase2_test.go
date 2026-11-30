@@ -3,7 +3,7 @@
 package directory
 
 // Phase 2 靶场数据（#22，deploy/samba-ad/seed-phase2.sh）上的端到端验收：
-//   - 种子形状：嵌套组、成环组、大成员组（>1500 成员）、各 OS 的计算机、GPO 与链接；
+//   - 种子形状：嵌套组、成环组、大成员组（1600 成员）、各 OS 的计算机、GPO 与链接；
 //   - 权限不足：委派账号只能做被委派的事，其余被目录拒绝（directory.write_access_denied），没有委派的账号什么都写不了；
 //   - 敏感属性：带值的 LAPS（ms-Mcs-AdmPwd）与 BitLocker（msFVE-RecoveryPassword）在读取/搜索里一律屏蔽，
 //     只有 RevealSecret（ReadSecret）经确认后才拿到明文，审计不含值；目录自己对无权账号隐藏机密属性。
@@ -11,10 +11,9 @@ package directory
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
-
-	goldap "github.com/go-ldap/ldap/v3"
 
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/secret"
@@ -47,6 +46,7 @@ func TestLabPhase2SeedShape(t *testing.T) {
 	op := access.Local("lab")
 
 	// 嵌套组：p2-nested 经 IN_CHAIN 属于 L1…L4 四层；成环组（A⊃B⊃A）展开必须终止。
+	// 应用自己不做客户端递归展开，嵌套只靠服务器端 LDAP_MATCHING_RULE_IN_CHAIN；若以后加客户端展开，必须有环检测并保留这个用例。
 	nested := "CN=p2-nested,OU=Accounts," + p2Lab
 	pg, err := lb.svc.ListObjects(ctx, op, ListRequest{DomainID: lb.domID, Kind: KindGroup, BaseDN: p2Lab, Query: "P2-Nest", Max: 100})
 	if err != nil || len(pg.Objects) != 4 {
@@ -67,33 +67,9 @@ func TestLabPhase2SeedShape(t *testing.T) {
 		t.Fatalf("成环组展开应终止且含 A、B 两个组: %v %+v", err, cyc.Objects)
 	}
 
-	// 大成员组：1600 个成员，超过 Samba 的 MaxValRange（1500）。直接用 LDAP 范围检索确认种子；
-	// 服务层读 member 属性时受 MaxValuesPerAttr 限制，不应报错。
-	l := adminLDAP(t, lb.ca)
+	// 大成员组：1600 个成员。Samba 不像 Windows 那样把默认请求按 1500 分段（实测 member / member;range=0-* 都一次返回全部），
+	// 所以这里验证的是「大组能完整读出、不被截断」；ldapx.ReadEntry 的分段续取由 rangeread_test.go 的 fake 覆盖，真实 Windows DC 的覆盖记在 #82。
 	big := "CN=P2-BigGroup,OU=Groups," + p2Lab
-	total := 0
-	for lo := 0; ; {
-		r, err := l.Search(goldap.NewSearchRequest(big, goldap.ScopeBaseObject, goldap.NeverDerefAliases, 0, 0, false, "(objectClass=group)", []string{rangeAttr(lo)}, nil))
-		if err != nil || len(r.Entries) != 1 {
-			t.Fatalf("范围检索 member: %v", err)
-		}
-		var got int
-		var last bool
-		for _, a := range r.Entries[0].Attributes {
-			if strings.HasPrefix(strings.ToLower(a.Name), "member;range=") {
-				got = len(a.Values)
-				last = strings.HasSuffix(a.Name, "-*")
-			}
-		}
-		total += got
-		if last || got == 0 {
-			break
-		}
-		lo += got
-	}
-	if total != 1600 {
-		t.Fatalf("P2-BigGroup 成员数 %d，应为 1600", total)
-	}
 	er, err := lb.svc.ReadEntry(ctx, op, lb.domID, big, []string{"member"})
 	if err != nil {
 		t.Fatalf("读大成员组: %v", err)
@@ -102,10 +78,13 @@ func TestLabPhase2SeedShape(t *testing.T) {
 	for _, a := range er.Entry.Attributes {
 		if strings.EqualFold(a.Name, "member") {
 			memberVals = len(a.Values)
+			if a.Truncated || a.Count != 1600 {
+				t.Fatalf("member 不应被截断：count=%d truncated=%v", a.Count, a.Truncated)
+			}
 		}
 	}
-	if memberVals == 0 || memberVals > MaxValuesPerAttr {
-		t.Fatalf("member 展示值数 %d 应在 1…%d 之间", memberVals, MaxValuesPerAttr)
+	if memberVals != 1600 {
+		t.Fatalf("member 值数 %d，应严格等于 1600", memberVals)
 	}
 
 	// 各 OS 的计算机：按操作系统子串过滤。
@@ -143,21 +122,6 @@ func TestLabPhase2SeedShape(t *testing.T) {
 	if len(off.Links) != 1 || !off.Links[0].Disabled || off.Links[0].Enforced {
 		t.Fatalf("Disabled 的链接应为已禁用链接: %+v", off.Links)
 	}
-}
-
-func rangeAttr(lo int) string {
-	return "member;range=" + itoa(lo) + "-*"
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b []byte
-	for ; n > 0; n /= 10 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-	}
-	return string(b)
 }
 
 // 权限不足：写权限由目录判定，服务层不替目录放行。
@@ -261,8 +225,25 @@ func TestLabPhase2SensitiveMaskAndReveal(t *testing.T) {
 	if _, err := lb.svc.Search(ctx, access.MCP("claude"), SearchRequest{DomainID: lb.domID, Filter: "(ms-Mcs-AdmPwd=*)"}); !asDenied(err, &de) || de.Code != CodeSensitiveQuery {
 		t.Fatalf("MCP 按 LAPS 属性过滤应被拒绝: %v", err)
 	}
-	if _, err := lb.svc.ReadSecret(ctx, access.MCP("claude"), lb.domID, p2Laps, "ms-Mcs-AdmPwd"); err == nil {
-		t.Fatal("MCP 不得读取明文")
+	if _, err := lb.svc.ReadSecret(ctx, access.MCP("claude"), lb.domID, p2Laps, "ms-Mcs-AdmPwd"); !errors.Is(err, access.ErrDenied) || codeOf(err) != "access.confirm_required" {
+		t.Fatalf("MCP 读明文应被拒为 access.confirm_required: %v", err)
+	}
+	// MCP 来源的普通 Search 也只拿到屏蔽值。
+	msr, err := lb.svc.Search(ctx, access.MCP("claude"), SearchRequest{DomainID: lb.domID, BaseDN: p2Laps, Scope: ScopeBase, Filter: "(objectClass=*)", Attributes: []string{"ms-Mcs-AdmPwd"}})
+	if err != nil {
+		t.Fatalf("MCP 搜索 LAPS 对象: %v", err)
+	}
+	for _, e := range msr.Entries {
+		for _, a := range e.Attributes {
+			if strings.EqualFold(a.Name, "ms-Mcs-AdmPwd") && !a.Masked {
+				t.Fatal("MCP 搜索结果里 ms-Mcs-AdmPwd 应被屏蔽")
+			}
+			for _, v := range a.Values {
+				if v.Raw != "" {
+					t.Fatalf("MCP 搜索泄露 %s", a.Name)
+				}
+			}
+		}
 	}
 
 	// RevealSecret：拒绝确认 → 没有值；同意确认 → 明文，审计只有 DN 与属性名。
@@ -296,8 +277,8 @@ func TestLabPhase2SensitiveMaskAndReveal(t *testing.T) {
 
 	// 目录自己对无权账号隐藏机密属性：p2-limited 读不到 LAPS 值（即使 RevealSecret 也只拿到空）；p2-secret-reader 读得到。
 	lim := asUser(t, "p2-limited")
-	if v, err := lim.svc.ReadSecret(ctx, op, lim.domID, p2Laps, "ms-Mcs-AdmPwd"); err == nil && len(v.Values) != 0 {
-		t.Fatalf("无权账号不应拿到 LAPS 值: %+v", v)
+	if v, err := lim.svc.ReadSecret(ctx, op, lim.domID, p2Laps, "ms-Mcs-AdmPwd"); err != nil || len(v.Values) != 0 {
+		t.Fatalf("无权账号应得到空值（目录隐藏该属性）而不是错误或明文: err=%v %+v", err, v)
 	}
 	rd := asUser(t, "p2-secret-reader")
 	for _, c := range []struct{ dn, attr, want string }{{p2Laps, "ms-Mcs-AdmPwd", p2LapsPwd}, {fve, "msFVE-RecoveryPassword", p2FVEPwd}} {
@@ -348,17 +329,18 @@ func TestLabPhase2PasswordResetTransports(t *testing.T) {
 		t.Fatalf("StartTLS 重置后新口令应能绑定: %v", err)
 	}
 
-	// 明文 LDAP + 默认设置（不允许明文绑定）：连接阶段就被拒，口令没有离开本机，也不会走到写。
-	pl, err := lb.dom.Create(ctx, op, domain.Input{Name: "lab-plain-default", Servers: []domain.Server{{Host: "dc1.lab.touchad.test", Addr: "127.0.0.1"}}, Port: 11389,
+	// 明文 LDAP + 默认设置（不允许明文绑定）：连到同一台带 P2 数据的 dc-strict 的明文端口 10389。
+	// 连接阶段客户端就拒绝（口令没有离开本机），所以错误码必须是 ldap.bind.plaintext_refused，而不是「对象不存在」之类的别的错误。
+	pl, err := lb.dom.Create(ctx, op, domain.Input{Name: "lab-plain-default", Servers: []domain.Server{{Host: "dc1.lab.touchad.test", Addr: "127.0.0.1"}}, Port: 10389,
 		Transport: domain.TransportLDAP, AuthType: domain.AuthSimple, CredentialID: lb.admin})
 	if err != nil {
 		t.Fatalf("建明文域: %v", err)
 	}
-	if _, err := lb.svc.ReadEntry(ctx, op, pl.ID, p2Lab, []string{"cn"}); err == nil {
-		t.Fatal("默认配置的明文 LDAP 上带口令绑定必须被客户端拒绝")
+	if _, err := lb.svc.ReadEntry(ctx, op, pl.ID, p2Lab, []string{"cn"}); codeOf(err) != access.CodePlaintextRefused {
+		t.Fatalf("默认配置的明文 LDAP 上带口令绑定必须被客户端拒绝为 %s: %v", access.CodePlaintextRefused, err)
 	}
-	if _, err := lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: pl.ID, DN: target, Password: secret.FromString("TouchAD-Lab-Plain9!")}); err == nil {
-		t.Fatal("明文连接上重置口令必须被拒绝")
+	if _, err := lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: pl.ID, DN: target, Password: secret.FromString("TouchAD-Lab-Plain9!")}); codeOf(err) != access.CodePlaintextRefused {
+		t.Fatalf("明文连接上重置口令必须被拒绝为 %s: %v", access.CodePlaintextRefused, err)
 	}
 	if err := bindAs(t, lb.ca, p2upn("p2-target3"), "TouchAD-Lab-StartTLS1!"); err != nil {
 		t.Fatalf("口令不应被明文连接改动: %v", err)

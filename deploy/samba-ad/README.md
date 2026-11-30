@@ -55,15 +55,15 @@ Samba 自带的临时证书只有 CN、没有 SAN，Go 的主机名校验会拒�
 ## Phase 2 数据（#22）
 
 只有 `dc-strict` 在首次启动时预置（`SEED_PHASE2=1`，由 `seed.sh` 调 `seed-phase2.sh`）；`dc-lenient` / `dc-rotate` 只有基础数据。
-脚本按段幂等（每段先查在不在，已有就跳过），冷启动约 40 秒（其中 5000 个对象约 20 秒，经 `ldbadd --nosync` 直写 `sam.ldb`），
+脚本按段幂等（每段用该段最后一个对象作哨兵，对象逐个判断，中途失败后重跑会补齐缺的；临时打开的架构开关用 `trap` 还原），冷启动约 40 秒（其中 5000 个对象约 20 秒，经 `ldbadd --nosync` 直写 `sam.ldb`），
 重跑约 2 秒：`docker compose -f deploy/samba-ad/compose.yaml exec dc-strict seed-phase2.sh DC=lab,DC=touchad,DC=test`。
-所有账号口令都是公开的测试口令 `TouchAD-Lab-User1!`，仅限本隔离环境。
+`p2-helpdesk`/`p2-limited`/`p2-secret-reader`/`p2-nested` 的口令是公开的测试口令 `TouchAD-Lab-User1!`，仅限本隔离环境；`p2-target1..3`（委派范围内的改动目标）建出时没有口令（UAC 544，`PASSWD_NOTREQD`），由测试按需重置。
 
 | 数据 | 位置（`OU=P2Lab,DC=lab,DC=touchad,DC=test` 下，大 OU 除外） | 用途 |
 |---|---|---|
-| 5000 个 contact | `OU=P2Bulk`（根下） | 分页、截断、范围检索（`P2Bulk` 也由集成测试在缺失时补建） |
+| 5000 个 contact | `OU=P2Bulk`（根下） | 分页与截断（`P2Bulk` 也由集成测试在缺失时补建） |
 | 嵌套组 | `OU=Groups`：`P2-Nest-L1…L4` 逐层嵌套，`p2-nested` 在最内层；`P2-Cycle-A/B` 互为成员 | `IN_CHAIN` 嵌套展开；环不死循环 |
-| 大成员组 | `OU=Groups`：`P2-BigGroup`（1600 个成员，超过 Samba 的 1500 值上限） | 多值属性范围检索与上限截断 |
+| 大成员组 | `OU=Groups`：`P2-BigGroup`（1600 个成员） | 大成员组能完整读出、不被截断。注意 Samba **不**像 Windows 那样按 1500 分段返回（`member` 与 `member;range=0-*` 都一次返回全部），所以这里测不到 `ldapx.ReadEntry` 的范围续取：它由 `internal/protocol/ldapx/rangeread_test.go` 的 fake 覆盖，真实 Windows DC 的覆盖记在 #82 |
 | 计算机 | `OU=Computers`：`P2-WIN10`/`P2-WIN11`/`P2-SRV2012`/`P2-SRV2019`/`P2-SRV2022`/`P2-LINUX`/`P2-MAC`/`P2-NOOS`/`P2-DISABLED` | 不同 `operatingSystem`/版本、无 OS 属性、已禁用 |
 | GPO | `{7A1B2C3D-0022-4A22-9A22-0000000000B1}` “P2 Baseline Policy”（启用，链接强制）、`…B2` “P2 Disabled Policy”（配置与链接都禁用），链接在 `OU=Policy` | GPO 视图的启用/强制/禁用状态（链接**不**放在 `OU=Corp`，`TestLabGPOsMatchSambaTool` 会改它） |
 | 委派账号 | `OU=Accounts`：`p2-helpdesk` 只在 `OU=Delegated` 下对用户有重置口令与改 `description`/`telephoneNumber`/`pwdLastSet`/`lockoutTime` 的权限；`p2-limited` 是没有任何委派的普通域用户；`p2-target1..3` 在 `OU=Delegated` | 权限不足（`directory.write_access_denied`）与委派范围内成功 |

@@ -60,3 +60,5 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 - 迁移 0002（`domains.tls_pins`，#60）**不支持回滚**：升级后数据库登记了版本 2，旧版程序启动时会因「未知迁移版本」拒绝启动（`internal/store/sqlite/migrate.go`）。要退回旧版只能还原升级前的数据库备份（升级前先复制数据目录）；`ALTER TABLE … ADD COLUMN tls_pins NOT NULL DEFAULT '[]'` 对已有行是安全的，没有数据改写。
 - 本机 Samba 靶场的 compose 项目名固定为 `touchad-samba-ad`：多个工作树/线程共用同一套容器，别人 `down -v` 或重建后端口会短暂失联（集成测试大面积 0.00s 失败即此症状），重新 `up -d --build --wait` 即可。
 - Phase 2 靶场种子（#22）只在 dc-strict 首次启动时执行（约 +40 秒）；旧卷需要 `down -v` 重建才有 `OU=P2Lab`。`seed-phase2.sh` 可对运行中的 dc-strict 重跑（幂等）。种子里的 GPO 链接不放在 `OU=Corp`（`TestLabGPOsMatchSambaTool` 会改它），禁用用户不要超过 100 个（`TestLabObjectsListAndDetail` 的上限）。
+- 范围检索续取（`ldapx.ReadEntry` 的 `member;range=N-*`）在 Samba 上不会被触发（Samba 不分段），目前只有 `rangeread_test.go` 的 fake 覆盖；真实 Windows DC 的覆盖记在 #82（winlab）。
+- #22 推迟项：`directory.write_constraint`/`write_schema`/`write_entry_exists` 的 Samba 实测、MCP 来源的整条剔除路径（MCP Server 在 Phase 6）。
