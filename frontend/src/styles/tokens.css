@@ -32,16 +32,18 @@
   --card-foreground: #14181f;
   --popover: #ffffff;             /* menus, dialogs, sheets */
   --popover-foreground: #14181f;
-  --primary: #2a62d8;             /* the one brand hue: primary action, selection, focus */
+  --primary: #2a62d8;             /* the one brand hue: primary action, selection, focus. 背景色用，不要当文字色（深色卡片上仅 ~3.6:1），文字用 --link */
   --primary-foreground: #ffffff;
+  --primary-hover: #2658c2;       /* 本项目扩展：悬停底色（比 brightness 滤镜更稳：白字对比度保持 ≥4.5:1） */
   --secondary: #eceef2;
   --secondary-foreground: #1f2530;
   --muted: #eef0f3;
   --muted-foreground: #4d5766;
   --accent: #e9ecf1;              /* hover / active row background */
   --accent-foreground: #14181f;
-  --destructive: #c8322b;
+  --destructive: #c8322b;         /* 背景色用，不要当文字色；文字用 --danger */
   --destructive-foreground: #ffffff;
+  --destructive-hover: #b42d27;
   --border: #dde1e7;
   --input: #7f8897;               /* boundary of inputs, selects, checkboxes, switch track: 3:1 or more on every surface */
   --ring: #2a62d8;
@@ -135,6 +137,7 @@
   --popover-foreground: #e4e7ec;
   --primary: #356cdd;
   --primary-foreground: #ffffff;
+  --primary-hover: #3061c7;
   --secondary: #202631;
   --secondary-foreground: #e4e7ec;
   --muted: #1b2029;
@@ -143,6 +146,7 @@
   --accent-foreground: #e4e7ec;
   --destructive: #cf3f37;
   --destructive-foreground: #ffffff;
+  --destructive-hover: #ba3932;
   --border: #242b36;
   --input: #66707f;
   --ring: #5b93f5;

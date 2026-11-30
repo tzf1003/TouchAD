@@ -138,7 +138,7 @@ Request{ Actor, Action, ProjectID, DomainID, TargetHost?, TargetDN?, Risk, Summa
 
 **高风险确认与审批不经过页面。** 页面是可信但可能被注入的一方（§2.2、§8.1）：如果确认凭证由页面经 IPC 申请再回传，注入的脚本可以自己申请、自己批准。因此：
 
-- `access.Confirmer` 是 Go 接口，`internal/platform` 用 `mygo.Dialog.Message` 实现：父窗口为发起调用的窗口，默认按钮与 Esc 都是「取消」，破坏性按钮单独标记。对话框文字由 Go 根据 `Request` 生成（动作、目标数量与前若干项、内容摘要的 SHA-256 前缀），目标环境字符串去除控制字符并截断后显示。
+- `access.Confirmer` 是 Go 接口，`internal/platform` 用 `mygo.Dialog.Message` 实现：父窗口为发起调用的窗口，默认按钮与 Esc 都是「取消」，破坏性按钮单独标记。对话框文字由 Go 根据 `Request` 生成（动作、目标数量与前若干项、内容摘要的 SHA-256 前缀），目标环境字符串去除控制字符并截断后显示；但安全降级/风险项（`Request.Risks`/`RisksEN`）逐条完整列在正文里，不与摘要一起截断——操作员必须看到自己确认的每一个风险项（英文缺失或条数不一致时回退中文，宁可语言不对也不少一条）。
 - 确认结果只在 Go 内部传递，不签发任何可由页面持有的凭证；IPC 没有「确认」「签发凭证」类方法。`TaskService.Approve`、`McpService.Approve` 的含义是「请求批准」，是否批准取决于随后弹出的原生确认框。
 - 完整的目标清单与内容仍在页面里审阅；原生确认框显示的摘要与页面显示的摘要一致，供操作员核对。
 - 局限：这防的是页面脚本冒充操作员，不防本机同一用户下能操纵窗口的其他程序（§8.1 最后一行）。
@@ -529,7 +529,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 - 计算机详情：多 Tab——Overview、Properties、Terminal、Files、Processes、Services、Event Logs、Task History（P3 搭框架并交付前三个，P4 交付 Files/Processes/Services/Event Logs，P5 交付 Task History）。
 - 终端：xterm.js，多标签、连接状态、历史、实时输出（P3）；输出来自 Channel，输入经 `TerminalWrite`。
 - 终端输出是来自目标设备的不可信数据，xterm.js 按以下方式配置（#29）：不加载 ClipboardAddon，不处理 OSC 52（远端不能读写本机剪贴板）；OSC 8 超链接与 WebLinks 经自定义 `linkHandler`，只接受 http(s)，显示完整 URL 由操作员确认后经 Go 交给系统浏览器，从不在应用窗口内打开；不响应 OSC 0/2 的改标题请求（标签名只来自本地会话信息）；不启用图像等会解码远端二进制数据的插件。
-- 深浅色：默认跟随系统，用户可覆盖（存 `settings` 的 `ui.theme`）；配色克制，不使用渐变/霓虹。设计系统 token（`frontend/src/styles/tokens.css`，深浅色）已落到 Tailwind v4 `@theme`；`html` 的 `.dark` 类由 `public/boot.js`（外部脚本，不放宽 CSP）在首屏前设置。主题变更经设置服务的写入回调交给 `internal/platform.UIPrefs`，调用 `mygo.Theme.SetSource` 同步原生窗口外观（标题栏、窗口背景色 `light-dark(...)`、原生对话框），启动时在窗口创建之前按已保存的 `ui.theme` 应用。窗口保持系统原生标题栏（设计稿 §7 的 hiddenInset 自绘标题栏未做，见 §13）。原生确认框语言随 `ui.language`（zh-CN/en）：固定文案在 `internal/platform/confirm_i18n.go`，主文案取 `ConfirmRequest.SummaryEN`（服务提供，缺省回退中文）；审计里记录的 Summary 始终是中文。
+- 深浅色：默认跟随系统，用户可覆盖（存 `settings` 的 `ui.theme`）；配色克制，不使用渐变/霓虹。设计系统 token（`frontend/src/styles/tokens.css`，深浅色）已落到 Tailwind v4 `@theme`；`html` 的 `.dark` 类由 `public/boot.js`（外部脚本，不放宽 CSP）在首屏前设置。主题变更经设置服务的写入回调交给 `internal/platform.UIPrefs`，调用 `mygo.Theme.SetSource` 同步原生窗口外观（标题栏、窗口背景色 `light-dark(...)`、原生对话框），启动时在窗口创建之前按已保存的 `ui.theme` 应用。窗口保持系统原生标题栏（设计稿 §7 的 hiddenInset 自绘标题栏未做，见 §13）。原生确认框语言随 `ui.language`（zh-CN/en）：固定文案在 `internal/platform/confirm_i18n.go`，标题行取 `ConfirmRequest.SummaryEN`、风险项取 `RisksEN`（服务提供，缺省回退中文）；审计里记录的 Summary 始终是中文。
 - 界面语言（负责人已决定）：简体中文与 English，默认简体中文；用户可在 Settings 切换（存 `settings`，在 `SettingsService.Set` 的键白名单内）。文案集中在 `frontend/src/i18n`，两种语言的键集合一致并有测试保证，组件里不写死文案。后端不把成品句子交给界面拼接：错误按 `AppError.code` 在前端本地化，`message` 只作兜底。原生确认框的文案由 Go 生成，应跟随当前界面语言（Phase 1 的实现只有中文，随 #17 补齐）。来自目标环境的原始数据（DN、属性名与值、事件日志、命令输出）不翻译。设计稿的界面文案是英文，中文文案在实现时确定，版面不能依赖固定的文字宽度。
 - 数据访问：TanStack Query 封装 typed IPC；流式输出把 `Channel` 当作 `AsyncIterable` 消费；错误统一经 `toAppError`。
 - **无 Mock**：在普通浏览器里打开（没有 MyGo 运行时）时，界面显示「需要在 TouchAD 桌面程序中运行」，调用直接失败，不伪造数据。

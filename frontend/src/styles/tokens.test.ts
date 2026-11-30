@@ -45,14 +45,17 @@ describe.each(Object.entries(themes))("token 对比度（%s）", (_name, t) => {
 
   it.each(surfaces)("正文 foreground 在 %s 上 ≥4.5:1", (s) => expect(ratio(tok("foreground"), tok(s))).toBeGreaterThanOrEqual(4.5));
   it.each(surfaces)("次要文字 muted-foreground 在 %s 上 ≥4.5:1", (s) => expect(ratio(tok("muted-foreground"), tok(s))).toBeGreaterThanOrEqual(4.5));
+  it.each(surfaces)("三级文字 subtle-foreground（占位符/时间戳）在 %s 上 ≥4.5:1", (s) => expect(ratio(tok("subtle-foreground"), tok(s))).toBeGreaterThanOrEqual(4.5));
+  it.each(["muted", "accent", "selection"])("次要文字 muted-foreground 在 %s 上 ≥4.5:1", (s) => expect(ratio(tok("muted-foreground"), tok(s))).toBeGreaterThanOrEqual(4.5));
+  it("侧栏文字 sidebar-foreground 在 sidebar 上 ≥4.5:1", () => expect(ratio(tok("sidebar-foreground"), tok("sidebar"))).toBeGreaterThanOrEqual(4.5));
   it.each(["background", "card", "popover", "sidebar"])("输入框边界 input 在 %s 上 ≥3:1", (s) => expect(ratio(tok("input"), tok(s))).toBeGreaterThanOrEqual(3));
   it("焦点环 ring 在背景与卡片上 ≥3:1", () => {
     expect(ratio(tok("ring"), tok("background"))).toBeGreaterThanOrEqual(3);
     expect(ratio(tok("ring"), tok("card"))).toBeGreaterThanOrEqual(3);
   });
-  it("主按钮/危险按钮文字 ≥4.5:1", () => {
-    expect(ratio(tok("primary-foreground"), tok("primary"))).toBeGreaterThanOrEqual(4.5);
-    expect(ratio(tok("destructive-foreground"), tok("destructive"))).toBeGreaterThanOrEqual(4.5);
+  it("主按钮/危险按钮文字（含悬停底色）≥4.5:1", () => {
+    for (const k of ["primary", "primary-hover"]) expect(ratio(tok("primary-foreground"), tok(k))).toBeGreaterThanOrEqual(4.5);
+    for (const k of ["destructive", "destructive-hover"]) expect(ratio(tok("destructive-foreground"), tok(k))).toBeGreaterThanOrEqual(4.5);
   });
   it.each(["success", "warning", "danger", "info", "agent"])("状态 %s：文字在 -subtle 与卡片上 ≥4.5:1", (k) => {
     expect(ratio(tok(k), tok(`${k}-subtle`))).toBeGreaterThanOrEqual(4.5);

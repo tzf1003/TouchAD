@@ -43,6 +43,11 @@ type Request struct {
 	Summary string
 	// SummaryEN 是 Summary 的英文版，供英文界面的原生确认框使用；为空则回退到 Summary。审计仍记录中文 Summary。
 	SummaryEN string
+	// Risks / RisksEN 是这次动作带来的安全降级或风险项（逐条一句话，中英各一份，条数一致）。
+	// 确认框把它们逐条完整列在正文里，不与 Summary 一起截断：操作员必须看到自己确认的每一个风险项。
+	// RisksEN 缺失或条数不一致时，英文界面回退显示中文 Risks（宁可语言不对，也不少一条）。
+	Risks   []string
+	RisksEN []string
 	// Targets 是受影响目标的清单（对话框显示数量与前若干项）；Digest 是内容摘要（如变更内容的 SHA-256），
 	// 供操作员与页面里显示的摘要核对。二者由 Go 侧业务代码生成，不来自页面。
 	Targets []string
@@ -67,8 +72,11 @@ type ConfirmRequest struct {
 	Summary string
 	// SummaryEN 为空表示调用方没有提供英文版，确认框回退显示 Summary。
 	SummaryEN string
-	Targets   []string
-	Digest    string
+	// Risks / RisksEN 见 Request：确认框必须完整列出，不得截断。
+	Risks   []string
+	RisksEN []string
+	Targets []string
+	Digest  string
 }
 
 // Confirmer 在 Go 侧向操作员确认高风险动作（实现：原生对话框）。
@@ -346,7 +354,7 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 		if slot == nil {
 			return deny(code, reason)
 		}
-		ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, SummaryEN: req.SummaryEN, Targets: req.Targets, Digest: req.Digest})
+		ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, SummaryEN: req.SummaryEN, Risks: req.Risks, RisksEN: req.RisksEN, Targets: req.Targets, Digest: req.Digest})
 		slot.release(ok, err)
 		if err != nil {
 			return deny("access.confirm_required", "无法获得操作员确认")
@@ -492,7 +500,7 @@ func (g *Guard) ExpireWriteMode(ctx context.Context) (expired bool, err error) {
 	if err != nil || !ro {
 		return false, err
 	}
-	gr, err := g.Check(ctx, Request{Actor: System, Action: ActEnableReadOnly, Summary: "写模式到期，自动回到只读",
+	gr, err := g.Check(ctx, Request{Actor: System, Action: ActEnableReadOnly, Summary: "写模式到期，自动回到只读", SummaryEN: "Write mode expired; back to read-only",
 		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": true, "reason": "write_mode_expired"}})
 	if err != nil {
 		return false, err

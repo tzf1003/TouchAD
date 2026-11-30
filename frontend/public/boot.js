@@ -9,7 +9,7 @@
   try {
     var v = window.localStorage.getItem("touchad.theme");
     if (v === "light" || v === "dark" || v === "system") pref = v;
-  } catch (e) {
+  } catch {
     // 存储不可用：跟随系统
   }
   var dark = pref === "dark" || (pref === "system" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches);

@@ -105,3 +105,56 @@ func TestUIPrefsLanguageAndTheme(t *testing.T) {
 		t.Fatal("未知主题不应映射")
 	}
 }
+
+// 回归（#63 评审）：英文降级句比中文长得多，曾因 Message 截断 200 字而看不到第二个降级项。
+// 风险项现在逐条完整列在 Detail 里：无论中英文、多少项，每一条都必须原样出现。
+func TestConfirmDetailListsEveryRiskItemInFullBothLanguages(t *testing.T) {
+	zh := []string{
+		"开启「跳过证书校验」（可被中间人冒充域控）",
+		"开启「允许明文绑定」（口令明文经网络传输；Kerberos 在明文连接上只保护口令，不保护会话内容）",
+		"「跳过证书校验」已开启，且服务器地址/凭据/CA 发生变化（已保存的凭据会发往未验证身份的目标）",
+		"关闭该域的「只读」（之后允许对该域做写操作）",
+	}
+	en := []string{
+		"Turn on “skip certificate verification” (a man-in-the-middle could impersonate the domain controller)",
+		"Turn on “allow plaintext bind” (the password crosses the network in clear text; with Kerberos on a plaintext connection only the password is protected, not the session)",
+		"“Skip certificate verification” is on and the servers/credential/CA changed (the saved credential will be sent to a target whose identity is not verified)",
+		"Turn off “read-only” for this domain (write operations on it will then be allowed)",
+	}
+	req := access.ConfirmRequest{Actor: "local:op", Action: "domain.update", Risk: access.RiskHigh,
+		Summary: "修改域 " + strings.Repeat("d", 64), SummaryEN: "Update domain " + strings.Repeat("d", 64), Risks: zh, RisksEN: en}
+	for lang, want := range map[string][]string{LangZH: zh, LangEN: en} {
+		d := confirmDetail(req, lang)
+		for i, w := range want {
+			if !strings.Contains(d, w) {
+				t.Errorf("%s 第 %d 个风险项缺失或被截断: %q\n%s", lang, i+1, w, d)
+			}
+		}
+		if !strings.Contains(d, textFor(lang).risks) {
+			t.Errorf("%s 缺少风险项小节标题", lang)
+		}
+	}
+}
+
+func TestRisksForFallsBackToChineseRatherThanDropAnItem(t *testing.T) {
+	zh := []string{"甲", "乙"}
+	if got := risksFor(LangEN, access.ConfirmRequest{Risks: zh}); len(got) != 2 {
+		t.Fatalf("没有英文版应回落中文: %v", got)
+	}
+	if got := risksFor(LangEN, access.ConfirmRequest{Risks: zh, RisksEN: []string{"a"}}); len(got) != 2 || got[0] != "甲" {
+		t.Fatalf("条数不一致应回落中文而不是少一条: %v", got)
+	}
+	if got := risksFor(LangEN, access.ConfirmRequest{Risks: zh, RisksEN: []string{"a", "b"}}); got[0] != "a" {
+		t.Fatalf("条数一致应用英文: %v", got)
+	}
+	if d := confirmDetail(access.ConfirmRequest{Risk: access.RiskLow}, LangEN); strings.Contains(d, textFor(LangEN).risks) {
+		t.Fatalf("没有风险项不应出现小节标题:\n%s", d)
+	}
+}
+
+func TestConfirmDetailSanitizesRiskItems(t *testing.T) {
+	d := confirmDetail(access.ConfirmRequest{Risks: []string{"甲\n伪造一行‮"}}, LangZH)
+	if strings.Contains(d, "‮") || strings.Contains(d, "甲\n伪造") {
+		t.Fatalf("风险项应去掉控制字符:\n%s", d)
+	}
+}

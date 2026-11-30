@@ -35,7 +35,7 @@ const COLOR_RULES = [
 );
 
 export default tseslint.config(
-  { ignores: ["dist", "node_modules", "public", "src/mygo.ts"] },
+  { ignores: ["dist", "node_modules", "src/mygo.ts"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -52,6 +52,12 @@ export default tseslint.config(
     files: ["src/**/*.{ts,tsx}"],
     ignores: ["src/**/*.test.{ts,tsx}", "src/test/**", "src/mygo.ts"],
     rules: { "no-restricted-syntax": ["error", ...SECURITY_RULES, ...COLOR_RULES] },
+  },
+  {
+    // public/boot.js 是首帧前的外部脚本（经典脚本，浏览器环境）：同样适用安全规则，避免日后有人写 innerHTML。
+    files: ["public/**/*.js"],
+    languageOptions: { sourceType: "script", globals: { ...globals.browser } },
+    rules: { "no-restricted-syntax": ["error", ...SECURITY_RULES] },
   },
   {
     files: ["vite.config.ts", "vitest.config.ts", "eslint.config.js"],

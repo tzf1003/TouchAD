@@ -24,6 +24,7 @@ type confirmText struct {
 	action, actor, risk, targets, digest string // 行标签（含冒号）
 	targetsCount, targetsMore            string // Printf 模板：共 %d 项 / … 另有 %d 项
 	auditNote                            string
+	risks                                string // 风险项小节标题
 	riskLow, riskMedium, riskHigh        string
 }
 
@@ -32,14 +33,14 @@ var confirmTexts = map[string]confirmText{
 		title: "确认高风险操作", cancel: "取消", confirm: "确认执行",
 		action: "操作：", actor: "发起者：", risk: "风险等级：", targets: "目标：", digest: "内容摘要：",
 		targetsCount: "共 %d 项", targetsMore: "… 另有 %d 项",
-		auditNote: "此操作会被写入审计日志。",
+		auditNote: "此操作会被写入审计日志。", risks: "风险项：",
 		riskLow:   "低", riskMedium: "中", riskHigh: "高",
 	},
 	LangEN: {
 		title: "Confirm high-risk operation", cancel: "Cancel", confirm: "Confirm",
 		action: "Action: ", actor: "Initiated by: ", risk: "Risk level: ", targets: "Targets: ", digest: "Content digest: ",
 		targetsCount: "%d in total", targetsMore: "… and %d more",
-		auditNote: "This operation will be recorded in the audit log.",
+		auditNote: "This operation will be recorded in the audit log.", risks: "Risk items: ",
 		riskLow:   "Low", riskMedium: "Medium", riskHigh: "High",
 	},
 }
@@ -71,4 +72,13 @@ func summaryFor(lang string, req access.ConfirmRequest) string {
 		return req.SummaryEN
 	}
 	return req.Summary
+}
+
+// risksFor 选择确认框列出的风险项：英文且 RisksEN 与 Risks 条数一致时用英文，否则用中文。
+// 回退的原则是「宁可语言不对，也不少一条」。
+func risksFor(lang string, req access.ConfirmRequest) []string {
+	if lang == LangEN && len(req.RisksEN) == len(req.Risks) {
+		return req.RisksEN
+	}
+	return req.Risks
 }

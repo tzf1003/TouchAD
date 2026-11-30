@@ -214,8 +214,7 @@ func (s *Service) writeRequest(actor access.Actor, action, id string, in Input, 
 		}}
 	if len(down) > 0 {
 		req.Risk = access.RiskHigh
-		req.Summary = summary + "：" + strings.Join(down, "；")
-		req.SummaryEN = summaryEN + ": " + strings.Join(downEN, "; ")
+		req.Risks, req.RisksEN = down, downEN // 逐条交给确认框完整列出，不拼进一行摘要里被截断
 		req.Targets = []string{in.Name}
 		req.Digest = digest(in)
 	}
@@ -565,8 +564,8 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 		Detail: map[string]any{"name": in.Name, "transport": in.Transport, "auth_type": in.AuthType, "servers": hostsOf(in.Servers),
 			"tls_skip_verify": in.TLSSkipVerify, "plaintext_bind": plaintext}}
 	if plaintext {
-		req.Summary = summary + "：在明文 LDAP 连接上发送凭据（口令明文传输；Kerberos 在此只保护口令，不保护会话内容）"
-		req.SummaryEN = summaryEN + ": send credentials over a plaintext LDAP connection (the password travels in clear text; with Kerberos only the password is protected, not the session)"
+		req.Risks = []string{"在明文 LDAP 连接上发送凭据（口令明文传输；Kerberos 在此只保护口令，不保护会话内容）"}
+		req.RisksEN = []string{"Send credentials over a plaintext LDAP connection (the password travels in clear text; with Kerberos only the password is protected, not the session)"}
 		req.Targets = hostsOf(in.Servers)
 		req.Digest = digest(in)
 	}
@@ -574,8 +573,8 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 	// 与明文绑定同级，必须经 Go 侧原生确认，不能以低风险直接发出。
 	if in.TLSSkipVerify && in.CredentialID != "" && !plaintext {
 		req.Risk = access.RiskHigh
-		req.Summary = summary + "：跳过证书校验并向未验证身份的主机发送已保存的凭据"
-		req.SummaryEN = summaryEN + ": skip certificate verification and send the saved credential to a host whose identity is not verified"
+		req.Risks = []string{"跳过证书校验并向未验证身份的主机发送已保存的凭据"}
+		req.RisksEN = []string{"Skip certificate verification and send the saved credential to a host whose identity is not verified"}
 		req.Targets = hostsOf(in.Servers)
 		req.Digest = digest(in)
 	}

@@ -57,7 +57,11 @@ func (c NativeConfirmer) Confirm(ctx context.Context, req access.ConfirmRequest)
 	return res.Button == 1, nil
 }
 
-const maxListedTargets = 5
+const (
+	maxListedTargets = 5
+	// maxRiskItemRunes 是单条风险项的显示上限；风险项由 Go 服务层用常量模板生成，远小于此值。
+	maxRiskItemRunes = 600
+)
 
 // confirmDetail 由 Go 根据请求生成对话框正文：动作、发起者、风险、目标数量与前若干项、内容摘要前缀。
 // 页面里显示的摘要与此一致，供操作员核对（ARCHITECTURE.md §3.1）。
@@ -65,6 +69,14 @@ func confirmDetail(req access.ConfirmRequest, lang string) string {
 	t := textFor(lang)
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s%s\n%s%s\n%s%s\n", t.action, sanitize(req.Action, 80), t.actor, sanitize(string(req.Actor), 80), t.risk, t.riskName(req.Risk))
+	// 风险项逐条完整列出（每条只去控制字符，上限远大于任何一条固定文案）：
+	// 确认框是高风险动作唯一的防线，任何降级项都不得被截断或省略。
+	if rs := risksFor(lang, req); len(rs) > 0 {
+		b.WriteString(t.risks + "\n")
+		for _, r := range rs {
+			fmt.Fprintf(&b, "  ! %s\n", sanitize(r, maxRiskItemRunes))
+		}
+	}
 	if n := len(req.Targets); n > 0 {
 		fmt.Fprintf(&b, "%s"+t.targetsCount+"\n", t.targets, n)
 		for i, tg := range req.Targets {
