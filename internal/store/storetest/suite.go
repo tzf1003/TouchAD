@@ -245,7 +245,7 @@ func testDomainTLSPins(t *testing.T, s store.Store) {
 		{Host: "dc1.corp.example", SPKISHA256: strings.Repeat("ab", 32), CertSHA256: strings.Repeat("cd", 32), Subject: "CN=dc1", Issuer: "CN=ca", NotBefore: at.Add(-time.Hour), NotAfter: at.Add(time.Hour), PinnedAt: at},
 		{Host: "dc1.corp.example", SPKISHA256: strings.Repeat("ef", 32), PinnedAt: at},
 	}
-	if err := s.Domains().SetTLSPins(ctx(), d.ID, pins, at); err != nil {
+	if err := s.Domains().SetTLSPins(ctx(), d.ID, nil, pins, at); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.Domains().Get(ctx(), d.ID)
@@ -263,14 +263,21 @@ func testDomainTLSPins(t *testing.T, s store.Store) {
 	if got.Name != "pins2" || len(got.TLSPins) != 2 {
 		t.Fatalf("Update 不应改动 pin: %+v", got)
 	}
-	if err := s.Domains().SetTLSPins(ctx(), d.ID, nil, store.Now()); err != nil {
+	// 乐观锁：expect 与当前不一致（过期快照）→ ErrConflict，且不改动。
+	if err := s.Domains().SetTLSPins(ctx(), d.ID, pins[:1], nil, store.Now()); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("过期快照应返回 ErrConflict: %v", err)
+	}
+	if got, _ = s.Domains().Get(ctx(), d.ID); len(got.TLSPins) != 2 {
+		t.Fatalf("冲突不应改动 pin: %+v", got.TLSPins)
+	}
+	if err := s.Domains().SetTLSPins(ctx(), d.ID, got.TLSPins, nil, store.Now()); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = s.Domains().Get(ctx(), d.ID)
 	if got.TLSPins == nil || len(got.TLSPins) != 0 {
 		t.Fatalf("清空后应为空切片: %#v", got.TLSPins)
 	}
-	if err := s.Domains().SetTLSPins(ctx(), "nope", nil, store.Now()); !errors.Is(err, store.ErrNotFound) {
+	if err := s.Domains().SetTLSPins(ctx(), "nope", nil, nil, store.Now()); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("不存在的域: %v", err)
 	}
 }

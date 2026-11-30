@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
@@ -445,7 +446,7 @@ func TestPinCertificateReReadsAfterConfirm(t *testing.T) {
 		d, _ := e.st.Domains().Get(ctx, info.ID)
 		pins := append([]store.TLSPin(nil), d.TLSPins...)
 		pins[0].CertSHA256, pins[0].ReissuedAt = "refreshed", time.Now()
-		if err := e.st.Domains().SetTLSPins(ctx, info.ID, pins, store.Now()); err != nil {
+		if err := e.st.Domains().SetTLSPins(ctx, info.ID, d.TLSPins, pins, store.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -461,7 +462,8 @@ func TestPinCertificateReReadsAfterConfirm(t *testing.T) {
 	e.adv(10 * time.Minute)
 	e.dial.peer = issue(t, key, 22, time.Now().Add(time.Hour))
 	e.conf.onConfirm = func(access.ConfirmRequest) {
-		if err := e.st.Domains().SetTLSPins(ctx, info.ID, nil, store.Now()); err != nil {
+		d, _ := e.st.Domains().Get(ctx, info.ID)
+		if err := e.st.Domains().SetTLSPins(ctx, info.ID, d.TLSPins, nil, store.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -480,7 +482,7 @@ func TestUnpinReReadsAfterConfirm(t *testing.T) {
 	info, _ := pinnedDomain(t, e)
 	ctx := context.Background()
 	e.conf.onConfirm = func(access.ConfirmRequest) {
-		_ = e.st.Domains().SetTLSPins(ctx, info.ID, nil, store.Now())
+		_ = e.st.Domains().SetTLSPins(ctx, info.ID, mustPins(e, info.ID), nil, store.Now())
 	}
 	if _, err := e.svc.UnpinCertificate(ctx, op, info.ID, "dc1.lab.test", ""); errCode(err) != CodePinChanged {
 		t.Fatalf("应报 %s: %v", CodePinChanged, err)
@@ -498,5 +500,157 @@ func TestCertRisksPutFingerprintsFirstAndStayBilingual(t *testing.T) {
 		!strings.Contains(r.zh[len(r.zh)-1], "颁发者") || !strings.Contains(r.en[len(r.en)-1], "Issuer") ||
 		!strings.Contains(r.en[len(r.en)-2], "Subject") {
 		t.Fatalf("risks zh=%v en=%v", r.zh, r.en)
+	}
+}
+
+func mustPins(e env, id string) []store.TLSPin {
+	d, err := e.st.Domains().Get(context.Background(), id)
+	if err != nil {
+		panic(err)
+	}
+	return d.TLSPins
+}
+
+// #67 R1：主机名按规范化后的字面值匹配 pin（大小写、末尾点不构成「新主机」）；短名/IP 是不同写法，不会被认作同一台。
+func TestHostNormalizationMatchesPins(t *testing.T) {
+	pins := []store.TLSPin{{Host: "dc1.lab.test", SPKISHA256: strings.Repeat("a", 64)}}
+	for _, h := range []string{"dc1.lab.test", "DC1.Lab.Test", "dc1.lab.test.", " dc1.lab.test. "} {
+		if len(pinsFor(pins, h)) != 1 {
+			t.Errorf("%q 应命中 pin", h)
+		}
+	}
+	for _, h := range []string{"dc1", "10.0.0.1", "dc1.lab.test.evil"} {
+		if len(pinsFor(pins, h)) != 0 {
+			t.Errorf("%q 不应被当作已固定的主机", h)
+		}
+	}
+
+	e := setup(t)
+	info, _ := pinnedDomain(t, e)
+	ctx := context.Background()
+	// 草稿里把已固定的主机写成大写 + 末尾点，并开着跳过校验与已保存凭据：仍只认 pin，不弹「跳过校验」确认。
+	e.dial.peer = issue(t, newKey(t), 31, time.Now().Add(time.Hour))
+	in := base()
+	in.Name, in.CredentialID, in.TLSSkipVerify = "draft", "c1", true
+	in.Servers = []Server{{Host: "DC1.LAB.TEST."}}
+	e.dial.calls = nil
+	confirms := len(e.conf.reqs)
+	res, err := e.svc.TestDraft(ctx, op, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OK || res.PinMismatch == nil || len(e.dial.calls) != 1 || len(e.dial.calls[0].TLS.Pins) != 1 || len(e.conf.reqs) != confirms {
+		t.Fatalf("别名写法应仍然只认 pin: %+v calls=%+v", res, e.dial.calls)
+	}
+	// 编辑：同一主机换成大写/末尾点是合法的（pin 保留）；换成短名等于移除了已固定的主机，被拒绝。
+	upd := toInputFromInfo(info)
+	upd.Servers = []Server{{Host: "DC1.lab.test."}}
+	got, err := e.svc.Update(ctx, op, info.ID, upd)
+	if err != nil || len(got.TLSPins) != 1 {
+		t.Fatalf("规范化后同主机的编辑应通过且保留 pin: %v %+v", err, got.TLSPins)
+	}
+	upd.Servers = []Server{{Host: "dc1"}}
+	if _, err := e.svc.Update(ctx, op, info.ID, upd); err == nil {
+		t.Fatal("改成短名等于移除已固定主机，应拒绝")
+	}
+}
+
+// #67 R2：Test（已保存域）与 TestDraft 用同一范围——pin 跟主机走，另一个域固定了的主机，本域测试时同样只认那组 pin。
+func TestTestUsesPinsOfSameHostAcrossDomains(t *testing.T) {
+	e := setup(t)
+	pinnedDomain(t, e) // 域 lab：固定 dc1.lab.test
+	in := base()
+	in.Name = "other"
+	other, err := e.svc.Create(context.Background(), op, in) // 同主机、未固定
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	e.dial.peer = issue(t, newKey(t), 41, time.Now().Add(time.Hour)) // 换钥
+	e.dial.calls = nil
+	res, err := e.svc.Test(ctx, op, other.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OK || res.PinMismatch == nil || len(e.dial.calls) != 1 || len(e.dial.calls[0].TLS.Pins) != 1 {
+		t.Fatalf("已保存域的测试应与草稿一样使用同主机的 pin: %+v %+v", res, e.dial.calls)
+	}
+	draft, err := e.svc.TestDraft(ctx, op, toInput(store.Domain{Name: "x", Servers: []store.Server{{Host: "dc1.lab.test"}}, Transport: TransportLDAPS, AuthType: AuthSimple}), nil)
+	if err != nil || draft.PinMismatch == nil {
+		t.Fatalf("草稿与已保存域应结论一致: %v %+v", err, draft)
+	}
+}
+
+// #67 R2：同钥换发的刷新落在真正持有该 pin 的域上，而不是发起测试的域。
+func TestReissueRefreshesOwnerDomainOfPin(t *testing.T) {
+	e := setup(t)
+	owner, key := createPinned(t, e)
+	ctx := context.Background()
+	if _, err := e.svc.PinCertificate(ctx, op, owner.ID, "dc1.lab.test", PinReplace); err != nil {
+		t.Fatal(err)
+	}
+	in := base()
+	in.Name = "other"
+	other, err := e.svc.Create(ctx, op, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.dial.peer = issue(t, key, 42, time.Now().Add(700*24*time.Hour))
+	if res, err := e.svc.Test(ctx, op, other.ID, nil); err != nil || !res.OK {
+		t.Fatalf("同钥换发应通过: %v %+v", err, res)
+	}
+	if got := mustPins(e, owner.ID); len(got) != 1 || got[0].ReissuedAt.IsZero() || got[0].CertSHA256 != certpin.Describe(e.dial.peer).CertSHA256 {
+		t.Fatalf("持有 pin 的域应被刷新: %+v", got)
+	}
+	if got := mustPins(e, other.ID); len(got) != 0 {
+		t.Fatalf("发起测试的域不应凭空多出 pin: %+v", got)
+	}
+}
+
+// #67 R3：refreshPin 的写入是对最新状态的 CAS——读到写之间 pin 被并发移除时，不会被快照写回。
+func TestCasPinsDoesNotResurrectRemovedPin(t *testing.T) {
+	e := setup(t)
+	info, _ := pinnedDomain(t, e)
+	ctx := context.Background()
+	runs := 0
+	err := e.svc.casPins(ctx, info.ID, func(cur store.Domain) ([]store.TLSPin, error) {
+		runs++
+		if runs == 1 { // 第一次构建期间，别处完成了移除
+			if werr := e.st.Domains().SetTLSPins(ctx, info.ID, cur.TLSPins, nil, store.Now()); werr != nil {
+				t.Fatal(werr)
+			}
+		}
+		if len(cur.TLSPins) == 0 {
+			return nil, errPinGone
+		}
+		next := append([]store.TLSPin(nil), cur.TLSPins...)
+		next[0].CertSHA256 = "stale-refresh"
+		return next, nil
+	})
+	if !errors.Is(err, errPinGone) || runs != 2 {
+		t.Fatalf("应重读重试后发现 pin 已移除: err=%v runs=%d", err, runs)
+	}
+	if got := mustPins(e, info.ID); len(got) != 0 {
+		t.Fatalf("被移除的 pin 不应被写回: %+v", got)
+	}
+}
+
+// #67 R3：持续冲突有上限，返回 pin_changed 而不是死循环。
+func TestCasPinsGivesUpUnderContention(t *testing.T) {
+	e := setup(t)
+	info, _ := pinnedDomain(t, e)
+	ctx := context.Background()
+	runs := 0
+	err := e.svc.casPins(ctx, info.ID, func(cur store.Domain) ([]store.TLSPin, error) {
+		runs++
+		bumped := append([]store.TLSPin(nil), cur.TLSPins...)
+		bumped[0].CertSHA256 = strings.Repeat("0", runs) // 每轮都被别处改成不同内容
+		if werr := e.st.Domains().SetTLSPins(ctx, info.ID, cur.TLSPins, bumped, store.Now()); werr != nil {
+			t.Fatal(werr)
+		}
+		return cur.TLSPins, nil
+	})
+	if errCode(err) != CodePinChanged || runs != 5 {
+		t.Fatalf("err=%v runs=%d", err, runs)
 	}
 }

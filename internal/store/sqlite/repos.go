@@ -343,13 +343,25 @@ func (r domainRepo) Delete(ctx context.Context, id string) error {
 	return affected(res, err)
 }
 
-func (r domainRepo) SetTLSPins(ctx context.Context, id string, pins []store.TLSPin, at time.Time) error {
+func (r domainRepo) SetTLSPins(ctx context.Context, id string, expect, pins []store.TLSPin, at time.Time) error {
 	txt, err := jsonText(nonNilPins(pins))
 	if err != nil {
 		return err
 	}
-	res, err := r.d.q.ExecContext(ctx, `UPDATE domains SET tls_pins=?, updated_at=? WHERE id=?`, txt, store.FormatTime(at), id)
-	return affected(res, err)
+	old, err := jsonText(nonNilPins(expect))
+	if err != nil {
+		return err
+	}
+	res, err := r.d.q.ExecContext(ctx, `UPDATE domains SET tls_pins=?, updated_at=? WHERE id=? AND tls_pins=?`, txt, store.FormatTime(at), id, old)
+	if err = affected(res, err); !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	// 0 行：要么域不存在，要么 pin 已被改动。
+	var one int
+	if qerr := r.d.q.QueryRowContext(ctx, `SELECT 1 FROM domains WHERE id=?`, id).Scan(&one); qerr != nil {
+		return mapErr(qerr)
+	}
+	return store.ErrConflict
 }
 
 func (r domainRepo) RecordTest(ctx context.Context, id string, at time.Time, status, errText string, namingContexts []string) error {

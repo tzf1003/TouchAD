@@ -460,7 +460,12 @@ func (s *Service) Test(ctx context.Context, actor access.Actor, id string, sink 
 	if err != nil {
 		return TestResult{}, err
 	}
-	res, err := s.probe(ctx, actor, id, toInput(d), d.TLSPins, "测试域连接 "+d.Name, "Test connection to domain "+d.Name, sink)
+	// 与 TestDraft 同一范围：pin 跟主机走，用所有已保存域里该主机的 pin（本域的 pin 当然在其中）。
+	pins, err := s.savedPins(ctx, toInput(d))
+	if err != nil {
+		return TestResult{}, err
+	}
+	res, err := s.probe(ctx, actor, id, toInput(d), pins, "测试域连接 "+d.Name, "Test connection to domain "+d.Name, sink)
 	if err != nil {
 		return res, err
 	}
@@ -517,7 +522,7 @@ func anyUnpinned(servers []Server, pins []store.TLSPin) bool {
 
 func hasHost(servers []Server, host string) bool {
 	for _, sv := range servers {
-		if strings.EqualFold(sv.Host, host) {
+		if sameHost(sv.Host, host) {
 			return true
 		}
 	}
@@ -536,7 +541,7 @@ func (s *Service) savedPins(ctx context.Context, in Input) ([]store.TLSPin, erro
 	seen := map[string]bool{}
 	for _, d := range ds {
 		for _, p := range d.TLSPins {
-			k := strings.ToLower(p.Host) + "|" + p.SPKISHA256
+			k := normHost(p.Host) + "|" + p.SPKISHA256
 			if seen[k] || !hasHost(in.Servers, p.Host) {
 				continue
 			}
@@ -750,7 +755,7 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 		slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDomainTest, "err", derr)
 	}
 	if refresh != nil {
-		s.refreshPin(ctx, actor, domainID, *refresh)
+		s.refreshPin(ctx, actor, *refresh)
 	}
 	return res, nil
 }

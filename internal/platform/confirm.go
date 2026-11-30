@@ -59,7 +59,8 @@ func (c NativeConfirmer) Confirm(ctx context.Context, req access.ConfirmRequest)
 
 const (
 	maxListedTargets = 5
-	// maxRiskItemRunes 是单条风险项的显示上限；风险项由 Go 服务层用常量模板生成，远小于此值。
+	// maxRiskItemRunes 是单条风险项的显示上限。风险项由 Go 服务层用常量模板生成，但模板里可以插入来自目标环境的数据
+	// （如证书的主题/颁发者），所以每条都要经 sanitize 并受此上限约束——不要因为「是常量模板」就放宽 sanitize。
 	maxRiskItemRunes = 600
 )
 
