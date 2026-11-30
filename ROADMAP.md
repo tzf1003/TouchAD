@@ -1,68 +1,106 @@
 # TouchAD 路线图
 
-任务以 GitHub Issue 管理，用 `Phase/n`、`模块/*`、`状态/*` 标签筛选。总体架构见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+任务以 GitHub Issue 管理，用 `Phase/n`、`模块/*`、`状态/*` 标签筛选，并汇总在 GitHub Project「TouchAD」看板（按状态分列）。总体架构见 [ARCHITECTURE.md](ARCHITECTURE.md)，需求到模块/Phase/issue 的对应关系见其 §13。
 
 **通用验收门槛（每个 Phase 都适用）**
 
-- 真实协议连接；不得用 Mock 数据冒充真实结果（单测 fake 仅用于单测）。
+- 真实协议连接；不得用 Mock 数据冒充真实结果（fake 仅用于 `_test.go`）。
 - `go vet`、`go test`、前端 lint/typecheck/build 在 Windows 与 macOS CI 上全绿。
-- 涉及协议的模块必须有对隔离 AD 实验环境（或对应协议靶机）的**真实集成测试**，并在 PR 中贴出实测命令与输出摘要。
-- 所有写操作经 Guard（权限/范围检查）并写审计；凭据不明文入库、不进日志。
-- 文档同步更新（README、ARCHITECTURE、IPC 接口清单）。
+- 涉及协议的模块必须有对隔离 AD 实验环境（或对应协议靶机）的**真实集成测试**，并在 PR 中贴出实测命令与输出摘要；无法实测的部分在 PR 里明说。
+- 所有写操作与远程操作经 Guard 并写审计；凭据不明文入库、不进日志。
+- 文档同步更新（README、ARCHITECTURE、IPC 接口清单、HANDOFF）。
+
+依赖关系：Phase 按顺序推进；Phase 3 的 spike（#23）与 Windows 测试环境可以在 Phase 2 期间提前启动，因为它决定 Phase 3–6 的可测性。
 
 ---
+
+## Phase 0：立项（本 PR）
+
+架构、路线图、协作规范、README、HANDOFF 定稿；全部 Phase 的 issue 与看板建立。Issue：#1。
 
 ## Phase 1：项目初始化、数据库设计、基础 UI、域连接管理
 
 **目标**：能启动一个有完整外壳的桌面应用，并真实连接一个或多个域控完成 RootDSE 识别与分阶段诊断。
 
-范围：
+| Issue | 内容 | 建议 PR 分组 |
+|---|---|---|
+| #2 | P1-1 Go module 与 MyGo 应用骨架 | A 基建 |
+| #3 | P1-2 前端工程与应用外壳（深浅色 + 全量导航占位页） | A 基建 |
+| #12 | P1-11 GitHub Actions CI | A 基建 |
+| #4 | P1-3 SQLite schema、迁移机制与仓储接口 | B 核心库 |
+| #5 | P1-4 凭据信封加密与系统钥匙串 KeyStore | B 核心库 |
+| #6 | P1-5 审计日志（哈希链）、日志脱敏与 Guard 骨架 | B 核心库 |
+| #7 | P1-6 netprobe 与 LDAP 连接器 | B 核心库 |
+| #8 | P1-7 Kerberos 认证 | B 核心库 |
+| #11 | P1-10 Samba AD 隔离实验环境与集成测试 | B 核心库 |
+| #9 | P1-8 域连接服务与 IPC | C 功能闭环 |
+| #10 | P1-9 Domains / Credentials / Audit Logs / Settings 页面 | C 功能闭环 |
+| #13 | P1-12 IPC 接口清单与开发文档 | C 功能闭环 |
 
-- Go module、MyGo 应用骨架（Windows/macOS 起窗口）、前端工程（React + TS + Tailwind + shadcn/ui）、深浅色主题、左侧导航全量占位页。
-- 数据库：SQLite schema + 迁移机制 + 仓储接口（可换 PostgreSQL）；表：设置、项目、凭据、域、审计。
-- 凭据加密：信封加密，主密钥在系统钥匙串。
-- 域连接管理：多域增删改；LDAP/LDAPS/StartTLS/GC；简单绑定与 Kerberos；RootDSE 自动识别 Base DN/域名/命名上下文；连接测试与分阶段错误诊断（DNS/TCP/TLS/绑定/RootDSE）；审计记录。
-- CI：Windows/macOS 上 `go vet`/`go test`/前端 lint+build/应用构建；ubuntu 上 Samba AD 集成测试。
-- 隔离 AD 实验环境（docker compose + Samba AD DC）。
+顺序：A → B → C（B 内部 #4/#5/#6 与 #7/#8/#11 两组可并行）。界面实现依赖 UI 设计稿（#14）。
 
 验收标准：
 
-1. Windows/macOS CI 构建出应用产物（安装包/app）；本机（Linux）可跑通 Go 测试、前端构建、对 Samba AD 的集成测试。
+1. CI 构建出 Windows 与 macOS 应用产物；Linux 开发机可跑通 Go 测试、前端构建、对 Samba AD 的集成测试。
 2. 新增/编辑/删除域连接，重启后数据仍在；凭据在数据库中是密文，主密钥不在数据库/磁盘文件中。
-3. 对 Samba AD 的 LDAP、LDAPS、StartTLS、GC 连接测试通过；简单绑定与 Kerberos 均有真实集成测试。
+3. 对 Samba AD 的 LDAP、LDAPS、StartTLS、GC 连接测试通过；简单绑定与 Kerberos（LDAPS/StartTLS）均有真实集成测试；明文 389 在要求签名的域控上给出明确诊断（见 ARCHITECTURE §6.2）。
 4. 故意制造的失败（域名不存在、端口关闭、证书不受信、密码错误、KDC 不可达）各自在正确的阶段给出可读诊断。
-5. 审计日志记录域的增删改与连接测试，哈希链校验通过。
-6. UI：深浅色切换、14 个导航项均有页面、Domains 页可完成上述全部操作。
+5. 审计日志记录域的增删改与连接测试，哈希链校验通过；全局/域级只读模式下写操作被 Guard 拒绝。
+6. UI：深浅色切换、14 个导航项均有页面（未到期的为注明 Phase 的空态）、Domains 页可完成上述全部操作。
 
 ## Phase 2：LDAP Explorer、用户/计算机/组/OU
 
 **目标**：类 Apache Directory Studio 的目录管理。
 
-范围：目录树（懒加载、分页）、条目属性查看/编辑、LDAP Filter 查询（含保存查询）、LDIF 导入/导出、用户/计算机/组/OU 的类型化管理页（创建、改属性、启停、重置密码、成员管理、移动、删除）、信任关系视图、ACL（nTSecurityDescriptor）查看、GPO 查看（SYSVOL 元数据）、写操作权限检查 + 审计 + 只读模式。
+| Issue | 内容 |
+|---|---|
+| #15 | P2-1 目录读取基础：LDAP 连接管理、分页搜索与 AD 属性解码 |
+| #16 | P2-2 LDAP Explorer：目录树、条目属性查看、Filter 查询与保存查询 |
+| #17 | P2-3 目录写操作：增删改/移动、属性编辑；Guard、审计、只读与高风险二次确认 |
+| #18 | P2-4 用户/计算机/组/OU 类型化管理（服务与页面） |
+| #19 | P2-5 LDIF 导入导出 |
+| #20 | P2-6 信任关系、ACL 与 GPO 查看（只读） |
+| #21 | P2-7 Kerberos 兼容性增强：SASL 签名/封装与 channel binding |
+| #22 | P2-8 靶场数据扩充、集成测试与文档 |
 
 验收标准：
 
 1. 对 Samba AD 真实完成树浏览、搜索、条目增删改、LDIF 往返（导出再导入一致）。
 2. 超过 1000 条目的容器可流畅分页浏览。
-3. 只读模式下所有写操作被 Guard 拒绝并审计。
+3. 只读模式下所有写操作被 Guard 拒绝并审计；高风险写操作需要二次确认。
 4. 写操作失败时（权限不足、约束冲突）给出 LDAP 结果码与可读解释。
 
 ## Phase 3：资产台账、连接状态、远程管理
 
 **目标**：把域内计算机变成可管理的资产，并能连接授权设备。
 
-范围：资产台账（主机名、FQDN、IP、域、OU、OS、版本、最近登录、在线状态、远程服务状态、标签、备注、授权管理状态）；从 LDAP 同步；区分 LDAP 计算机对象与实际在线设备（DNS + TCP + 协议探测）；搜索/筛选/分组/收藏/导入导出；WinRM/PSRP、SSH 连接；交互式终端（xterm.js，多标签、历史、实时输出）；系统信息；授权白名单（仅授权清单内设备可连）。
+| Issue | 内容 |
+|---|---|
+| #23 | P3-1 Spike：WinRM/PSRP 选型与 Windows 测试环境落地（可提前启动） |
+| #24 | P3-2 资产台账：数据模型、LDAP 同步、标签/备注/收藏、导入导出 |
+| #25 | P3-3 在线探测与远程管理服务状态 |
+| #26 | P3-4 设备授权清单与范围检查 |
+| #27 | P3-5 WinRM/PSRP 连接器与远程会话管理 |
+| #28 | P3-6 SSH 连接器 |
+| #29 | P3-7 交互式终端、PowerShell/命令执行与系统信息 |
+| #30 | P3-8 Computers 台账页、计算机详情框架与 Remote Management 页 |
 
 验收标准：
 
-1. 台账能与 Samba AD 的计算机对象同步，并显示真实探测得到的在线/离线状态。
+1. 台账能与 Samba AD 的计算机对象同步，并显示真实探测得到的在线/离线与远程管理服务状态，二者分开展示。
 2. 未授权设备无法发起任何远程连接（Guard 拒绝并审计）。
-3. 对至少一台真实 Windows（WinRM）和一台 SSH 主机完成交互式终端与命令执行实测；测试环境来源见下方风险。
+3. 对至少一台真实 Windows（WinRM）和一台 SSH 主机完成交互式终端与命令执行实测。
 4. 连接状态机（连接中/已连接/重连/断开/认证失败）在 UI 正确呈现。
 
 ## Phase 4：文件/进程/服务/事件日志
 
-范围：文件浏览与授权传输（SMB/PSRP）、进程列表与终止（需确认）、服务列表与启停（需确认）、事件日志查询/过滤、网络配置、磁盘与资源。
+| Issue | 内容 |
+|---|---|
+| #31 | P4-1 进程与服务管理 |
+| #32 | P4-2 文件浏览与授权传输（SMB/PSRP） |
+| #33 | P4-3 事件日志查询 |
+| #34 | P4-4 网络配置、磁盘与资源 |
+| #35 | P4-5 计算机详情各 Tab 整合与 Windows 靶机集成测试 |
 
 验收标准：
 
@@ -72,32 +110,54 @@
 
 ## Phase 5：任务中心、权限、凭据、审计
 
-范围：任务队列、并发限制、实时输出、超时、取消、失败诊断、历史、高风险二次确认；多设备任务审批与目标清单确认；RBAC；项目/演练范围隔离；域与设备授权白名单管理；凭据管理完整化（范围、过期、轮换、使用审计）；审计查询/导出；会话超时与连接回收；PostgreSQL 实现。
+| Issue | 内容 |
+|---|---|
+| #36 | P5-1 任务模型与调度器（队列、并发、超时、取消、实时输出、失败诊断） |
+| #37 | P5-2 多设备任务审批、目标清单确认与高风险二次确认 |
+| #38 | P5-3 Tasks 页面与计算机详情 Task History |
+| #39 | P5-4 操作者身份、RBAC 与应用锁/会话超时 |
+| #40 | P5-5 项目/演练范围隔离与域/设备白名单管理 |
+| #41 | P5-6 凭据管理完整化（范围、过期、轮换、使用审计） |
+| #42 | P5-7 审计查询、导出与外发 |
+| #43 | P5-8 PostgreSQL 仓储实现 |
 
 验收标准：
 
-1. 多设备任务在审批前不执行；审批人看到完整目标清单与内容。
+1. 多设备任务在审批前不执行；审批人看到完整目标清单与内容；内容变更后原审批失效。
 2. 取消/超时能真正终止远端执行并清理本地资源。
 3. 不同角色看到/能做的事情符合 RBAC 矩阵（含自动化测试）。
 4. 项目间数据隔离有测试覆盖；PostgreSQL 通过同一套仓储一致性测试。
 
 ## Phase 6：MCP Server、AI 集成、完整测试
 
-范围：MCP Server（工具：`list_domains`、`get_domain_info`、`search_ldap`、`list_domain_users`、`list_domain_computers`、`list_domain_groups`、`get_host_info`、`check_management_status`、`list_host_services`、`list_host_processes`、`get_event_logs`、`list_tasks`、`get_task_result`、`propose_management_task`）；令牌认证与回环绑定；AI 默认只读，执行/改文件/改目录须人工审批；MCP 工具清单文档；端到端测试；安全评审；性能与稳定性；发布打包（Windows 安装包、macOS app/dmg）与文档收尾。
+| Issue | 内容 |
+|---|---|
+| #44 | P6-1 MCP Server 框架：传输、令牌、来源校验与开关 |
+| #45 | P6-2 MCP 只读工具（13 个） |
+| #46 | P6-3 `propose_management_task` 与提案审批 |
+| #47 | P6-4 MCP Server 页面与工具清单文档 |
+| #48 | P6-5 端到端测试、性能稳定性与安全评审 |
+| #49 | P6-6 发布打包（签名/公证/自动更新评估）与文档收尾 |
 
 验收标准：
 
-1. 使用真实 MCP 客户端完成上述全部工具的调用实测。
-2. 未带令牌/来源不合法的请求被拒绝；`propose_management_task` 只产生待审批提案。
+1. 使用真实 MCP 客户端完成全部 14 个工具的调用实测。
+2. 未带令牌/来源不合法的请求被拒绝；`propose_management_task` 只产生待审批提案，不执行任何动作。
 3. 全量单元 + 集成 + 前端测试在 CI 全绿；威胁模型复核完成。
+4. 产出可安装的 Windows 安装包与 macOS app/dmg，文档齐备。
 
 ---
 
-## 风险与依赖（需要负责人关注）
+## 需要负责人决定的事项
 
-| 风险 | 影响 Phase | 说明 |
+详见 ARCHITECTURE §14。按紧迫程度：
+
+| 事项 | 最晚需要的时间 | 建议 |
 |---|---|---|
-| 需要 Windows 测试机/域 | 3–6 | Samba 不提供 WinRM/PSRP/事件日志；需 Windows Server/客户端测试环境（可以是 CI 的 `windows-latest` 本机 WinRM，或负责人提供的虚拟机） |
-| macOS/Windows 实机验证 | 全部 | 本机开发环境是 Linux；窗口、钥匙串、安装包行为靠 CI 产物验证，需要负责人在实机上抽检 |
-| 代码签名/公证证书 | 发布 | Phase 6 后评估；之前产物未签名 |
-| MyGo 版本演进 | 全部 | 固定版本，升级单独评审 |
+| 开源许可证 | Phase 1 首个代码 PR 合并前 | Apache-2.0 |
+| Windows 测试环境来源 | Phase 3 开始前（#23） | CI `windows-latest` 本机 WinRM + 负责人提供的 Windows Server 域虚拟机 |
+| PSRP 是否必须完整实现 | #23 spike 结论出来后 | 先看 spike 结论 |
+| 本地多操作者与双人审批是否需要 | Phase 5 开始前（#39） | 先做单操作者 + 可选应用锁，保留多操作者数据模型 |
+| PostgreSQL 是否实际实现 | Phase 5（#43） | 按需求实现，可延后 |
+| 代码签名/公证证书 | Phase 6（#49） | 提供 Apple Developer ID 与 Windows 代码签名证书 |
+| Windows/macOS 实机抽检 | 每个 Phase 交付时 | 负责人在实机上安装 CI 产物抽检 |

@@ -4,7 +4,7 @@
 
 ## 工作流
 
-1. **从 issue 开始**：每个改动对应一个 issue（目标 + 验收标准）。没有 issue 先建，并打上 `Phase/n`、`模块/*`、`状态/*`（以及由 Claude 执行时的 `执行/claude`）标签。
+1. **从 issue 开始**：每个改动对应一个 issue（目标 + 验收标准）。没有 issue 先建，打上 `Phase/n`、`模块/*`、`状态/*`（以及由 Claude 执行时的 `执行/claude`）标签，并加入 GitHub Project「TouchAD」看板。范围变化时先改 issue 与 ARCHITECTURE.md §13 的需求追踪表，再改代码。
 2. **分支**：AI 线程使用 `claude/<简短英文主题>`，例如 `claude/phase1-store`。以最新的 `master`（或依赖的未合并分支）为基础。
 3. **草稿 PR**：开工后尽早开 **Draft PR**，描述中写 `Closes #<issue>`，说明改了什么、怎么验证（贴命令与输出摘要）、有哪些取舍。
 4. **标签流转**：开始实现 → `状态/进行中`；PR 开出后 → `状态/待评审`；卡住 → `状态/阻塞`；需要负责人决定 → `状态/等用户`；合并后 → `状态/完成`。
@@ -22,10 +22,12 @@
 ## 工程约定
 
 - **真实连接，不造假**：产品代码路径里不得返回 Mock/硬编码数据冒充真实结果。fake 只允许出现在 `_test.go`。前端在没有 Go 运行时的环境里应显示明确的错误态，而不是假数据。
-- **分层**：遵守 ARCHITECTURE.md §3 的依赖规则——`ipc`/`mcpserver` 只依赖 `service`；`protocol/*` 不依赖业务与存储；`mygo.*` 只出现在 `cmd/touchad` 与 `internal/platform`。
+- **分层**：遵守 ARCHITECTURE.md §3 的依赖规则——`ipc`/`mcpserver` 只依赖 `service`；`protocol/*` 不依赖业务、权限与存储；`mygo` 包只允许被 `cmd/touchad`、`internal/ipc`、`internal/platform` 导入，`service` 及以下通过普通 Go 接口（如 `Sink`）接收流式输出，保持可在无窗口环境下测试。
+- **启动无副作用**：`mygo generate` 会运行应用到 `App.Run` 为止，因此 `App.Run` 之前只做绑定与装配；打开数据库、迁移、访问钥匙串放在 `App.WhenReady` 之后。
 - **写操作与远程操作**必须经 `access.Guard` 并写审计，即使当前只有单操作者。
-- **前端渲染约束（安全）**：来自目标环境的任何字符串（LDAP 属性、事件日志、命令输出、主机名……）一律按纯文本渲染；禁止 `dangerouslySetInnerHTML`；不在应用窗口加载第三方/用户提供的 HTML。原因：MyGo 允许应用自己的页面调用全部 Go 绑定，目标环境数据一旦成为脚本就等于控制本机服务。
-- **错误处理**：协议层返回带阶段与错误码的结构化错误；对用户展示可读诊断，原始错误经脱敏后记录。
+- **前端渲染约束（安全）**：来自目标环境的任何字符串（LDAP 属性、事件日志、命令输出、主机名……）一律按纯文本渲染；禁止 `dangerouslySetInnerHTML`；不在应用窗口加载第三方/用户提供的 HTML；不放宽 `index.html` 的 CSP 与主窗口的导航限制（ARCHITECTURE.md §2.2）。原因：MyGo 允许应用自己的页面调用全部 Go 绑定，目标环境数据一旦成为脚本就等于控制本机服务。
+- **界面规范**：视觉与交互以 `docs/design/` 为准；设计有缺口时先在对应 issue 里提出，不自行发明另一套样式。
+- **错误处理**：协议层返回带阶段与错误码的结构化错误；`ipc` 层统一编码为 `AppError`（ARCHITECTURE.md §7.2），前端只经 `toAppError` 读取；对用户展示可读诊断，原始错误经脱敏后只写本地日志。
 - **测试**：新增逻辑配单元测试；涉及协议的改动配对隔离 AD 实验环境的集成测试（`-tags integration`）；PR 里贴实测输出。不能实测的部分（如 Windows/macOS 实机行为）在 PR 里明说，靠 CI 产物验证。
 - **依赖**：新增第三方依赖需在 PR 里说明理由与许可证；MyGo 版本固定，升级单独 PR。
 - **生成物**：`frontend/src/mygo.ts` 由 `mygo generate` 生成并提交，改动 Go 绑定后需重新生成；CI 会检查生成物是否最新。
@@ -35,8 +37,9 @@
 ```sh
 go vet ./... && go test ./...                      # Go 检查与单测
 cd frontend && bun install && bun run lint && bun run typecheck && bun run build
-bun run dev                                         # 开发运行（热重载）
-bun run build                                       # 构建应用产物（当前平台）
+bun run dev                                         # 开发运行（mygo dev，热重载）
+bun run generate                                    # 重新生成 frontend/src/mygo.ts
+bun run build                                       # 构建应用产物（mygo build，当前平台）
 
 # 隔离 AD 实验环境集成测试
 docker compose -f deploy/samba-ad/compose.yaml up -d --wait
@@ -44,7 +47,7 @@ go test -tags integration ./internal/protocol/... ./internal/service/...
 docker compose -f deploy/samba-ad/compose.yaml down -v
 ```
 
-（以上以实际仓库脚本为准；脚本变更时同步更新本节。）
+（Phase 1 落地前以上命令尚不可用；落地后以实际仓库脚本为准，脚本变更时同步更新本节。）
 
 ## 在飞状态与交接
 
