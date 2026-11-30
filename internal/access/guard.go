@@ -271,6 +271,27 @@ func (g *Guard) Check(ctx context.Context, req Request) (*Grant, error) {
 	return g.check(ctx, req, false)
 }
 
+// Reject 由业务层在 Guard 之外发现「请求本身不应被执行」时调用（如 MCP 来源的搜索过滤器引用了敏感属性）：
+// 写一条拒绝判定记录并返回 *DeniedError，与 Check 内部的拒绝同形。req.Action 必须是已注册动作。
+func (g *Guard) Reject(ctx context.Context, req Request, code, reason string) error {
+	if req.ProjectID == "" {
+		req.ProjectID = store.DefaultProjectID
+	}
+	if !req.Actor.Valid() {
+		req.Actor = "system"
+	}
+	spec := g.actions[req.Action]
+	gr := &Grant{g: g, req: req, requestID: store.NewID(), started: g.now(), audited: true, risk: maxRisk(spec.MinRisk, req.Risk)}
+	d := map[string]any{"code": code, "reason": reason}
+	if req.Detail != nil {
+		d["request"] = req.Detail
+	}
+	if _, err := g.rec.Append(ctx, gr.entry(store.PhaseDecision, store.ResultDenied, d)); err != nil {
+		return fmt.Errorf("access: 拒绝记录写入审计失败: %w", err)
+	}
+	return &DeniedError{Action: req.Action, Code: code, Reason: reason}
+}
+
 // checkAllowingSelfApproval 仅用于「取消审批人约束」本身：要放松这条约束，只能由本人经原生确认框确认，
 // 否则一旦开启就再也关不掉。
 func (g *Guard) checkAllowingSelfApproval(ctx context.Context, req Request) (*Grant, error) {

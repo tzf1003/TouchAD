@@ -34,6 +34,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | access（Guard 拒绝） | `access.read_only` `access.domain_read_only` `access.confirm_required` `access.confirm_declined` `access.confirm_busy` `access.confirm_rate_limited` `access.approver_required` `access.policy` `access.unknown_action` `access.actor` | 用户取消原生确认 = `access.confirm_declined`，页面须把相关开关恢复原状并显示「已取消」 |
 | credential | `credential.keystore_unavailable` `credential.in_use` `credential.decrypt_failed` | 钥匙串不可用时拒绝保存凭据 |
 | domain | `domain.name_taken` `domain.pin_needs_tls` `domain.pin_no_such_host` `domain.pin_unchanged` `domain.pin_full` `domain.pin_changed` | pin 相关：明文域不能固定；主机不在服务器列表；公钥已固定；该主机已有 2 个 pin；确认框等待期间该主机的 pin 被别处改动（重新操作即可） |
+| directory（#15；IPC 服务随 #16 绑定） | `directory.invalid_filter` `directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired` `directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter` | `cursor_expired`：连接已重建或游标空闲过期，重新发起查询；`sensitive_filter`：MCP 来源的过滤器引用了敏感属性，被 Guard 拒绝并审计 |
 | settings | `settings.key_not_allowed` `settings.invalid_value` | 通用设置只接受界面偏好白名单 |
 | net / ldap | `net.dns.*` `net.tcp.*` `ldap.tls.*`（含 `ldap.tls.pin_mismatch`）`ldap.bind.*` `ldap.kerberos.*` `ldap.rootdse.failed` `ldap.config.*` `ldap.modify.insecure_password` | 来自协议层，随 `stage` 给出失败阶段 |
 | 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |

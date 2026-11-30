@@ -116,10 +116,36 @@ type Entry struct {
 	Attributes map[string][]string
 }
 
-// Conn 是已建立并完成认证的连接。
+// 常用控件 OID。
+const (
+	OIDPagedResults = "1.2.840.113556.1.4.319"
+	OIDServerSort   = "1.2.840.113556.1.4.473"
+	OIDShowDeleted  = "1.2.840.113556.1.4.417"
+)
+
+// PageRequest 是分页搜索的一页。Cookie 为空表示第一页；PageSize<=0 且 Cookie 非空表示放弃游标。
+type PageRequest struct {
+	SearchRequest
+	PageSize int
+	Cookie   []byte
+}
+
+// PageResult 是一页结果。Done 表示没有下一页；SizeLimited 表示服务器因大小上限截断了结果集。
+type PageResult struct {
+	Entries     []Entry
+	Cookie      []byte
+	Done        bool
+	SizeLimited bool
+}
+
+// Conn 是已建立并完成认证的连接。方法可被多个 goroutine 并发调用（连接池复用）。
 type Conn interface {
 	RootDSE(ctx context.Context) (RootDSE, error)
 	Search(ctx context.Context, req SearchRequest) ([]Entry, error)
+	// SearchPage 取分页搜索的一页；取消 ctx 立即返回，但不关闭连接。
+	SearchPage(ctx context.Context, req PageRequest) (PageResult, error)
+	// Alive 报告连接是否仍可用。
+	Alive() bool
 	// Secure 报告连接是否已加密（LDAPS 或已升级的 StartTLS）。
 	Secure() bool
 	Close() error

@@ -4,12 +4,13 @@
 
 ## 当前阶段
 
-Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 已关闭）。应用可以启动，能真实连接域控完成 RootDSE 识别与分阶段诊断，Domains / Credentials / Audit Logs / Settings 四个页面可用。Phase 2 尚未开工。
+Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 已关闭）。应用可以启动，能真实连接域控完成 RootDSE 识别与分阶段诊断，Domains / Credentials / Audit Logs / Settings 四个页面可用。Phase 2 进行中：#15（目录读取基础）与叠在其上的 #16（LDAP Explorer）见下表。
 
 ## 在飞分支与 PR
 
 | 分支 | PR | 内容 | 状态 |
 |---|---|---|---|
+| `claude/phase2-directory-read` | #15 的 PR | `ldapx` 分页/范围检索/Filter 解析，`adattr` 属性解码，`internal/session` 连接池与状态机，`service/directory`（Guard 读检查、敏感属性屏蔽、`ReadSecret`、游标与截断），域服务 `Open`/`OnChange` | 草稿；CI 通过后交叉评审 |
 | `claude/arch-design-followups` | #61（Closes #59） | 文档：证书固定设计、审批人约束默认值、`design/` 目录、负责人已定事项；并按已合并的 Phase 1 实现核对三份文档 | 草稿，已交叉评审（无阻塞项），已 rebase 到 Phase 1 合并后的 `master`；新 head 需重新评审后由协调者安排合并 |
 | `claude/pin-hardening` | #67（Closes #67） | 证书固定加固：主机名规范化匹配 pin、`Test`/`TestDraft` pin 范围一致、pin 写入改为 CAS（`SetTLSPins(expect, pins)`）、刷新落在持有 pin 的域并补英文审计摘要、确认框风险项 sanitize 注释 | 草稿 PR，待交叉评审 |
 

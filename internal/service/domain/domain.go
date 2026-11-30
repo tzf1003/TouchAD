@@ -49,11 +49,12 @@ type Credentials interface {
 
 // Service 是域服务。
 type Service struct {
-	st     store.Store
-	guard  *access.Guard
-	creds  Credentials
-	dialer ldapx.Dialer
-	notify func(Info)
+	st       store.Store
+	guard    *access.Guard
+	creds    Credentials
+	dialer   ldapx.Dialer
+	notify   func(Info)
+	onChange func(domainID string)
 }
 
 // New 构造。dialer 为空时用真实网络拨号（ldapx.NetDialer）。
@@ -170,6 +171,7 @@ func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in 
 		err = s.mapStoreErr(err, in.Name)
 		return Info{}, gr.Finish(ctx, err, nil)
 	}
+	s.changed(id)
 	if err := gr.Finish(ctx, nil, map[string]any{"id": id}); err != nil {
 		return toInfo(next), err
 	}
@@ -187,7 +189,11 @@ func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) err
 	if err != nil {
 		return err
 	}
-	return gr.Finish(ctx, s.st.Domains().Delete(ctx, id), nil)
+	derr := s.st.Domains().Delete(ctx, id)
+	if derr == nil {
+		s.changed(id)
+	}
+	return gr.Finish(ctx, derr, nil)
 }
 
 func (s *Service) mapStoreErr(err error, name string) error {
@@ -623,11 +629,11 @@ func stageError(err error) *StageError {
 	return &StageError{Code: "internal", Message: "连接测试失败"}
 }
 
-// probe 是 Test/TestDraft/Discover 共用的拨号流程：Guard → 逐个服务器尝试 → RootDSE 发现。
-func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string, in Input, pins []store.TLSPin, summary, summaryEN string, sink Sink) (TestResult, error) {
-	started := time.Now()
+// connectRequest 构造「向域控发送凭据的拨号」对应的 Guard 请求：明文绑定与跳过证书校验 + 已保存凭据按高风险处理。
+// 连接测试与目录连接共用，保证两条路径的策略一致。
+func connectRequest(actor access.Actor, action, domainID string, in Input, pins []store.TLSPin, summary, summaryEN string) access.Request {
 	plaintext := in.Transport == TransportLDAP && in.CredentialID != ""
-	req := access.Request{Actor: actor, Action: access.ActDomainTest, TargetType: "domain", TargetID: domainID, DomainID: domainID, Summary: summary, SummaryEN: summaryEN,
+	req := access.Request{Actor: actor, Action: action, TargetType: "domain", TargetID: domainID, DomainID: domainID, Summary: summary, SummaryEN: summaryEN,
 		TargetHost: in.Servers[0].Host, Plaintext: plaintext, PlaintextAllowed: in.AllowPlaintextBind,
 		Detail: map[string]any{"name": in.Name, "transport": in.Transport, "auth_type": in.AuthType, "servers": hostsOf(in.Servers),
 			"tls_skip_verify": in.TLSSkipVerify, "plaintext_bind": plaintext}}
@@ -647,6 +653,13 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 		req.Targets = hostsOf(in.Servers)
 		req.Digest = digest(in)
 	}
+	return req
+}
+
+// probe 是 Test/TestDraft/Discover 共用的拨号流程：Guard → 逐个服务器尝试 → RootDSE 发现。
+func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string, in Input, pins []store.TLSPin, summary, summaryEN string, sink Sink) (TestResult, error) {
+	started := time.Now()
+	req := connectRequest(actor, access.ActDomainTest, domainID, in, pins, summary, summaryEN)
 	var res TestResult
 	emit := func(st Stage) {
 		res.Stages = append(res.Stages, st)

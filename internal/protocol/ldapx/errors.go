@@ -5,6 +5,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"regexp"
 	"strings"
 
@@ -130,4 +132,46 @@ func RejectPlainUnicodePwd(secure bool, attrs []string) error {
 		}
 	}
 	return nil
+}
+
+// IsConnError 报告 err 是否意味着连接本身已不可用（对端断开、超时、网络错误），而非目录对该请求的业务性拒绝。
+// 连接池据此丢弃并重建连接。
+func IsConnError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false // 调用方取消不代表连接坏了
+	}
+	if goldap.IsErrorWithCode(err, goldap.ErrorNetwork) || goldap.IsErrorWithCode(err, goldap.LDAPResultBusy) ||
+		goldap.IsErrorWithCode(err, goldap.LDAPResultUnavailable) || goldap.IsErrorWithCode(err, goldap.ErrorUnexpectedResponse) {
+		return true
+	}
+	var ne net.Error
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) || errors.As(err, &ne)
+}
+
+// ResultKind 把 LDAP 结果码归类为稳定的短名，服务层据此映射用户可读错误；无法归类返回空串。
+func ResultKind(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultNoSuchObject):
+		return "no_such_object"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultInsufficientAccessRights):
+		return "insufficient_access"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultSizeLimitExceeded):
+		return "size_limit"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultTimeLimitExceeded):
+		return "time_limit"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultInvalidDNSyntax):
+		return "invalid_dn"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultFilterError), goldap.IsErrorWithCode(err, goldap.LDAPResultProtocolError):
+		return "invalid_filter"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultOperationsError):
+		return "operations_error"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultUnwillingToPerform):
+		return "unwilling"
+	}
+	return ""
 }

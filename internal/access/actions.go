@@ -72,6 +72,19 @@ const (
 	ActDisableDistinctApprover = "access.disable_distinct_approver"
 )
 
+// Phase 2 的动作：目录读取（#15）。
+const (
+	// ActDirectoryConnect 建立（或重建）到目录的连接：拨号并绑定，记审计。
+	ActDirectoryConnect = "directory.connect"
+	// ActDirectoryRead 目录读取（树、条目、搜索、架构）：低风险，允许时不逐条审计（以免淹没审计），拒绝一律审计。
+	// 读到的敏感属性值一律被屏蔽，不经此动作返回。
+	ActDirectoryRead = "directory.read"
+	// ActDirectoryReadSensitive 显式请求或过滤敏感属性的读取：低风险但允许时也写审计（只记属性名；值一律被屏蔽）。
+	ActDirectoryReadSensitive = "directory.read_sensitive"
+	// ActDirectoryReadSecret 读取一个敏感属性（LAPS/BitLocker/gMSA 等）的明文值：高风险，须 Go 侧原生确认，审计只记 DN 与属性名。
+	ActDirectoryReadSecret = "directory.read_secret"
+)
+
 // DefaultActions 是 P1 的动作注册表。
 func DefaultActions() map[string]ActionSpec {
 	return map[string]ActionSpec{
@@ -96,5 +109,10 @@ func DefaultActions() map[string]ActionSpec {
 		// 审批约束的开关：收紧低风险，放松高风险；不受全局只读约束（否则只读下无法收紧）。
 		ActEnableDistinctApprover:  {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDisableDistinctApprover: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskHigh, AuditAllowed: true},
+		// 目录读取：只读，不受只读模式约束，不改目标环境。
+		ActDirectoryConnect:       {MinRisk: RiskLow, AuditAllowed: true},
+		ActDirectoryRead:          {MinRisk: RiskLow},
+		ActDirectoryReadSensitive: {MinRisk: RiskLow, AuditAllowed: true},
+		ActDirectoryReadSecret:    {MinRisk: RiskHigh, AuditAllowed: true},
 	}
 }

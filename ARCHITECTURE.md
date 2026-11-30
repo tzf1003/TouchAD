@@ -186,7 +186,10 @@ idle → connecting → connected ⇄ degraded(重连中) → disconnected
 
 - 连接按（项目, 域/设备, 协议, 凭据）键缓存复用；空闲超时回收；锁屏（`mygo.Power.OnLockScreen`）、会话超时、切换只读模式、凭据变更时主动回收并清零内存凭据。
 - 状态变化经服务层通知 → `ipc` 广播事件（`domain:status`、`remote:status`），界面只展示真实状态，不做乐观假设。
-- P1 的域连接测试是「一次性拨号」，不进池（#7 #9）；连接池与状态机在 P2-1（#15）落地并在 P3（#27）复用到远程会话。
+- P1 的域连接测试是「一次性拨号」，不进池（#7 #9）；连接池与状态机在 P2-1（#15）落地（`internal/session` 的泛型 `Manager[C]`，目录服务用它缓存 `ldapx.Conn`）并在 P3（#27）复用到远程会话。
+- 池的约定（#15）：键 = `域ID|协议`（当前只有一个项目；多项目隔离见 §5.1），另带配置指纹（域与凭据的 `updated_at`），指纹变化即回收重建；同键并发拨号合并为一次（single-flight）；连接错误经 `Invalidate` 置 `degraded`，下一次读取透明重连一次，失败按诊断阶段归类为 `auth_failed`/`unreachable`/`tls_error`；空闲超时（默认 5 分钟）由后台定时清扫回收。
+- 目录服务的状态变化走独立事件 `domain:connection`（`domainId`、`state`、`reason`、`code`、`generation`、`at`），不并入 P1 的 `domain:status`（后者是域配置/最近一次测试结果）；事件的 IPC 绑定随 #16 落地。
+- 分页游标（`directory.cursor`）绑定建立它的连接代际：连接重建后旧游标失效并返回 `directory.cursor_expired`，由调用方重新发起查询；同一连接上最多保留 8 个游标，空闲 5 分钟回收。
 
 ## 4. 目录与包结构
 
