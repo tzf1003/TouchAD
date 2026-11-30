@@ -19,10 +19,34 @@ var passwordAttrs = map[string]bool{
 	"mslaps-encrypteddsrmpassword": true, "mslaps-encrypteddsrmpasswordhistory": true, "msds-managedpassword": true,
 	"msfve-recoverypassword": true, "currentvalue": true, "priorvalue": true,
 	"initialauthincoming": true, "initialauthoutgoing": true, "trustauthincoming": true, "trustauthoutgoing": true,
+	"cleartextpassword": true, "msds-executescriptpassword": true, "ms-ds-executescriptpassword": true,
+	"mspki-accountcredentials": true, "mspki-dpapimasterkeys": true, "mspki-roamingtimestamp": true,
 }
 
 // IsPasswordAttribute 报告属性是否必须经专门改密流程写入。
-func IsPasswordAttribute(name string) bool { return passwordAttrs[attrKey(name)] }
+//   - 名字按小写基名比对（去掉 `;binary` 等选项与 `OID.` 前缀）；
+//   - 数字 OID 写法（如 1.2.840.113556.1.4.90 = unicodePwd）按 internal/redact 的静态敏感 OID 清单判断，不能靠换写法绕过；
+//   - 去掉连字符后再比一次（`msPKIAccountCredentials` 与 `msPKI-AccountCredentials` 等价）；
+//   - `msLAPS-*` 里名字含 password 的一律算（含将来新增的加密口令/历史属性）。
+func IsPasswordAttribute(name string) bool {
+	k := attrKey(name)
+	if passwordAttrs[k] {
+		return true
+	}
+	if isNumericOID(k) {
+		return IsSensitiveStatic(k)
+	}
+	flat := strings.ReplaceAll(k, "-", "")
+	if strings.HasPrefix(flat, "mslaps") && strings.Contains(flat, "password") {
+		return true
+	}
+	for pw := range passwordAttrs {
+		if strings.ReplaceAll(pw, "-", "") == flat {
+			return true
+		}
+	}
+	return false
+}
 
 var attrNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,127}$`)
 
