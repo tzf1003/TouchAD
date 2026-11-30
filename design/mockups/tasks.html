@@ -57,7 +57,7 @@
           <button class="btn btn-outline btn-sm"><i data-icon="pause"></i>Pause</button>
           <button class="btn btn-danger-outline btn-sm" title="Cancel hosts that have not started"><i data-icon="square"></i>Cancel rest</button>
         </div>
-        <div class="mt-1 text-xs text-muted-foreground">Medium risk · started 14:04:12 by a.morgan · WinRM as <span class="mono">CORP\t0-a.morgan</span> · 8 in parallel · stops after 5 failures</div>
+        <div class="mt-1 text-xs text-muted-foreground">High risk · confirmed in a system dialog · started 14:04:12 by a.morgan · WinRM as <span class="mono">CORP\t0-a.morgan</span> · 8 in parallel · stops after 5 failures</div>
         <!-- progress -->
         <div class="mt-2.5 flex h-2 gap-0.5" role="img" aria-label="21 succeeded, 2 failed, 4 running, 7 queued, 4 skipped">
           <span class="rounded-[2px] bg-success" style="flex:21"></span>
@@ -122,8 +122,8 @@
           <div class="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground"><i data-icon="user-round" class="size-3!"></i>Waiting on m.chen or j.alvarez · you cannot approve your own request</div>
         </div>
         <div class="border-b px-3 py-2.5">
-          <div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">A-0411</span><span class="badge badge-warning">Medium risk</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">17 min ago</span></div>
-          <div class="mt-1 font-medium">Upload <span class="mono">hotfix-rollup.msu</span> to FIN-WS-0142</div>
+          <div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">A-0411</span><span class="badge badge-danger">High risk</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">17 min ago</span></div>
+          <div class="mt-1 font-medium">Overwrite <span class="mono">hotfix-rollup.msu</span> on FIN-WS-0142</div>
           <div class="text-xs text-muted-foreground">You · executable to <span class="mono">C:\Windows\Temp</span> · 318 MB</div>
           <div class="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground"><i data-icon="user-round" class="size-3!"></i>Waiting on m.chen or j.alvarez</div>
         </div>
@@ -330,14 +330,16 @@
   </div>
 </main>
 
-<!-- ============================ HIGH-RISK CONFIRMATION ============================ -->
+<!-- ============================ HIGH-RISK REVIEW (page) ============================
+     The page only reviews and collects the reason. It holds no confirmation of its own:
+     the decision is taken in the system dialog below, opened by the Go side. -->
 <div data-dialog="risk" hidden>
   <div class="scrim" data-close></div>
-  <div class="dialog w-[580px]!">
+  <div class="dialog w-[580px]!" role="dialog" aria-modal="true" aria-labelledby="risk-title">
     <div class="dialog-header">
       <div class="flex size-8 shrink-0 items-center justify-center rounded-md bg-danger-subtle text-danger"><i data-icon="triangle-alert"></i></div>
-      <div class="flex-1"><div class="dialog-title">Restart 22 computers in corp.example?</div><div class="text-muted-foreground">High-risk action · Q4 Red Team Exercise · ROE-2026-041</div></div>
-      <button class="btn btn-ghost btn-icon" data-close><i data-icon="x"></i></button>
+      <div class="flex-1"><div class="dialog-title" id="risk-title">Review: restart 22 computers in corp.example</div><div class="text-muted-foreground">High-risk action · Q4 Red Team Exercise · ROE-2026-041</div></div>
+      <button class="btn btn-ghost btn-icon" data-close aria-label="Close"><i data-icon="x"></i></button>
     </div>
     <div class="dialog-body">
       <div class="grid grid-cols-3 divide-x rounded-md border">
@@ -356,20 +358,65 @@
         <div class="field-label">Reason <span class="text-danger">*</span> <span class="font-normal text-muted-foreground">· stored in the audit record and shown to the approver</span></div>
         <div class="input flex h-auto! items-start py-1.5">Apply KB5046617, pending reboot on finance pilot ring. Change CHG-2291.</div>
       </div>
-      <div class="mt-3">
-        <div class="field-label">Type <span class="mono rounded-xs bg-muted px-1">restart 22</span> to confirm</div>
-        <div class="input mono flex items-center shadow-[0_0_0_3px_var(--ring)]">restart 2<span class="term-cursor h-4! bg-foreground!"></span></div>
-        <div class="mt-1 text-xs text-muted-foreground">Typing the count stops a stale selection from being confirmed by habit. Enter does nothing until it matches.</div>
-      </div>
 
-      <div class="callout callout-warning mt-3"><i data-icon="stamp"></i><div><b class="font-medium">This does not run yet.</b> TouchAD asks once more in a system dialog, then sends it to m.chen or j.alvarez for approval. The approval expires after 4 hours.</div></div>
+      <div class="mt-3 rounded-md border">
+        <div class="overline border-b px-3 py-1.5">What happens next</div>
+        <div class="flex items-start gap-2.5 border-b px-3 py-2">
+          <span class="num flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">1</span>
+          <div class="min-w-0 flex-1"><div class="font-medium">You confirm in a system dialog</div><div class="text-xs text-muted-foreground">Drawn by <span class="hidden mac:inline">macOS</span><span class="hidden win:inline">Windows</span>, not by this window. It repeats the action, the domain and the number of targets. Cancel is the default button.</div></div>
+          <i data-icon="app-window" class="mt-0.5 size-3.5! text-muted-foreground"></i>
+        </div>
+        <div class="flex items-start gap-2.5 border-b px-3 py-2">
+          <span class="num flex size-5 shrink-0 items-center justify-center rounded-full border text-xs font-semibold text-muted-foreground">2</span>
+          <div class="min-w-0 flex-1"><div class="font-medium">A second operator approves</div><div class="text-xs text-muted-foreground">m.chen or j.alvarez, in their own system dialog. The request expires after 4 hours. This project requires an approver other than you; in single-operator mode this step is skipped.</div></div>
+          <i data-icon="stamp" class="mt-0.5 size-3.5! text-muted-foreground"></i>
+        </div>
+        <div class="flex items-start gap-2.5 px-3 py-2">
+          <span class="num flex size-5 shrink-0 items-center justify-center rounded-full border text-xs font-semibold text-muted-foreground">3</span>
+          <div class="min-w-0 flex-1"><div class="font-medium">The task runs</div><div class="text-xs text-muted-foreground">Targets are resolved again first. If the list changed, it comes back here instead of running.</div></div>
+          <i data-icon="play" class="mt-0.5 size-3.5! text-muted-foreground"></i>
+        </div>
+      </div>
     </div>
     <div class="dialog-footer">
       <span class="text-xs whitespace-nowrap text-muted-foreground">Recorded as a.morgan · 28 Nov 14:07</span>
       <span class="flex-1"></span>
-      <button class="btn btn-outline" data-close>Cancel</button>
-      <button class="btn btn-danger is-disabled" aria-disabled="true">Confirm and request approval</button>
+      <button class="btn btn-outline" data-close data-autofocus>Cancel</button>
+      <button class="btn btn-danger" data-open="native">Continue to system confirmation…</button>
     </div>
+  </div>
+</div>
+
+<!-- ============================ SYSTEM CONFIRMATION (drawn by the OS) ============================
+     Not a page component. This is a picture of the native dialog that access.Confirmer opens,
+     so the flow can be reviewed end to end. Its text is plain text supplied by the Go side. -->
+<div data-dialog="native" hidden>
+  <div class="scrim" data-close></div>
+  <div class="fixed top-1/2 left-1/2 z-50 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3">
+    <!-- macOS alert -->
+    <div class="hidden w-[272px] flex-col items-center rounded-[14px] border bg-popover px-4 pt-5 pb-4 text-center shadow-dialog mac:flex" role="alertdialog" aria-modal="true" aria-labelledby="native-title-mac">
+      <div class="flex size-14 items-center justify-center rounded-[13px] bg-primary text-primary-foreground"><i data-icon="shield-check" class="size-7!"></i></div>
+      <div class="mt-3 text-sm font-bold" id="native-title-mac">Restart 22 computers?</div>
+      <div class="mt-1.5 text-xs leading-4">Domain corp.example · Q4 Red Team Exercise. 21 workstations and 1 server restart with -Force. Unsaved work is lost.</div>
+      <div class="mt-1.5 text-xs leading-4 text-muted-foreground">Requested by a.morgan. Sent to a second operator before it runs.</div>
+      <div class="mt-4 flex w-full flex-col gap-2">
+        <button class="flex h-7 w-full items-center justify-center rounded-md bg-primary text-sm font-medium text-primary-foreground outline-offset-2" data-close data-autofocus>Cancel</button>
+        <button class="flex h-7 w-full items-center justify-center rounded-md bg-secondary text-sm text-danger" data-close>Request approval</button>
+      </div>
+    </div>
+    <!-- Windows message box -->
+    <div class="hidden w-[420px] flex-col overflow-hidden rounded-lg border bg-popover shadow-dialog win:flex" role="alertdialog" aria-modal="true" aria-labelledby="native-title-win">
+      <div class="flex h-8 items-center gap-2 pl-3 text-xs"><span class="flex size-4 items-center justify-center rounded-xs bg-primary text-primary-foreground"><i data-icon="shield-check" class="size-3!"></i></span><span class="flex-1">TouchAD</span><span class="flex h-8 w-11 items-center justify-center text-muted-foreground"><i data-icon="x" class="size-3.5!"></i></span></div>
+      <div class="flex gap-3 px-5 pt-2 pb-5">
+        <i data-icon="triangle-alert" class="mt-0.5 size-8! shrink-0 text-warning"></i>
+        <div class="min-w-0 flex-1"><div class="text-base font-semibold" id="native-title-win">Restart 22 computers?</div><div class="mt-1.5">Domain corp.example · Q4 Red Team Exercise. 21 workstations and 1 server restart with -Force. Unsaved work is lost.</div><div class="mt-1.5 text-muted-foreground">Requested by a.morgan. Sent to a second operator before it runs.</div></div>
+      </div>
+      <div class="flex justify-end gap-2 border-t bg-muted px-5 py-3">
+        <button class="flex h-7 min-w-[120px] items-center justify-center rounded-sm border bg-card px-3 text-sm" data-close>Request approval</button>
+        <button class="flex h-7 min-w-[120px] items-center justify-center rounded-sm bg-primary px-3 text-sm text-primary-foreground" data-close data-autofocus>Cancel</button>
+      </div>
+    </div>
+    <div class="flex max-w-[420px] items-start gap-1.5 rounded-md border border-dashed bg-popover px-2.5 py-1.5 text-xs text-muted-foreground"><i data-icon="app-window" class="mt-0.5 size-3.5! shrink-0"></i><span>Picture of the system dialog, for review only. The operating system draws it; the page cannot open, read or answer it. In single-operator mode the second button reads <b class="font-medium text-foreground">Restart</b> and the task runs when it is pressed.</span></div>
   </div>
 </div>
 
@@ -400,7 +447,7 @@
     ["held", "T-2289", "Disable 12 stale computer accounts", "LDAP modify · corp.example", [0, 0, 0, 1], "12 objects", agent, "13:48"],
     ["ok", "T-2288", "Query local administrators", "WinRM · read only", [38, 0, 0, 0], "38 of 38", "m.chen", "13:35"],
     ["part", "T-2287", "Set service <span class='mono'>RemoteRegistry</span> to Disabled", "WinRM · Servers / App", [9, 3, 0, 0], "9 of 12 · 3 failed", "m.chen", "12:58"],
-    ["fail", "T-2286", "Export OU tree to LDIF", "LDAP · lab.example · bind failed", [0, 1, 0, 0], "0 of 1", "a.morgan", "12:21"],
+    ["fail", "T-2286", "Export OU tree to LDIF", "LDAP · lab.example · bind refused, no TLS", [0, 1, 0, 0], "0 of 1", "a.morgan", "12:21"],
     ["cancel", "T-2285", "Run script <span class='mono'>Get-BitLockerStatus.ps1</span>", "WinRM · cancelled after 14 hosts", [14, 0, 0, 30], "14 of 44", "a.morgan", "11:40"],
     ["ok", "T-2284", "Move 6 computers to <span class='mono'>OU=Finance</span>", "LDAP modify · corp.example", [6, 0, 0, 0], "6 of 6", "m.chen", "10:12"],
   ];

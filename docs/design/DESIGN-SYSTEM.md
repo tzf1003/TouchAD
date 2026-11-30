@@ -29,11 +29,11 @@
 | `--primary-foreground` | `#ffffff` | `#ffffff` | 主色上的文字 |
 | `--secondary` | `#eceef2` | `#202631` | 次级按钮底色 |
 | `--muted` | `#eef0f3` | `#1b2029` | 弱化底色、进度条轨道 |
-| `--muted-foreground` | `#5a6473` | `#8d97a6` | 次要文字 |
+| `--muted-foreground` | `#4d5766` | `#9ca6b4` | 次要文字 |
 | `--accent` | `#e9ecf1` | `#1f252f` | 悬停、激活行底色 |
 | `--destructive` | `#c8322b` | `#cf3f37` | 破坏性操作的实心按钮 |
 | `--border` | `#dde1e7` | `#242b36` | 默认分隔线 |
-| `--input` | `#ccd2da` | `#2f3743` | 输入框边框 |
+| `--input` | `#7f8897` | `#66707f` | 控件边界：输入框、下拉、复选框、单选框的边框，开关关闭时的轨道。对所有承载控件的底色不低于 3:1 |
 | `--ring` | `#2a62d8` | `#5b93f5` | 焦点环 |
 | `--sidebar` | `#edeff3` | `#0b0e12` | 侧栏、标题栏、状态栏 |
 | `--sidebar-foreground` | `#2a313c` | `#b4bcc8` | 侧栏文字 |
@@ -47,8 +47,8 @@
 | Token | 浅色 | 深色 | 用途 |
 |---|---|---|---|
 | `--surface-sunken` | `#f8f9fb` | `#12161c` | 表头、内嵌区、代码块 |
-| `--border-strong` | `#c3cad3` | `#36404d` | 需要在 `--muted` 上仍可见的分隔线、复选框边框 |
-| `--subtle-foreground` | `#687281` | `#7d8796` | 第三级文字：时间戳、单位、占位符 |
+| `--border-strong` | `#c3cad3` | `#36404d` | 需要在 `--muted` 上仍可见的分隔线。只做分隔，不做控件边界（控件边界用 `--input`） |
+| `--subtle-foreground` | `#606a79` | `#86909f` | 第三级文字：时间戳、单位、占位符 |
 | `--link` | `#2459c9` | `#7eaaf7` | 文字链接 |
 | `--selection` | `#e3ecfc` | `#172640` | 选中行、选中的树节点 |
 | `--selection-border` | `#2a62d8` | `#5b93f5` | 选中行左侧 2px 标记 |
@@ -110,9 +110,13 @@
 | 前景 / 背景 | 浅色 | 深色 |
 |---|---|---|
 | `foreground` / `card` | 17.8 | 14.2 |
-| `muted-foreground` / `card` | 6.0 | 6.0 |
-| `muted-foreground` / `background` | 5.5 | 6.4 |
-| `subtle-foreground` / `card` | 4.9 | 4.9 |
+| `muted-foreground` / `card` | 7.3 | 7.1 |
+| `muted-foreground` / `background` | 6.8 | 7.6 |
+| `subtle-foreground` / `card` | 5.5 | 5.5 |
+| `subtle-foreground` / 最不利的底色 | 4.6（`selection`） | 4.7（`selection`） |
+| `muted-foreground` / 最不利的底色 | 5.7（`sidebar-accent`） | 6.1（`selection`） |
+| `input`（控件边界）/ `card` | 3.6 | 3.5 |
+| `input`（控件边界）/ 最不利的底色 | 3.0（`selection`） | 3.0（`selection`） |
 | `primary-foreground` / `primary` | 5.5 | 4.8 |
 | `link` / `card` | 6.3 | 7.5 |
 | `success` / `success-subtle` | 4.8 | 6.5 |
@@ -123,14 +127,18 @@
 | `neutral` / `neutral-subtle` | 4.6 | 5.4 |
 | `term-foreground` / `term-background` | 13.7 | 13.7 |
 
-所有文字组合都不低于 4.5:1。已知的例外：`subtle-foreground` 放在侧栏底色（浅色 `#edeff3`）上是 4.2:1，所以侧栏里不用第三级文字承载信息。`--border` 与 `--input` 对卡片的对比度是 1.2 到 1.5:1，它们只做分隔，控件的可辨识性由焦点环和文字保证。
+“最不利的底色”是在 `background`、`card`、`popover`、`muted`、`secondary`、`accent`、`selection`、`sidebar` 这些会承载文字或控件的底色里取最小值。
+
+- **文字**：所有组合不低于 4.5:1。唯一的例外是浅色主题下 `subtle-foreground` 落在 `sidebar-accent`（侧栏当前项和悬停项的底色）上，为 4.25:1。规则是：这个底色上的第三级文字改用 `muted-foreground`（5.7:1）。参考实现里是一条 CSS 规则（`.nav-item:hover`、`.nav-item[aria-current="page"]` 内的 `.text-subtle-foreground`），实现时照做。
+- **控件边界**（WCAG 1.4.11）：输入框、下拉、复选框、单选框的边框和开关关闭时的轨道用 `--input`，对所有承载控件的底色不低于 3:1。`sidebar-accent` 上是 2.8:1，那里不放这些控件。
+- **分隔线**：`--border`（对卡片 1.3:1）和 `--border-strong`（1.7:1）只用来分隔内容，不承担“这是一个控件”的识别，所以不受 3:1 约束。不要用它们画输入框或复选框的边。
 
 ## 3. 字体与字号
 
 | 用途 | 字体栈 |
 |---|---|
-| 界面 `--font-sans` | Inter Variable → 系统字体（`-apple-system`、Segoe UI Variable）→ 中文回退 PingFang SC、Microsoft YaHei UI、Noto Sans CJK SC |
-| 等宽 `--font-mono` | JetBrains Mono Variable → SF Mono、Cascadia Mono、Consolas |
+| 界面 `--font-family-sans`（工具类 `font-sans`） | Inter Variable → 系统字体（`-apple-system`、Segoe UI Variable）→ 中文回退 PingFang SC、Microsoft YaHei UI、Noto Sans CJK SC |
+| 等宽 `--font-family-mono`（工具类 `font-mono`） | JetBrains Mono Variable → SF Mono、Cascadia Mono、Consolas |
 
 Inter 与 JetBrains Mono 都是 SIL OFL 1.1 许可，随应用打包（稿子里是 latin 子集的 woff2，共约 100 KB），不依赖网络。中文不打包字体，用系统字体。
 
@@ -151,6 +159,16 @@ Inter 与 JetBrains Mono 都是 SIL OFL 1.1 许可，随应用打包（稿子里
 等宽字体用于一切会被复制、比对或逐字读的内容：DN、主机名、IP、SID、LDAP filter、命令、哈希、任务号。数字列加 `tabular-nums`（`.num`），右对齐。
 
 Inter 开启了 `cv05`、`cv08`、`ss03`、`calt` 这几个 OpenType 特性，让 `l`、`I`、`1` 更容易区分。
+
+### 3.1 两种界面语言
+
+产品提供简体中文和英文界面，默认简体中文（负责人已决定）。稿子是按英文画的，实现时：
+
+- 文案全部走国际化资源，不写死在组件里，包括按钮、表头、徽标、空状态、错误诊断和 `aria-label`。
+- 组件不依赖固定的文字宽度。表头、徽标、标题栏芯片、分段控件按两种语言各检查一遍；窄列用 `whitespace-nowrap`，只让一列伸缩并截断。
+- 来自目录和主机的原始数据（DN、属性名、事件日志、命令输出、错误码）不翻译，用等宽字体原样显示。
+- 中文用系统字体（字体栈里的回退项），字号和行高与英文相同；中文不使用斜体和全大写的小标题（`.overline` 的 `uppercase` 对中文无效，字距在中文下应去掉）。
+- 数字、日期和相对时间按界面语言格式化；审计和导出里的时间戳始终用同一种与语言无关的格式。
 
 ## 4. 间距、尺寸与圆角
 
@@ -183,9 +201,9 @@ Inter 开启了 `cv05`、`cv08`、`ss03`、`calt` 这几个 OpenType 特性，�
 
 | Token | 用途 |
 |---|---|
-| `--shadow-xs` | 输入框、描边按钮的 1px 底边 |
-| `--shadow-popover` | 菜单、下拉、命令面板、toast |
-| `--shadow-dialog` | 对话框、抽屉 |
+| `--elevation-xs`（工具类 `shadow-xs`） | 输入框、描边按钮的 1px 底边 |
+| `--elevation-popover`（`shadow-popover`） | 菜单、下拉、命令面板、toast |
+| `--elevation-dialog`（`shadow-dialog`） | 对话框、抽屉 |
 
 层次从下到上：`background`（画布）→ `card`（面板）→ `surface-sunken`（面板内的表头和内嵌区）→ `popover`（浮层）。深色主题里浮层比面板亮一级，并带一圈 1px 的半透明白色描边，因为深色背景上阴影不明显。
 
@@ -234,7 +252,7 @@ MyGo 窗口使用 `TitleBarStyle: hiddenInset`，系统保留原生的窗口控�
 | 按钮 | `.btn` + `-primary` `-outline` `-ghost` `-danger` `-danger-outline` `-icon` `-sm` `-lg` | Button | 一个视图里只有一个 primary。破坏性操作用 `-danger`，且只出现在确认对话框里 |
 | 输入框 | `.input`、`.input-group` | Input | 带前后缀的用 input-group |
 | 下拉选择 | `.select` | Select | |
-| 复选、单选、开关 | `.checkbox`、`.radio`、`.switch` | Checkbox、RadioGroup、Switch | 开关只用于立即生效的设置 |
+| 复选、单选、开关 | `.checkbox`、`.radio`、`.switch` | Checkbox、RadioGroup、Switch | 开关只用于立即生效的设置。需要系统确认框才能改的安全开关不画成开关，画成“当前状态 + 带省略号的按钮”（见 `settings.html`） |
 | 分段控件 | `.segmented` | ToggleGroup | 2 到 4 个互斥视图 |
 | 徽标 | `.badge` + 状态后缀 | Badge | 表达状态，必带图标或圆点 |
 | 标签 | `.tag` | Badge（secondary） | 表达分类，无状态含义 |
@@ -249,7 +267,9 @@ MyGo 窗口使用 `TitleBarStyle: hiddenInset`，系统保留原生的窗口控�
 | 定义列表 | `.dl` | 自建 | 属性面板的键值对 |
 | 菜单 | `.menu`、`.menu-item`、`.menu-label`、`.menu-sep` | DropdownMenu、ContextMenu | |
 | 命令面板 | 见 `shell.js` 的搜索浮层 | Command | 全局搜索 |
-| 对话框 | `.scrim`、`.dialog` + `-header` `-body` `-footer` | Dialog、AlertDialog | |
+| 对话框 | `.scrim`、`.dialog` + `-header` `-body` `-footer` | Dialog、AlertDialog | 初始焦点在取消按钮上，与系统确认框的默认按钮一致 |
+| 终端暂扣层 | 见 `computer-detail.html` 的 Terminal | 自建（AlertDialog 的非模态变体） | 画在 xterm 容器之外，用应用的浮层底色，不用终端色 |
+| 常驻安全警示 | `T.alertBanner`（`shell.js`） | Alert | 标题栏下方通栏；明文绑定或跳过证书校验时在该域的每一页显示，不能关闭 |
 | 抽屉 | `.sheet` | Sheet | 不离开列表的详情 |
 | Toast | 见 `states.html` | Sonner | 右下角，状态栏之上 |
 | 骨架屏 | `.skeleton` | Skeleton | |
@@ -264,16 +284,38 @@ MyGo 窗口使用 `TitleBarStyle: hiddenInset`，系统保留原生的窗口控�
 
 - 悬停用 `--accent` 底色。选中用 `--selection` 底色加左侧 2px `--selection-border`。
 - 焦点环是 2px `--ring`，外偏移 1px，只在键盘操作时显示（`:focus-visible`）。
-- 禁用是降低不透明度（45%）并且不响应点击。因只读模式被禁用的控件要在 `title` 里说明原因。
+- 禁用是降低不透明度（45%）并且不响应点击。因只读模式或权限被禁用的控件要说明原因：原因文字放在一个元素里，用 `aria-describedby` 关联到控件，鼠标悬停时显示为 Tooltip。只写在 `title` 里不够，键盘和读屏用户读不到。
 - 默认 `user-select: none`。数据区域（表格单元格、属性值、终端、代码块）加 `.selectable` 以允许选中复制。
 
+### 8.1 可访问性的实现要求
+
+稿子里的开关、输入框、下拉、Tab、导航项大多是 `span` 和 `div`，只为出图。`shell.js` 在加载后给它们补了 `role`、`tabindex`、`aria-*` 和键盘处理，方便在浏览器里用键盘走一遍，但这不是实现方式。实现按下面的要求做：
+
+- **用原生元素或 Radix 基础组件。** 按钮是 `<button>`，输入是 `<input>`，链接是 `<a>`。shadcn/ui 的 Switch、Checkbox、RadioGroup、Select、Tabs、ToggleGroup、DropdownMenu、Dialog 都基于 Radix，自带角色、键盘操作和焦点管理，不要用 `div` 重写。
+- **角色与状态**：开关是 `role="switch"` 加 `aria-checked`；分段控件是 `role="radiogroup"` 加 `role="radio"`；Tab 是 `tablist` / `tab` / `tabpanel` 加 `aria-selected`；当前导航项是 `aria-current="page"`；可排序的表头带 `aria-sort`；树是 `role="tree"` / `treeitem` 加 `aria-expanded`，方向键移动。
+- **名字**：只有图标的按钮必须有 `aria-label`。输入框有可见的 `<label>` 或 `aria-label`，占位符不算名字。
+- **对话框**：`role="dialog"`（会打断流程的用 `alertdialog`）、`aria-modal="true"`、`aria-labelledby` 指向标题。打开时焦点进入对话框，**初始焦点落在取消按钮上**（与系统原生确认框一致，默认按钮和 Esc 都是取消）；Tab 在对话框内循环；Esc 关闭；关闭后焦点回到打开它的控件。破坏性按钮不设为默认按钮，回车不触发它。
+- **焦点可见**：所有可交互元素都能用 Tab 到达，焦点环按上面的规则显示。不要用 `outline: none` 去掉而不给替代。
+- **状态不只靠颜色**：状态徽标必带图标或圆点加文字（已是本设计系统的规则）；空心点表示“仅目录”。
+- **动态内容**：toast 和后台任务结果用 `aria-live="polite"`；常驻安全警示和错误用 `role="alert"`。终端区域不做 live region。
+- **动效**：尊重 `prefers-reduced-motion`，脉冲点和骨架屏的动画在该设置下停掉。
+
+没有验证过的部分：稿子没有用读屏软件实测，也没有在 Windows 高对比度模式下看过。这两项留到实现阶段在真实窗口里检查。
+
 ## 9. 接入 Tailwind 与 shadcn/ui
+
+> **稿子的代码只作视觉参考，不能照抄。** `design/mockups/` 是为了出图写的静态页：页面里有内联 `<script>`，示例数据用字符串拼接后写进 `innerHTML`，还有 `style=""` 内联样式。这三样在产品里都不允许：应用的 CSP 是 `script-src 'self'`、`style-src 'self'`（`ARCHITECTURE.md` §2.2），内联脚本和内联样式会被拦下；来自目标环境的任何字符串（LDAP 属性、主机名、事件日志、命令输出）必须按纯文本渲染，禁止 `dangerouslySetInnerHTML`（`AGENTS.md`）。能直接拿走的只有 `tokens.css`、9.2 的 `@theme inline` 和组件的类名与尺寸；结构用 React 组件按第 8 节重写，需要按数据计算的尺寸（树的缩进、进度条宽度）用类名或 CSS 变量的受控取值实现，不写 `style` 属性。
 
 ### 9.1 CSS 变量
 
 把 [`design/mockups/assets/tokens.css`](../../design/mockups/assets/tokens.css) 整个复制到前端工程（例如 `src/styles/tokens.css`），并把两个字体文件一起带上，或者改用 `@fontsource-variable/inter` 和 `@fontsource-variable/jetbrains-mono` 两个包。
 
-变量名与 shadcn/ui 一致，`npx shadcn add` 生成的组件不用改就能用上这套颜色。主题切换的方式是在 `<html>` 上加或去掉 `class="dark"`。
+变量名与 shadcn/ui 一致，`npx shadcn add` 生成的组件不用改就能用上这套颜色。
+
+两点注意：
+
+- `npx shadcn init` 会往全局样式里写一段它自己的 `:root { … }` 和 `.dark { … }`（oklch 取值）以及一段 `@theme inline`。这两段要**删掉**，只保留从 `tokens.css` 引入的变量和 9.2 的 `@theme inline`，否则后写的那份会覆盖这套颜色。
+- 主题切换的方式是在 `<html>` 上加或去掉 `class="dark"`。这个类由前端在首帧之前设置：设置为“跟随系统”时取 `prefers-color-scheme`（并监听变化），否则取保存的主题；同时调用 `mygo.Theme` 让原生窗口框架跟着变。参考写法见 [`design/mockups/assets/boot.js`](../../design/mockups/assets/boot.js)（它从 URL 取值，实现时改成从设置取值，并且必须是外链脚本）。
 
 变量值是十六进制，不是 shadcn 旧模板里的 HSL 分量。原因是十六进制可以直接对照设计稿，也能直接给 xterm.js 这类需要具体色值的库使用。
 
@@ -366,8 +408,8 @@ MyGo 窗口使用 `TitleBarStyle: hiddenInset`，系统保留原生的窗口控�
   --color-term-magenta: var(--term-magenta);
   --color-term-cyan: var(--term-cyan);
 
-  --font-sans: var(--font-sans);
-  --font-mono: var(--font-mono);
+  --font-sans: var(--font-family-sans);
+  --font-mono: var(--font-family-mono);
 
   --text-2xs: 11px;
   --text-2xs--line-height: 16px;
@@ -389,19 +431,19 @@ MyGo 窗口使用 `TitleBarStyle: hiddenInset`，系统保留原生的窗口控�
   --radius-lg: calc(var(--radius) + 2px);
   --radius-xl: calc(var(--radius) + 6px);
 
-  --shadow-xs: var(--shadow-xs);
-  --shadow-popover: var(--shadow-popover);
-  --shadow-dialog: var(--shadow-dialog);
+  --shadow-xs: var(--elevation-xs);
+  --shadow-popover: var(--elevation-popover);
+  --shadow-dialog: var(--elevation-dialog);
 }
 
 @layer base {
   *, ::before, ::after { border-color: var(--border); }
-  html { font-family: var(--font-sans); font-size: 13px; line-height: 20px; }
+  html { font-family: var(--font-family-sans); font-size: 13px; line-height: 20px; }
   body { background: var(--background); color: var(--foreground); }
 }
 ```
 
-这段与 `design/mockups/assets/src.css` 的开头相同。接入后可以直接写 `bg-card`、`text-muted-foreground`、`border-danger-border`、`bg-agent-subtle`、`text-2xs` 这样的类。
+这段与 `design/mockups/assets/src.css` 的开头相同。字体和阴影的源变量叫 `--font-family-*` 和 `--elevation-*`，与 Tailwind 的主题变量 `--font-*`、`--shadow-*` 不同名：同名会写成 `--font-sans: var(--font-sans)` 这样的自引用，只在 `tokens.css` 不处于任何 `@layer` 时碰巧可用。接入后可以直接写 `bg-card`、`text-muted-foreground`、`border-danger-border`、`bg-agent-subtle`、`text-2xs` 这样的类。
 
 `components.json` 里把 `tailwind.cssVariables` 设为 `true`、`tailwind.config` 留空（v4 写法），`iconLibrary` 设为 `lucide`。
 
@@ -472,7 +514,7 @@ export default {
           cyan: v("term-cyan"),
         },
       },
-      fontFamily: { sans: v("font-sans"), mono: v("font-mono") },
+      fontFamily: { sans: v("font-family-sans"), mono: v("font-family-mono") },
       fontSize: {
         "2xs": ["11px", "16px"],
         xs: ["12px", "16px"],
@@ -488,7 +530,7 @@ export default {
         lg: "calc(var(--radius) + 2px)",
         xl: "calc(var(--radius) + 6px)",
       },
-      boxShadow: { xs: v("shadow-xs"), popover: v("shadow-popover"), dialog: v("shadow-dialog") },
+      boxShadow: { xs: v("elevation-xs"), popover: v("elevation-popover"), dialog: v("elevation-dialog") },
     },
   },
 } satisfies Config;

@@ -85,8 +85,8 @@
   --color-term-magenta: var(--term-magenta);
   --color-term-cyan: var(--term-cyan);
 
-  --font-sans: var(--font-sans);
-  --font-mono: var(--font-mono);
+  --font-sans: var(--font-family-sans);
+  --font-mono: var(--font-family-mono);
 
   /* Dense desktop type scale: `text-sm` (13px) is the UI default. */
   --text-2xs: 11px;
@@ -109,9 +109,9 @@
   --radius-lg: calc(var(--radius) + 2px);
   --radius-xl: calc(var(--radius) + 6px);
 
-  --shadow-xs: var(--shadow-xs);
-  --shadow-popover: var(--shadow-popover);
-  --shadow-dialog: var(--shadow-dialog);
+  --shadow-xs: var(--elevation-xs);
+  --shadow-popover: var(--elevation-popover);
+  --shadow-dialog: var(--elevation-dialog);
 }
 
 @layer base {
@@ -121,7 +121,7 @@
     border-color: var(--border);
   }
   html {
-    font-family: var(--font-sans);
+    font-family: var(--font-family-sans);
     font-size: 13px;
     line-height: 20px;
     font-feature-settings: "cv05", "cv08", "ss03", "calt";
@@ -248,7 +248,7 @@
     @apply size-3.5 text-subtle-foreground;
   }
   .checkbox {
-    @apply inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border border-border-strong bg-card text-primary-foreground;
+    @apply inline-flex size-3.5 shrink-0 items-center justify-center rounded-[3px] border border-input bg-card text-primary-foreground;
   }
   .checkbox.is-checked,
   .checkbox.is-mixed {
@@ -260,7 +260,7 @@
     stroke-width: 3;
   }
   .radio {
-    @apply inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border border-border-strong bg-card;
+    @apply inline-flex size-3.5 shrink-0 items-center justify-center rounded-full border border-input bg-card;
   }
   .radio.is-checked {
     @apply border-primary;
@@ -270,7 +270,7 @@
     @apply size-1.5 rounded-full bg-primary;
   }
   .switch {
-    @apply relative inline-flex h-4 w-7 shrink-0 items-center rounded-full bg-border-strong transition-colors;
+    @apply relative inline-flex h-4 w-7 shrink-0 items-center rounded-full bg-input transition-colors;
   }
   .switch::after {
     content: "";
@@ -609,8 +609,21 @@
     @apply bg-sidebar-accent text-sidebar-accent-foreground;
     box-shadow: inset 2px 0 0 var(--sidebar-primary);
   }
+  /* --subtle-foreground is 4.25:1 on --sidebar-accent in the light theme: step
+     tertiary text up one tier on the hovered and the current item. */
+  .nav-item:hover .text-subtle-foreground,
+  .nav-item[aria-current="page"] .text-subtle-foreground {
+    color: var(--muted-foreground);
+  }
   .nav-item[aria-current="page"] svg.icon {
     @apply text-link opacity-100;
+  }
+  /* Controls that exist only to drive the mockup (view toggles). Not product UI. */
+  .mock-only {
+    @apply border-dashed bg-sunken;
+  }
+  html[data-shot] .mock-only {
+    display: none !important;
   }
   .statusbar {
     height: var(--statusbar-height);

@@ -19,7 +19,7 @@
 <main id="page" class="flex min-h-0 flex-1 flex-col">
   <div class="page-header">
     <h1 class="page-title" id="title">Users</h1>
-    <span class="badge badge-outline">Not drawn in design v1</span>
+    <span class="badge badge-outline">Not drawn · built from the design system</span>
     <span class="flex-1"></span>
     <a class="btn btn-outline" href="index.html"><i data-icon="layout-grid"></i>All screens</a>
   </div>
@@ -51,7 +51,7 @@
       parts: [
         [ic("table-2"), "Inventory table", "Name, sAMAccountName, UPN, OU, enabled or locked, last logon, password age, group count. Same filters, grouping and favourites as Computers."],
         [ic("panel-top"), "User detail", "Tabs: Overview, Properties, Member of, Logon sessions, Task history. Same object header as a computer."],
-        [ic("shield-alert"), "Actions by risk", "Unlock is medium. Reset password, disable and delete are high risk: typed confirmation, then second-operator approval."],
+        [ic("shield-alert"), "Actions by risk", "Unlock is a standard write. Reset password, disable and delete are high risk: confirmed in a system dialog, then approved by a second operator when the project requires one."],
       ],
       links: C + D + T,
     },
@@ -78,7 +78,7 @@
       parts: [
         [ic("table-2"), "GPO table", "Name, status, version (user and computer), links, WMI filter, last modified."],
         [ic("panel-top"), "GPO detail", "Links and inheritance, security filtering, settings report. Read-only in v1 of the product."],
-        [ic("shield-alert"), "Actions by risk", "Changing a link or enabling a GPO is high risk and always goes through approval."],
+        [ic("shield-alert"), "Actions by risk", "Changing a link or enabling a GPO is high risk: confirmed in a system dialog, with second-operator approval when the project requires it."],
       ],
       links: L + D,
     },

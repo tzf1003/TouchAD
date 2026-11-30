@@ -232,7 +232,7 @@ changetype: modify</span>
     ["lastLogonTimestamp", dec("134088236401230000", "28 Nov 2026 08:14 UTC · replicated, ±14 d"), "Time", "ro"],
     ["managedBy", m("CN=Dana Whitfield,OU=Finance,OU=People,DC=corp,DC=example"), "DN", "new"],
     ["memberOf", multi(["CN=FIN-WS-LocalAdmins,OU=Groups,DC=corp,DC=example", "CN=Wks-Patch-Ring2,OU=Groups,DC=corp,DC=example"]), "DN · 2", "ro"],
-    ["msLAPS-Password", '<span class="mono tracking-widest text-muted-foreground">••••••••••••••</span><span class="ml-2 text-xs text-muted-foreground">Hidden · revealing is audited</span>', "Secret", "secret"],
+    ["msLAPS-Password", '<span class="mono tracking-widest text-muted-foreground">••••••••••••••</span><span class="ml-2 text-xs text-muted-foreground">Hidden · reveal asks in a system dialog, audited</span>', "Secret", "secret"],
     ["objectCategory", m("CN=Computer,CN=Schema,CN=Configuration,DC=corp,DC=example"), "DN", "ro"],
     ["objectClass", '<span class="flex flex-wrap gap-1 py-1">' + ["top", "person", "organizationalPerson", "user", "computer"].map(function (c) { return '<span class="tag mono">' + c + "</span>"; }).join("") + "</span>", "OID · 5", "ro"],
     ["objectGUID", m("7c1e4f0a-93b2-4d6e-a1c7-2f5b8e9d0c34"), "GUID", "ro"],

@@ -48,44 +48,61 @@
               </div>
             </div>
             <div class="flex items-center gap-2.5 px-3 py-2.5">
-              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Table density</div><div class="text-xs text-muted-foreground">Row height in lists, trees and property grids.</div></div>
-              <div class="segmented"><span class="is-active">Compact · 28 px</span><span>Default · 32 px</span><span>Relaxed · 40 px</span></div>
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Language</div><div class="text-xs text-muted-foreground">Every label comes from a message catalogue. Directory data is shown as stored.</div></div>
+              <div class="segmented"><span>简体中文</span><span class="is-active">English</span></div>
+              <span class="text-xs text-muted-foreground">Default is 简体中文 · these screens are drawn in English</span>
             </div>
             <div class="flex items-center gap-2.5 px-3 py-2.5">
-              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Interface text</div><div class="text-xs text-muted-foreground">Base size. Monospace follows.</div></div>
-              <div class="segmented"><span>12</span><span class="is-active">13</span><span>14</span><span>15</span></div>
-              <span class="select"><span>Inter</span><i data-icon="chevron-down"></i></span>
-              <span class="select"><span class="mono text-xs">JetBrains Mono</span><i data-icon="chevron-down"></i></span>
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Table density</div><div class="text-xs text-muted-foreground">Row height in lists, trees and property grids.</div></div>
+              <div class="segmented"><span class="is-active">Compact · 28 px</span><span>Default · 32 px</span><span>Relaxed · 40 px</span></div>
             </div>
           </div>
         </section>
 
         <!-- safety -->
         <section class="card">
-          <div class="card-header"><span class="card-title">Safety and approvals</span><span class="flex-1"></span><span class="flex items-center gap-1 text-xs text-muted-foreground"><i data-icon="lock" class="size-3!"></i>Locked rows are set by the project and cannot be relaxed here</span></div>
+          <div class="card-header"><span class="card-title">Safety and approvals</span></div>
+          <div class="flex items-start gap-2 border-b bg-sunken px-3 py-2 text-xs text-muted-foreground">
+            <i data-icon="shield-check" class="mt-0.5 size-3.5! shrink-0"></i>
+            <span><b class="font-medium text-foreground">This page cannot loosen a safeguard on its own.</b> Turning one off, or making a limit longer, opens a dialog drawn by the operating system and is written to the audit log. Making a safeguard stricter applies at once and is audited too.</span>
+          </div>
           <div class="divide-y">
             <div class="flex items-center gap-2.5 px-3 py-2.5">
-              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Start in read-only mode</div><div class="text-xs text-muted-foreground">Writes stay disabled until you enable them.</div></div>
-              <span class="switch is-on"></span>
-              <span class="text-muted-foreground">Write mode lasts</span><span class="select"><span>45 minutes</span><i data-icon="chevron-down"></i></span><span class="text-muted-foreground">then turns itself off</span>
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Start in read-only mode</div><div class="text-xs text-muted-foreground">Writes stay disabled until you enable write mode from the title bar.</div></div>
+              <span class="badge badge-success"><i data-icon="check"></i>On</span>
+              <span class="flex-1"></span>
+              <span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="app-window" class="size-3!"></i>System dialog</span><button class="btn btn-outline btn-sm">Turn off…</button>
             </div>
             <div class="flex items-center gap-2.5 px-3 py-2.5">
-              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Typed confirmation</div><div class="text-xs text-muted-foreground">Type the action and count before a batch runs.</div></div>
-              <span class="text-muted-foreground">For batches of</span><span class="input num flex w-14 items-center">5</span><span class="text-muted-foreground">targets or more, and every high-risk action</span>
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Write mode time limit</div><div class="text-xs text-muted-foreground">Write mode ends by itself and the window returns to read-only.</div></div>
+              <span class="select"><span>45 minutes</span><i data-icon="chevron-down"></i></span>
+              <span class="text-xs text-muted-foreground">Shorter applies at once</span>
+              <span class="flex-1"></span>
+              <span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="app-window" class="size-3!"></i>System dialog</span><span class="text-xs whitespace-nowrap text-muted-foreground">to make it longer</span>
             </div>
             <div class="flex items-center gap-2.5 px-3 py-2.5">
-              <div class="mr-3 w-[310px] shrink-0"><div class="flex items-center gap-1.5 font-medium">Second-operator approval<i data-icon="lock" class="size-3! text-muted-foreground"></i></div><div class="text-xs text-muted-foreground">You cannot approve your own request.</div></div>
-              <span class="switch is-on opacity-50"></span><span>High-risk actions</span><span class="text-muted-foreground">· approvals expire after 4 hours</span>
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">High-risk confirmation</div><div class="text-xs text-muted-foreground">Asked by the operating system, never by this window. Cancel is the default button.</div></div>
+              <span>System dialog, every time</span>
+              <span class="flex-1"></span>
+              <span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="lock" class="size-3!"></i>Built in</span>
             </div>
             <div class="flex items-center gap-2.5 px-3 py-2.5">
-              <div class="mr-3 w-[310px] shrink-0"><div class="flex items-center gap-1.5 font-medium">AI agent writes<i data-icon="lock" class="size-3! text-muted-foreground"></i></div><div class="text-xs text-muted-foreground">Everything proposed through MCP.</div></div>
-              <span class="switch is-on opacity-50"></span><span>Always need a person to approve</span>
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Approver must differ from requester</div><div class="text-xs text-muted-foreground">Off is single-operator mode: you confirm your own high-risk actions in the system dialog.</div></div>
+              <span class="badge badge-success"><i data-icon="check"></i>On</span><span class="text-xs text-muted-foreground">this project · requests expire after 4 hours</span>
+              <span class="flex-1"></span>
+              <span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="app-window" class="size-3!"></i>System dialog</span><button class="btn btn-outline btn-sm">Turn off…</button>
+            </div>
+            <div class="flex items-center gap-2.5 px-3 py-2.5">
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Writes proposed by an AI agent</div><div class="text-xs text-muted-foreground">Everything that arrives through the MCP server.</div></div>
+              <span>Always need a person to approve</span>
+              <span class="flex-1"></span>
+              <span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="lock" class="size-3!"></i>Built in</span>
             </div>
           </div>
           <div class="border-t">
-            <div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5"><span class="overline">Risk levels</span><span class="text-xs text-muted-foreground">what each level asks for before it runs</span><span class="flex-1"></span><button class="btn btn-ghost btn-sm"><i data-icon="rotate-ccw"></i>Reset to project defaults</button></div>
+            <div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5"><span class="overline">Risk levels</span><span class="text-xs text-muted-foreground">two levels, and what each asks for before it runs</span><span class="flex-1"></span><span class="flex items-center gap-1 text-xs text-muted-foreground"><i data-icon="lock" class="size-3!"></i>Defined by TouchAD · shown for reference, not editable</span></div>
             <table class="tbl tbl-compact">
-              <thead><tr><th>Action</th><th class="w-[120px]">Risk</th><th class="w-[108px]">Confirm</th><th class="w-[108px]">Typed</th><th class="w-[108px]">Approval</th></tr></thead>
+              <thead><tr><th>Action</th><th class="w-[104px]">Risk</th><th class="w-[104px]">Write mode</th><th class="w-[112px]">System dialog</th><th class="w-[124px]">Second operator</th></tr></thead>
               <tbody id="risk"></tbody>
             </table>
           </div>
@@ -101,18 +118,20 @@
   var theme = (window.TouchAD && window.TouchAD.state.theme) || "light";
   document.querySelectorAll("[data-theme-radio]").forEach(function (r) { r.classList.toggle("is-checked", r.dataset.themeRadio === theme); });
   var lvl = {
-    low: '<span class="badge">Low</span>',
-    med: '<span class="badge badge-warning">Medium</span>',
+    read: '<span class="text-muted-foreground">Read</span>',
+    std: '<span class="badge">Standard</span>',
     high: '<span class="badge badge-danger">High</span>',
   };
   var y = ic("check", "size-3.5! text-foreground"), n = '<span class="text-subtle-foreground">—</span>';
+  var on = '<span class="text-xs text-muted-foreground">when on</span>';
   var rows = [
-    ["Read directory, probe hosts, read processes, services and logs", "low", n, n, n],
-    ["Edit attributes, move objects, add or remove group members", "med", y, n, n],
-    ["Start or stop a service, end a process, upload a file", "med", y, n, n],
-    ["Run a command in a terminal that matches a high-risk pattern", "high", y, y, y],
-    ["Disable, delete or reset the password of an account", "high", y, y, y],
-    ["Restart or shut down a computer, change a GPO link", "high", y, y, y],
+    ["Read the directory, probe hosts, read processes, services and logs", "read", n, n, n],
+    ["Edit attributes, move objects, add or remove group members", "std", y, n, n],
+    ["Start a service, upload a new file, create a directory", "std", y, n, n],
+    ["End a process, stop or disable a service, delete or overwrite a file", "high", y, y, on],
+    ["Disable, delete or reset the password of an account", "high", y, y, on],
+    ["Restart or shut down a computer, change a GPO link", "high", y, y, on],
+    ["Run a terminal command that matches a high-risk pattern", "high", y, y, on],
   ];
   document.getElementById("risk").innerHTML = rows.map(function (r) {
     return "<tr><td>" + r[0] + "</td><td>" + lvl[r[1]] + "</td><td>" + r[2] + "</td><td>" + r[3] + "</td><td>" + r[4] + "</td></tr>";

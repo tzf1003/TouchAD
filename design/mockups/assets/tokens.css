@@ -37,13 +37,13 @@
   --secondary: #eceef2;
   --secondary-foreground: #1f2530;
   --muted: #eef0f3;
-  --muted-foreground: #5a6473;
+  --muted-foreground: #4d5766;
   --accent: #e9ecf1;              /* hover / active row background */
   --accent-foreground: #14181f;
   --destructive: #c8322b;
   --destructive-foreground: #ffffff;
   --border: #dde1e7;
-  --input: #ccd2da;
+  --input: #7f8897;               /* boundary of inputs, selects, checkboxes, switch track: 3:1 or more on every surface */
   --ring: #2a62d8;
   --radius: 6px;
 
@@ -65,7 +65,7 @@
   /* ── extensions: surfaces & text ────────────────────────────── */
   --surface-sunken: #f8f9fb;      /* table header, inset wells, code blocks */
   --border-strong: #c3cad3;       /* dividers that must survive on --muted */
-  --subtle-foreground: #687281;   /* tertiary text: timestamps, units, placeholders */
+  --subtle-foreground: #606a79;   /* tertiary text: timestamps, units, placeholders */
   --link: #2459c9;                /* primary hue tuned for text on surfaces */
   --selection: #e3ecfc;           /* selected row / tree node */
   --selection-border: #2a62d8;
@@ -108,14 +108,14 @@
   --term-white: #d5d9e0;
 
   /* ── elevation ─────────────────────────────────────────────── */
-  --shadow-xs: 0 1px 0 rgb(20 24 31 / 0.04);
-  --shadow-popover: 0 0 0 1px rgb(20 24 31 / 0.04), 0 8px 24px -4px rgb(20 24 31 / 0.14);
-  --shadow-dialog: 0 0 0 1px rgb(20 24 31 / 0.05), 0 24px 56px -12px rgb(20 24 31 / 0.28);
+  --elevation-xs: 0 1px 0 rgb(20 24 31 / 0.04);
+  --elevation-popover: 0 0 0 1px rgb(20 24 31 / 0.04), 0 8px 24px -4px rgb(20 24 31 / 0.14);
+  --elevation-dialog: 0 0 0 1px rgb(20 24 31 / 0.05), 0 24px 56px -12px rgb(20 24 31 / 0.28);
 
   /* ── typography ────────────────────────────────────────────── */
-  --font-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text",
+  --font-family-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text",
     "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
-  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", "Cascadia Mono", Consolas,
+  --font-family-mono: "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", "Cascadia Mono", Consolas,
     "Liberation Mono", monospace;
 
   /* ── window chrome ─────────────────────────────────────────── */
@@ -138,13 +138,13 @@
   --secondary: #202631;
   --secondary-foreground: #e4e7ec;
   --muted: #1b2029;
-  --muted-foreground: #8d97a6;
+  --muted-foreground: #9ca6b4;
   --accent: #1f252f;
   --accent-foreground: #e4e7ec;
   --destructive: #cf3f37;
   --destructive-foreground: #ffffff;
   --border: #242b36;
-  --input: #2f3743;
+  --input: #66707f;
   --ring: #5b93f5;
 
   --sidebar: #0b0e12;
@@ -164,7 +164,7 @@
 
   --surface-sunken: #12161c;
   --border-strong: #36404d;
-  --subtle-foreground: #7d8796;
+  --subtle-foreground: #86909f;
   --link: #7eaaf7;
   --selection: #172640;
   --selection-border: #5b93f5;
@@ -189,7 +189,7 @@
   --neutral-subtle: #1d222b;
   --neutral-border: #2f3743;
 
-  --shadow-xs: 0 1px 0 rgb(0 0 0 / 0.2);
-  --shadow-popover: 0 0 0 1px rgb(255 255 255 / 0.04), 0 8px 24px -4px rgb(0 0 0 / 0.55);
-  --shadow-dialog: 0 0 0 1px rgb(255 255 255 / 0.05), 0 24px 56px -12px rgb(0 0 0 / 0.7);
+  --elevation-xs: 0 1px 0 rgb(0 0 0 / 0.2);
+  --elevation-popover: 0 0 0 1px rgb(255 255 255 / 0.04), 0 8px 24px -4px rgb(0 0 0 / 0.55);
+  --elevation-dialog: 0 0 0 1px rgb(255 255 255 / 0.05), 0 24px 56px -12px rgb(0 0 0 / 0.7);
 }

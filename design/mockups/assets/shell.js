@@ -3,6 +3,14 @@
  * title bar, sidebar and status bar, and wires the few interactions the
  * mockups need (views/tabs, dialogs, theme / platform / read-only toggles).
  * Mockup plumbing only — the real frontend builds these as React components.
+ *
+ * Do not copy this file into the product. It builds markup from strings and
+ * assigns it with innerHTML, which is acceptable only because every string
+ * here is a literal written in this repository. The product renders all data
+ * as plain text (React text nodes), ships no inline scripts or style
+ * attributes (CSP: script-src 'self'; style-src 'self') and takes its
+ * controls from shadcn/Radix primitives instead of the role/tabindex pass at
+ * the end of this file.
  */
 (function () {
   var T = window.TouchAD;
@@ -39,6 +47,7 @@
   T.html = function (el, markup) {
     el.innerHTML = markup;
     hydrateIcons(el);
+    if (T.a11y) T.a11y(el);
   };
 
   /* ── navigation model ──────────────────────────────────────── */
@@ -75,6 +84,42 @@
   T.NAV = NAV;
 
   var current = document.body.dataset.nav || "";
+
+  /* ── transport security exception on the current domain ──────
+   * ?alert=plaintext | tlsskip switches the shell to lab.example with the
+   * warning that stays on every page of a domain while the exception is on. */
+  var ALERTS = {
+    plaintext: {
+      icon: "lock-open",
+      host: "dc01.lab.example",
+      status: "LDAP :389 · not encrypted · 38 ms",
+      title: "Plaintext bind is allowed.",
+      text: "Traffic to dc01.lab.example is not encrypted or signed, so directory data can be read or changed on the network.",
+      menu: "Plaintext",
+    },
+    tlsskip: {
+      icon: "shield-off",
+      host: "dc02.lab.example",
+      status: "LDAPS :636 · certificate not verified · 41 ms",
+      title: "Certificate verification is off.",
+      text: "The identity of dc02.lab.example is not checked, so the connection can be intercepted.",
+      menu: "Not verified",
+    },
+  };
+  var alertKey = new URLSearchParams(location.search).get("alert");
+  var ALERT = ALERTS[alertKey] || null;
+  T.ALERTS = ALERTS;
+  T.alertBanner = function (a) {
+    return (
+      '<div class="flex min-h-7 shrink-0 items-center gap-2 border-b border-danger-border bg-danger-subtle px-3 py-1 text-xs" role="alert">' +
+      icon(a.icon, "size-3.5! shrink-0 text-danger") +
+      '<span class="min-w-0 flex-1 truncate"><span class="font-semibold">lab.example · ' + a.title + "</span> " +
+      '<span class="text-muted-foreground">' + a.text + "</span></span>" +
+      '<span class="shrink-0 text-muted-foreground">Allowed by <span class="mono">a.morgan</span> · 28 Nov 14:12</span>' +
+      '<a class="shrink-0 font-medium text-link" href="domains.html?view=allowed&alert=plaintext">Review connection</a>' +
+      "</div>"
+    );
+  };
 
   function navHtml() {
     return NAV.map(function (group) {
@@ -120,7 +165,9 @@
       '<span class="font-medium">Q4 Red Team Exercise</span>' +
       '<span class="tag">Exercise</span>' +
       '<span class="text-subtle-foreground">/</span>' +
-      '<span class="font-medium">corp.example</span>' +
+      (ALERT
+        ? icon(ALERT.icon, "size-3.5! text-danger") + '<span class="font-medium text-danger">lab.example</span>'
+        : '<span class="font-medium">corp.example</span>') +
       icon("chevrons-up-down", "size-3! text-subtle-foreground") +
       "</button>" +
       '<div class="flex-1"></div>' +
@@ -147,6 +194,7 @@
       '<span class="flex w-[46px] items-center justify-center text-muted-foreground"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg></span>' +
       "</div>" +
       "</header>" +
+      (ALERT ? T.alertBanner(ALERT) : "") +
       '<div class="flex min-h-0 flex-1">' +
       '<nav class="flex w-[var(--sidebar-width)] shrink-0 flex-col border-r border-sidebar-border bg-sidebar pt-2" data-sidebar>' +
       '<div class="min-h-0 flex-1 overflow-auto">' + navHtml() + "</div>" +
@@ -157,8 +205,11 @@
       '<div class="flex min-w-0 flex-1 flex-col" data-page-slot></div>' +
       "</div>" +
       '<footer class="statusbar">' +
-      '<span class="status-item"><span class="dot dot-success"></span><span class="mono text-2xs!">dc01.corp.example</span><span>LDAPS :636 · 12 ms</span></span>' +
-      '<span class="status-item">' + icon("user-round") + '<span class="mono text-2xs!">CORP\\t0-a.morgan</span></span>' +
+      (ALERT
+        ? '<span class="status-item text-danger">' + icon(ALERT.icon) + '<span class="mono text-2xs!">' + ALERT.host + '</span><span class="font-medium">' + ALERT.status + "</span></span>" +
+          '<span class="status-item">' + icon("user-round") + '<span class="mono text-2xs!">LAB\\svc-touchad-lab</span></span>'
+        : '<span class="status-item"><span class="dot dot-success"></span><span class="mono text-2xs!">dc01.corp.example</span><span>LDAPS :636 · 12 ms</span></span>' +
+          '<span class="status-item">' + icon("user-round") + '<span class="mono text-2xs!">CORP\\t0-a.morgan</span></span>') +
       '<span class="status-item">' + icon("crosshair") + "Scope: 3 domains · 1,284 computers · ends 15 Dec 2026</span>" +
       '<span class="flex-1"></span>' +
       '<span class="status-item">' + icon("list-checks") + "2 running · 1 queued</span>" +
@@ -185,7 +236,7 @@
     return (
       /* scope switcher */
       '<div data-dialog="scope" hidden><div class="fixed inset-0 z-40" data-close></div>' +
-      '<div class="menu fixed top-[38px] left-[118px] z-50 w-[500px] win:left-[128px]">' +
+      '<div class="menu fixed top-[38px] left-[118px] z-50 w-[500px] win:left-[128px]" role="dialog" aria-label="Project and domain">' +
       '<div class="flex gap-1">' +
       '<div class="w-1/2 border-r pr-1"><div class="menu-label">Project</div>' +
       '<div class="menu-item is-active h-auto! items-start! py-1.5">' + icon("shield-check", "mt-0.5") + '<div class="min-w-0 flex-1"><div class="font-medium">Q4 Red Team Exercise</div><div class="text-xs text-muted-foreground">Exercise · ends 15 Dec 2026</div></div>' + icon("check", "mt-0.5 text-link!") + "</div>" +
@@ -194,9 +245,11 @@
       '<div class="menu-sep"></div><div class="menu-item">' + icon("plus") + "New project…</div></div>" +
       '<div class="w-1/2"><div class="menu-label">Domain in scope</div>' +
       '<div class="menu-item">' + icon("layers") + '<span class="flex-1">All domains</span><span class="num text-xs text-subtle-foreground">3</span></div>' +
-      '<div class="menu-item is-active"><span class="dot dot-success mx-[3px]"></span><span class="mono flex-1">corp.example</span>' + icon("check", "text-link!") + "</div>" +
+      '<div class="menu-item' + (ALERT ? "" : " is-active") + '"><span class="dot dot-success mx-[3px]"></span><span class="mono flex-1">corp.example</span>' + (ALERT ? "" : icon("check", "text-link!")) + "</div>" +
       '<div class="menu-item"><span class="dot dot-success mx-[3px]"></span><span class="mono flex-1">emea.corp.example</span></div>' +
-      '<div class="menu-item"><span class="dot dot-danger mx-[3px]"></span><span class="mono flex-1">lab.example</span><span class="text-xs text-danger">Bind failed</span></div>' +
+      (ALERT
+        ? '<div class="menu-item is-active">' + icon(ALERT.icon, "text-danger!") + '<span class="mono flex-1">lab.example</span><span class="text-xs text-danger">' + ALERT.menu + "</span>" + icon("check", "text-link!") + "</div>"
+        : '<div class="menu-item"><span class="dot dot-danger mx-[3px]"></span><span class="mono flex-1">lab.example</span><span class="text-xs text-danger">Bind refused</span></div>') +
       '<div class="menu-sep"></div><div class="menu-item">' + icon("settings-2") + "Manage connections…</div></div>" +
       "</div>" +
       '<div class="menu-sep"></div>' +
@@ -205,7 +258,7 @@
       "</div></div>" +
       /* search palette */
       '<div data-dialog="search" hidden><div class="scrim" data-close></div>' +
-      '<div class="fixed top-[72px] left-1/2 z-50 w-[640px] -translate-x-1/2 overflow-hidden rounded-xl border bg-popover shadow-dialog">' +
+      '<div class="fixed top-[72px] left-1/2 z-50 w-[640px] -translate-x-1/2 overflow-hidden rounded-xl border bg-popover shadow-dialog" role="dialog" aria-modal="true" aria-label="Search">' +
       '<div class="flex h-11 items-center gap-2 border-b px-3">' + icon("search", "text-muted-foreground") +
       '<span class="flex-1 text-base">fin-ws<span class="term-cursor h-4! w-px! translate-y-[3px]! bg-foreground!"></span></span>' +
       '<span class="badge badge-outline">corp.example</span><span class="kbd">Esc</span></div>' +
@@ -231,14 +284,14 @@
       "</div></div>" +
       /* mode popover */
       '<div data-dialog="mode" hidden><div class="fixed inset-0 z-40" data-close></div>' +
-      '<div class="menu fixed top-[38px] right-[150px] z-50 w-[340px] p-3 win:right-[290px]">' +
+      '<div class="menu fixed top-[38px] right-[150px] z-50 w-[340px] p-3 win:right-[290px]" role="dialog" aria-label="Read-only and write mode">' +
       '<div class="hidden ro:block"><div class="flex items-center gap-2 font-semibold">' + icon("lock") + "Workspace is read-only</div>" +
       '<p class="mt-1 text-sm text-muted-foreground">Directory writes, remote commands, file changes and service control are locked. Queries, exports and diagnostics still work.</p>' +
       '<div class="mt-3 flex items-center gap-2"><div class="select flex-1"><span>Enable for 45 minutes</span>' + icon("chevron-down") + '</div><button class="btn btn-primary" data-set-mode="rw">Enable write mode</button></div>' +
       '<p class="mt-2 text-xs text-subtle-foreground">Confirmed in a system dialog. Recorded in the audit log.</p></div>' +
       '<div class="ro:hidden"><div class="flex items-center gap-2 font-semibold text-warning">' + icon("lock-open") + 'Write mode enabled<span class="num ml-auto font-medium">42:10 left</span></div>' +
-      '<p class="mt-1 text-sm text-muted-foreground">Changes to the directory and to remote hosts are allowed for this project. High-risk actions still require confirmation or approval.</p>' +
-      '<div class="mt-3 flex justify-end gap-2"><button class="btn btn-outline">Extend 30 min</button><button class="btn btn-outline" data-set-mode="ro">' + icon("lock") + "Return to read-only</button></div></div>" +
+      '<p class="mt-1 text-sm text-muted-foreground">Changes to the directory and to remote hosts are allowed for this project. High-risk actions still ask in a system dialog. Returns to read-only when the time runs out.</p>' +
+      '<div class="mt-3 flex justify-end gap-2"><button class="btn btn-outline" title="Asks in a system dialog">Extend 30 min…</button><button class="btn btn-outline" data-set-mode="ro">' + icon("lock") + "Return to read-only</button></div></div>" +
       "</div></div>"
     );
   }
@@ -275,6 +328,9 @@
     $$("[data-show]").forEach(function (el) {
       el.hidden = el.dataset.show.split(" ").indexOf(view) < 0;
     });
+    $$("[data-select]").forEach(function (el) {
+      el.classList.toggle("is-selected", el.dataset.select.split(" ").indexOf(view) >= 0);
+    });
     $$("[data-set-view]").forEach(function (el) {
       el.setAttribute("aria-selected", String(el.dataset.setView === view));
       el.classList.toggle("is-active", el.dataset.setView === view);
@@ -286,10 +342,28 @@
   if (defaultView) setView(S.view || defaultView);
 
   /* ── dialogs ───────────────────────────────────────────────── */
+  var FOCUSABLE = 'a[href],button:not([disabled]),input,select,textarea,[tabindex]:not([tabindex="-1"])';
+  var opener = null;
+  function focusables(el) {
+    return $$(FOCUSABLE, el).filter(function (n) {
+      return n.offsetParent !== null && n.getAttribute("aria-disabled") !== "true";
+    });
+  }
   function openDialog(id) {
+    var shown = null;
+    if (id && !$("[data-dialog]:not([hidden])")) opener = document.activeElement;
     $$("[data-dialog]").forEach(function (el) {
       el.hidden = el.dataset.dialog !== id;
+      if (!el.hidden) shown = el;
     });
+    if (shown) {
+      /* initial focus: the safe choice (Cancel), like the native confirmation dialog */
+      var first = $("[data-autofocus]", shown) || $(".dialog-footer [data-close]", shown) || (S.shot ? null : focusables(shown)[0]);
+      if (first) first.focus({ preventScroll: true });
+    } else if (opener && opener.focus) {
+      opener.focus({ preventScroll: true });
+      opener = null;
+    }
   }
   T.openDialog = openDialog;
   if (S.dialog) openDialog(S.dialog);
@@ -312,8 +386,9 @@
       "[data-open],[data-close],[data-set-view],[data-set-theme],[data-set-platform],[data-set-mode],[data-toggle-theme],[data-toggle-sidebar],a[href]"
     );
     if (!t) return;
-    if (t.dataset.setView) return setView(t.dataset.setView);
+    if (t.dataset.setView) setView(t.dataset.setView);
     if (t.dataset.open) return openDialog(t.dataset.open);
+    if (t.dataset.setView) return;
     if ("close" in t.dataset) return openDialog(null);
     if (t.dataset.setTheme) T.set("theme", t.dataset.setTheme);
     else if (t.dataset.setPlatform) {
@@ -340,7 +415,90 @@
     syncControls();
   });
 
+  /* ── keyboard reachability for the static markup ──────────────
+   * The mockups draw switches, selects, tabs and fields with <span>/<div>.
+   * This pass gives them a role, a tab stop and Enter/Space activation so the
+   * screens can be walked with the keyboard. The product does not do this:
+   * it uses native elements and shadcn/Radix primitives (DESIGN-SYSTEM §8). */
+  function a11yPass(scope) {
+    function mark(sel, attrs, fn) {
+      $$(sel, scope).forEach(function (el) {
+        var native = /^(A|BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
+        Object.keys(attrs).forEach(function (k) {
+          if (!el.hasAttribute(k) && !(native && k === "role")) el.setAttribute(k, attrs[k]);
+        });
+        if (!native && !el.hasAttribute("tabindex") && el.getAttribute("aria-disabled") !== "true") el.tabIndex = 0;
+        if (fn) fn(el);
+      });
+    }
+    mark(".switch", { role: "switch" }, function (el) {
+      if (!el.hasAttribute("aria-checked")) el.setAttribute("aria-checked", String(el.classList.contains("is-on")));
+    });
+    mark(".checkbox", { role: "checkbox" }, function (el) {
+      el.setAttribute("aria-checked", el.classList.contains("is-indeterminate") ? "mixed" : String(el.classList.contains("is-checked")));
+    });
+    mark(".radio", { role: "radio" }, function (el) {
+      el.setAttribute("aria-checked", String(el.classList.contains("is-checked")));
+    });
+    mark(".select", { role: "combobox", "aria-haspopup": "listbox", "aria-expanded": "false" });
+    mark("div.input, span.input, .input-group", { role: "textbox" });
+    mark(".segmented > span, .tab, [data-set-view]:not(button):not(a)", { role: "tab" });
+    mark(".menu-item", { role: "menuitem" });
+    $$(".dialog", scope).forEach(function (el) {
+      if (!el.hasAttribute("role")) el.setAttribute("role", "dialog");
+      el.setAttribute("aria-modal", "true");
+      var title = $(".dialog-title", el);
+      if (title && !el.hasAttribute("aria-labelledby")) {
+        if (!title.id) title.id = "dialog-title-" + Math.random().toString(36).slice(2, 8);
+        el.setAttribute("aria-labelledby", title.id);
+      }
+    });
+    /* icon-only buttons take their name from the tooltip; a disabled control exposes its reason */
+    $$("button, a.btn", scope).forEach(function (el) {
+      if (!el.textContent.trim() && !el.hasAttribute("aria-label")) el.setAttribute("aria-label", el.title || "More actions");
+      if (el.classList.contains("is-disabled")) {
+        el.setAttribute("aria-disabled", "true");
+        if (el.title && !el.hasAttribute("aria-describedby")) {
+          var note = document.createElement("span");
+          note.className = "sr-only";
+          note.id = "why-" + Math.random().toString(36).slice(2, 8);
+          note.textContent = el.title;
+          el.after(note);
+          el.setAttribute("aria-describedby", note.id);
+        }
+      }
+    });
+  }
+  T.a11y = a11yPass;
+  a11yPass(document.body);
+  /* pages fill their tables from inline scripts that run after this file */
+  document.addEventListener("DOMContentLoaded", function () {
+    a11yPass(document.body);
+  });
+
   document.addEventListener("keydown", function (e) {
+    /* Enter / Space activate the role-annotated stand-ins */
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches("[role][tabindex]:not(button):not(a)")) {
+      e.preventDefault();
+      e.target.click();
+      return;
+    }
+    /* focus trap: Tab stays inside the open dialog */
+    if (e.key === "Tab") {
+      var open = $("[data-dialog]:not([hidden])");
+      if (open) {
+        var f = focusables(open);
+        if (!f.length) return e.preventDefault();
+        var i = f.indexOf(document.activeElement);
+        if (e.shiftKey && i <= 0) {
+          e.preventDefault();
+          f[f.length - 1].focus();
+        } else if (!e.shiftKey && (i < 0 || i === f.length - 1)) {
+          e.preventDefault();
+          f[0].focus();
+        }
+      }
+    }
     if (e.key === "Escape") openDialog(null);
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
