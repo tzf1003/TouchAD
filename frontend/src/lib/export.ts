@@ -1,0 +1,71 @@
+import type { DirEntryDTO } from "@/mygo";
+
+/**
+ * 导出（CSV / LDIF）。只导出页面上已有的数据：被遮蔽的敏感属性一律不导出，
+ * 「揭示」得到的明文值不在这些数据里（它只存在于组件内存，不进查询缓存与导出，见 ARCHITECTURE §8.3）。
+ */
+
+/** CSV 公式注入防护：以 = + - @ 制表符/回车开头的单元格前加单引号。 */
+function csvCell(v: string): string {
+  let s = v;
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  if (/[",\r\n]/.test(s)) s = `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+export function entryValues(e: DirEntryDTO, attr: string): string[] {
+  const a = e.attributes.find((x) => x.name.toLowerCase() === attr.toLowerCase());
+  if (!a || a.masked) return [];
+  return a.values.map((v) => (v.binary ? (v.base64 ?? v.raw) : v.raw));
+}
+
+/** CSV：首列 dn，其后是 columns；多值用 `; ` 连接。 */
+export function toCsv(entries: DirEntryDTO[], columns: string[]): string {
+  const head = ["dn", ...columns].map(csvCell).join(",");
+  const rows = entries.map((e) => [e.dn, ...columns.map((c) => entryValues(e, c).join("; "))].map(csvCell).join(","));
+  return [head, ...rows].join("\r\n") + "\r\n";
+}
+
+const SAFE_INIT = /^[^\0\n\r :<]/;
+
+function b64(s: string): string {
+  const bytes = new TextEncoder().encode(s);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function ldifLine(name: string, value: string, base64Already = false): string {
+  const safe = !base64Already && value === "" ? true : !base64Already && SAFE_INIT.test(value) && !/[\0\n\r]/.test(value) && !value.endsWith(" ") && /^[\x20-\x7e]*$/.test(value);
+  const line = safe ? `${name}: ${value}` : `${name}:: ${base64Already ? value : b64(value)}`;
+  // RFC 2849：每行不超过 76 列，续行以单个空格开头。
+  const out: string[] = [];
+  for (let i = 0; i < line.length; i += i === 0 ? 76 : 75) out.push((i === 0 ? "" : " ") + line.slice(i, i + (i === 0 ? 76 : 75)));
+  return out.join("\n");
+}
+
+/** LDIF：被遮蔽的属性被省略；二进制值用 base64。 */
+export function toLdif(entries: DirEntryDTO[]): string {
+  const blocks = entries.map((e) => {
+    const lines = [ldifLine("dn", e.dn)];
+    for (const a of e.attributes) {
+      if (a.masked) continue;
+      for (const v of a.values) {
+        if (v.binary && (v.base64 ?? "") !== "") lines.push(ldifLine(a.name, v.base64 as string, true));
+        else lines.push(ldifLine(a.name, v.raw));
+      }
+    }
+    return lines.join("\n");
+  });
+  return `version: 1\n\n${blocks.join("\n\n")}\n`;
+}
+
+/** 触发浏览器下载（只用 Blob，不加载外部资源）。 */
+export function download(filename: string, mime: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}

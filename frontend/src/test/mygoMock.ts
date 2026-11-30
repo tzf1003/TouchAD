@@ -23,10 +23,11 @@ export function createMygoMock() {
   return {
     SystemService: service("health", "info", "openExternal"),
     DomainService: service("create", "delete", "discover", "get", "list", "pinCertificate", "test", "testDraft", "unpinCertificate", "update"),
+    DirectoryService: service("children", "closeCursor", "connect", "connection", "deleteQuery", "disconnect", "entry", "listQueries", "revealSecret", "saveQuery", "schema", "search", "validateFilter"),
     AccessService: service("enableWriteMode", "setDistinctApprover", "setReadOnly", "state"),
     CredentialService: service("create", "delete", "list", "update"),
     AuditService: service("list", "verify"),
     SettingsService: service("get", "list", "set"),
-    events: { accessChanged: event(), auditAppended: event(), domainStatus: event() },
+    events: { accessChanged: event(), auditAppended: event(), domainStatus: event(), domainConnection: event() },
   };
 }
