@@ -2,11 +2,14 @@ package ldif
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func parseAll(t *testing.T, in string, lim Limits) ([]*Record, []error) {
@@ -88,6 +91,7 @@ func TestParseErrors(t *testing.T) {
 		{"首行不是 dn", "cn: a\n", 1, "dn:", Limits{}},
 		{"空 DN", "dn:\ncn: a\n", 1, "DN 为空", Limits{}},
 		{"URL 取值", "dn: cn=a\njpegPhoto:< file:///etc/passwd\n", 2, "URL", Limits{}},
+		{"冒号后有空格的 < 值", "dn: cn=a\njpegPhoto:  < file:///etc/passwd\n", 2, "URL", Limits{}},
 		{"control 行", "dn: cn=a\ncontrol: 1.2.840.113556.1.4.805 true\nchangetype: delete\n", 2, "control", Limits{}},
 		{"裸控制字符", "dn: cn=a\ndescription: a\x01b\n", 2, "控制字符", Limits{}},
 		{"裸 NUL", "dn: cn=a\ndescription: a\x00b\n", 2, "控制字符", Limits{}},
@@ -193,3 +197,90 @@ func TestWriterFoldKeepsRunes(t *testing.T) {
 }
 
 func isUTF8(s string) bool { return strings.ToValidUTF8(s, "") == s }
+
+// foldBomb 是 dn 行加 n 行单字节续行（B1 的回归输入：旧实现每个续行都复制整条逻辑行，耗时 O(n²)）。
+func foldBomb(n int) string {
+	return "dn: cn=a\ndescription: x\n" + strings.Repeat(" y\n", n)
+}
+
+func TestFoldBombIsLinearAndRejected(t *testing.T) {
+	start := time.Now()
+	// 20 万行续行（约 600 KB）：展开后 200 KB，未超单行上限，应如实解析且很快。
+	if recs, errs := parseAll(t, foldBomb(200000), Limits{}); len(errs) != 0 || len(recs) != 1 {
+		t.Fatalf("recs=%d errs=%v", len(recs), errs)
+	}
+	// 30 万行续行：展开后超过 256 KiB，应报「行过长」。
+	_, errs := parseAll(t, foldBomb(300000), Limits{})
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("大量续行的展开耗时 %v，应为线性（亚秒级）", d)
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "过长") {
+		t.Fatalf("应报「行过长」，得到 %v", errs)
+	}
+}
+
+func TestFoldManyShortLinesWithinLimitIsKept(t *testing.T) {
+	// 单行上限内的大量续行要如实展开。
+	recs, errs := parseAll(t, foldBomb(50000), Limits{})
+	if len(errs) != 0 || len(recs) != 1 {
+		t.Fatalf("recs=%d errs=%v", len(recs), errs)
+	}
+	if got := recs[0].Attrs[0].Values[0]; got != "x"+strings.Repeat("y", 50000) {
+		t.Fatalf("展开结果长度 %d", len(got))
+	}
+}
+
+func TestParserHonorsContextInsideALine(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p := NewParser(strings.NewReader(foldBomb(100000)), Limits{}).WithContext(ctx)
+	if _, err := p.Next(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("应在读取中途响应取消，得到 %v", err)
+	}
+	if _, ok := IsSyntax(context.Canceled); ok {
+		t.Fatal("取消不是语法错误")
+	}
+}
+
+func TestParserTotalBytesLimit(t *testing.T) {
+	lim := DefaultLimits()
+	lim.MaxTotalBytes = 1000
+	p := NewParser(strings.NewReader(strings.Repeat("# 注释\n", 1000)+"dn: cn=a\ncn: a\n"), lim)
+	if _, err := p.Next(); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("应返回 ErrTooLarge，得到 %v", err)
+	}
+}
+
+func BenchmarkParseFolded(b *testing.B) {
+	in := foldBomb(100000)
+	b.SetBytes(int64(len(in)))
+	for i := 0; i < b.N; i++ {
+		p := NewParser(strings.NewReader(in), Limits{})
+		for {
+			if _, err := p.Next(); err == io.EOF {
+				break
+			}
+		}
+	}
+}
+
+// FuzzParse：任意输入都不能 panic，且除读取失败外只返回 *SyntaxError。
+func FuzzParse(f *testing.F) {
+	f.Add("dn: cn=a\ncn: a\n")
+	f.Add("dn: cn=a\nchangetype: modify\nreplace: sn\nsn: x\n-\n")
+	f.Add("dn: cn=a,\n dc=x\ndescription:: eA==\n\n# c\ndn: cn=b\nchangetype: delete\n")
+	f.Fuzz(func(t *testing.T, in string) {
+		p := NewParser(strings.NewReader(in), Limits{})
+		for i := 0; i < 10000; i++ {
+			_, err := p.Next()
+			if err == io.EOF {
+				return
+			}
+			if err != nil {
+				if _, ok := IsSyntax(err); !ok {
+					t.Fatalf("非语法错误：%v", err)
+				}
+			}
+		}
+	})
+}

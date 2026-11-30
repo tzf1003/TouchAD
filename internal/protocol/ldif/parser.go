@@ -2,6 +2,7 @@ package ldif
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -33,6 +34,21 @@ type Parser struct {
 	line    int
 	started bool // 已读到第一条记录（version 只能在这之前）
 	eof     bool
+	ctx     context.Context
+	total   int64 // 已读取的原始字节数
+}
+
+// ErrTooLarge 表示输入超过 Limits.MaxTotalBytes。它不是 *SyntaxError：整个输入不可用，解析应终止。
+var ErrTooLarge = errors.New("ldif: 输入超过大小上限")
+
+// ctxCheckEvery 是每读多少个物理行检查一次 ctx。
+const ctxCheckEvery = 256
+
+// WithContext 让解析在读取过程中响应取消（每 256 个物理行检查一次，而不是只在记录之间）。
+// 取消后 Next 返回 ctx.Err()（不是 *SyntaxError）。返回 p 以便链式调用。
+func (p *Parser) WithContext(ctx context.Context) *Parser {
+	p.ctx = ctx
+	return p
 }
 
 // NewParser 创建解析器。lim 为零值时使用 DefaultLimits。
@@ -53,11 +69,20 @@ func (p *Parser) readPhys() (*phys, error) {
 	if p.eof {
 		return nil, io.EOF
 	}
+	if p.ctx != nil && p.line%ctxCheckEvery == 0 {
+		if err := p.ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	var buf []byte
 	long := false
 	limit := p.lim.MaxLineBytes + 2
 	for {
 		chunk, err := p.r.ReadSlice('\n')
+		p.total += int64(len(chunk))
+		if p.lim.MaxTotalBytes > 0 && p.total > p.lim.MaxTotalBytes {
+			return nil, ErrTooLarge
+		}
 		if !long {
 			if len(buf)+len(chunk) > limit {
 				long = true
@@ -99,6 +124,9 @@ func (p *Parser) nextLogical() (logical, error) {
 		if ph.long {
 			out.err = &SyntaxError{Line: ph.line, Msg: fmt.Sprintf("行过长（超过 %d 字节）", p.lim.MaxLineBytes)}
 		}
+		// 折行用 Builder 追加（线性）；逐次 string 拼接会让 N 个续行的展开变成 O(N²)。
+		var sb strings.Builder
+		folded := false
 		for {
 			nx, err := p.readPhys()
 			if err != nil {
@@ -109,10 +137,16 @@ func (p *Parser) nextLogical() (logical, error) {
 			}
 			if strings.HasPrefix(nx.text, " ") && !nx.long {
 				if out.err == nil {
-					out.text += nx.text[1:]
-					if len(out.text) > p.lim.MaxLineBytes {
+					if !folded {
+						sb.WriteString(out.text)
+						folded = true
+					}
+					sb.WriteString(nx.text[1:])
+					if sb.Len() > p.lim.MaxLineBytes {
 						out.err = &SyntaxError{Line: out.line, Msg: fmt.Sprintf("展开折行后的行过长（超过 %d 字节）", p.lim.MaxLineBytes)}
 						out.text = ""
+						sb.Reset()
+						folded = false
 					}
 				}
 				continue
@@ -125,6 +159,9 @@ func (p *Parser) nextLogical() (logical, error) {
 			}
 			p.pend = nx
 			break
+		}
+		if folded && out.err == nil {
+			out.text = sb.String()
 		}
 		if out.err == nil && strings.HasPrefix(out.text, "#") {
 			continue // 注释（含其折行续行）
@@ -222,10 +259,13 @@ func splitAttrLine(l logical) (attrLine, error) {
 			return attrLine{}, &SyntaxError{Line: l.line, Msg: "base64 值无法解码"}
 		}
 		return attrLine{name: name, value: string(raw), line: l.line}, nil
-	case strings.HasPrefix(rest, "<"):
-		return attrLine{}, &SyntaxError{Line: l.line, Msg: "不支持 URL 取值（「<:」）；请把内容改为 base64（「::」）"}
 	}
 	v := strings.TrimLeft(rest, " ")
+	// 「x:< url」是 URL 取值；「x:  < url」（冒号后有空格）按 RFC 2849 的 SAFE-INIT-CHAR 也不允许以 < 开头，
+	// 同样拒绝，免得使用者以为文件被引用了。
+	if strings.HasPrefix(v, "<") {
+		return attrLine{}, &SyntaxError{Line: l.line, Msg: "不支持 URL 取值（「<:」）；值不能以「<」开头，请把内容改为 base64（「::」）"}
+	}
 	if r, bad := unsafeText(v); bad {
 		return attrLine{}, &SyntaxError{Line: l.line, Msg: fmt.Sprintf("值含有控制字符或不是合法 UTF-8（%s），须改用 base64（「::」）", r)}
 	}

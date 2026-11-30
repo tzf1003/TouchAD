@@ -73,9 +73,11 @@ type Limits struct {
 	MaxLineBytes   int // 展开折行后的单行上限
 	MaxRecordLines int // 单条记录的逻辑行数上限
 	MaxRecordBytes int // 单条记录的字节上限
+	// MaxTotalBytes 是整个输入的字节上限（含注释与被丢弃的超长行）；超过时 Next 返回 ErrTooLarge。0 表示不限。
+	MaxTotalBytes int64
 }
 
-// DefaultLimits 返回默认上限：单行 256 KiB（容纳 64 KiB 二进制值的 base64）、单记录 20000 行 / 8 MiB。
+// DefaultLimits 返回默认上限：单行 256 KiB（容纳 64 KiB 二进制值的 base64）、单记录 20000 行 / 8 MiB，整个输入 64 MiB。
 func DefaultLimits() Limits {
-	return Limits{MaxLineBytes: 256 << 10, MaxRecordLines: 20000, MaxRecordBytes: 8 << 20}
+	return Limits{MaxLineBytes: 256 << 10, MaxRecordLines: 20000, MaxRecordBytes: 8 << 20, MaxTotalBytes: 64 << 20}
 }
