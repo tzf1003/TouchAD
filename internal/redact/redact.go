@@ -19,11 +19,12 @@ var sensitiveKeyParts = []string{
 	"ciphertext", "plaintext",
 }
 
-// SensitiveAttributes 是目录中的敏感属性（LDAP 属性名，小写）：审计 detail、日志中一律遮蔽；
-// 后续 directory 服务对 MCP 剔除、对 UI 默认遮蔽（须经 Guard `directory.read_secret`）。
+// SensitiveAttributes 是目录敏感属性的**唯一清单**（LDAP 属性名，小写；ARCHITECTURE.md §8.3）：
+// 审计 detail、日志一律遮蔽；目录服务对 MCP 剔除、对 UI 默认遮蔽（查看明文须经 Guard `directory.read_secret`）。
+// 到期时间（ms-Mcs-AdmPwdExpirationTime 等）不是秘密，不在清单里。再加属性只改这里。
 var SensitiveAttributes = []string{
-	"ms-mcs-admpwd", "ms-mcs-admpwdexpirationtime", "mslaps-password", "mslaps-encryptedpassword",
-	"mslaps-encryptedpasswordhistory", "mslaps-passwordexpirationtime", "msfve-recoverypassword", "msfve-keypackage",
+	"ms-mcs-admpwd", "mslaps-password", "mslaps-encryptedpassword",
+	"mslaps-encryptedpasswordhistory", "msfve-recoverypassword", "msfve-keypackage",
 	"msds-managedpassword", "msds-managedpasswordid", "msds-managedpasswordpreviousid", "unicodepwd", "userpassword",
 	"supplementalcredentials", "mssfu30password", "mslaps-encrypteddsrmpassword", "mslaps-encrypteddsrmpasswordhistory", "ntpwdhistory", "lmpwdhistory", "dbcspwd", "unixuserpassword", "currentvalue", "priorvalue",
 	"initialauthincoming", "initialauthoutgoing", "trustauthincoming", "trustauthoutgoing", "msds-keycredentiallink",
@@ -38,13 +39,76 @@ var sensitiveAttrSet = func() map[string]struct{} {
 	return m
 }()
 
-// IsSensitiveAttribute 判断 LDAP 属性名是否敏感（含 `;range=`、`;binary` 等选项后缀）。
-func IsSensitiveAttribute(name string) bool {
+// sensitiveOIDs 是敏感属性的 attributeID（OID 写法等价于属性名，LDAP 允许在 attributes/过滤器里用 OID 代替名字）。
+// 前一批取自 Samba AD 架构实测，LAPS 旧版两项是公开的 OID；其余（如 Windows LAPS）的 OID 不在此写死，
+// 由目录服务按域架构把 OID 解析成名字后再判断，解析不了的 OID 一律按敏感处理。
+var sensitiveOIDs = map[string]struct{}{
+	"1.2.840.113556.1.4.90": {}, "2.5.4.35": {}, "1.2.840.113556.1.4.1910": {}, "1.2.840.113556.1.4.55": {},
+	"1.2.840.113556.1.4.94": {}, "1.2.840.113556.1.4.160": {}, "1.2.840.113556.1.4.125": {},
+	"1.2.840.113556.1.4.129": {}, "1.2.840.113556.1.4.135": {}, "1.2.840.113556.1.4.539": {}, "1.2.840.113556.1.4.540": {},
+	"1.2.840.113556.1.4.27": {}, "1.2.840.113556.1.4.100": {}, "1.2.840.113556.1.4.1964": {}, "1.2.840.113556.1.4.1999": {},
+	"1.2.840.113556.1.4.2196": {}, "1.2.840.113556.1.4.2197": {}, "1.2.840.113556.1.4.2198": {},
+	"1.2.840.113556.1.4.2328": {}, "1.2.840.113556.1.4.2329": {},
+	"1.2.840.113556.1.8000.2554.50.1": {},
+}
+
+// AttrBase 把 LDAP 属性描述（RFC 4512 §2.5）规范成基名：去空白、转小写、去掉 `;option` 选项与 `oid.` 前缀，数字 OID 去掉各段前导零。
+// 请求侧与返回侧都经它比较，避免 `ms-Mcs-AdmPwd;range=0-*`、`UNICODEPWD;binary` 一类写法绕过。
+func AttrBase(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	if i := strings.IndexByte(n, ';'); i >= 0 {
 		n = n[:i]
 	}
-	_, ok := sensitiveAttrSet[n]
+	n = strings.TrimPrefix(n, "oid.")
+	return normOID(n)
+}
+
+// normOID 把点分数字 OID 规范成不带前导零的写法（`1.2.840.113556.1.4.090` → `…4.90`）；不是数字 OID 时原样返回。
+func normOID(n string) string {
+	if n == "" || n[0] < '0' || n[0] > '9' || !strings.Contains(n, ".") {
+		return n
+	}
+	parts := strings.Split(n, ".")
+	for i, p := range parts {
+		if p == "" {
+			return n
+		}
+		for _, c := range p {
+			if c < '0' || c > '9' {
+				return n
+			}
+		}
+		if t := strings.TrimLeft(p, "0"); t == "" {
+			parts[i] = "0"
+		} else {
+			parts[i] = t
+		}
+	}
+	return strings.Join(parts, ".")
+}
+
+// IsNumericOID 判断属性描述的基名是否是点分数字 OID。
+func IsNumericOID(name string) bool {
+	n := AttrBase(name)
+	if n == "" || n[0] < '0' || n[0] > '9' || !strings.Contains(n, ".") {
+		return false
+	}
+	for _, c := range n {
+		if (c < '0' || c > '9') && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+// IsSensitiveAttribute 判断 LDAP 属性描述是否敏感：基名在名字清单里，或是敏感属性的 OID。
+// 数字 OID 只在静态 OID 表里命中时返回 true；其余 OID 要由调用方按域架构解析成名字后再问一次。
+func IsSensitiveAttribute(name string) bool {
+	n := AttrBase(name)
+	if _, ok := sensitiveAttrSet[n]; ok {
+		return true
+	}
+	_, ok := sensitiveOIDs[n]
 	return ok
 }
 

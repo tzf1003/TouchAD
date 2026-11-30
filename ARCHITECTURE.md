@@ -186,7 +186,10 @@ idle → connecting → connected ⇄ degraded(重连中) → disconnected
 
 - 连接按（项目, 域/设备, 协议, 凭据）键缓存复用；空闲超时回收；锁屏（`mygo.Power.OnLockScreen`）、会话超时、切换只读模式、凭据变更时主动回收并清零内存凭据。
 - 状态变化经服务层通知 → `ipc` 广播事件（`domain:status`、`remote:status`），界面只展示真实状态，不做乐观假设。
-- P1 的域连接测试是「一次性拨号」，不进池（#7 #9）；连接池与状态机在 P2-1（#15）落地并在 P3（#27）复用到远程会话。
+- P1 的域连接测试是「一次性拨号」，不进池（#7 #9）；连接池与状态机在 P2-1（#15）落地（`internal/session` 的泛型 `Manager[C]`，目录服务用它缓存 `ldapx.Conn`）并在 P3（#27）复用到远程会话。
+- 池的约定（#15）：键 = `域ID|协议`（当前只有一个项目；多项目隔离见 §5.1），另带配置指纹（域与凭据的 `updated_at`），指纹变化即回收重建；同键并发拨号合并为一次（single-flight）；连接错误经 `Invalidate` 置 `degraded`，下一次读取透明重连一次，失败按诊断阶段归类为 `auth_failed`/`unreachable`/`tls_error`；空闲超时（默认 5 分钟）由后台定时清扫回收。
+- 目录服务的状态变化走独立事件 `domain:connection`（`domainId`、`state`、`reason`、`code`、`generation`、`at`），不并入 P1 的 `domain:status`（后者是域配置/最近一次测试结果）；事件的 IPC 绑定随 #16 落地。
+- 分页游标（`directory.cursor`）绑定建立它的连接代际：连接重建后旧游标失效并返回 `directory.cursor_expired`，由调用方重新发起查询；同一连接上最多保留 8 个游标，空闲 5 分钟回收。
 
 ## 4. 目录与包结构
 
@@ -333,7 +336,7 @@ type Dialer interface {
 
 - **固定什么**：叶证书 SubjectPublicKeyInfo 的 SHA-256（SPKI pin，形式同 RFC 7469），不是整张证书的指纹，也不固定 CA。理由：域控证书常由自动注册按期换发，同一把密钥换发的新证书不必重新固定；换了密钥才需要操作员重新核对，这与 SSH 主机密钥固定（§6.3）是同一个模型。固定 CA 等价于「导入 CA」，已经有了。界面同时显示整张证书的 SHA-256 与 SHA-1 指纹，只用于和 Windows 证书管理器里看到的指纹带外核对，不参与判定。
 - **粒度与存储**：按服务器固定（`servers[].host`），不是按域，因为每台域控各有证书。`domains.tls_pins` 的每一项是 `{host, spki_sha256, cert_sha256, subject, issuer, not_before, not_after, pinned_at}`。每台最多两个 pin（当前 + 备用），供计划内换密钥时先加后删。
-- **适用范围**：pin 跟着 host 走，不分端口，也不分域：同一 host 在多个已保存域里出现时，`Test`、`TestDraft`、`Discover` 都使用所有已保存域里该 host 的 pin（范围一致，不会因为从哪个入口测试而绕过 pin）；同钥换发的记录刷新落在持有该 pin 的域上。host 按「字面值」匹配，规范化只做去首尾空白、去掉末尾的点（FQDN 写法）、统一小写；短名、FQDN 与 IP 是不同写法，不会互相识别（无法可靠判断它们是否指向同一台服务器，猜错等于放过 pin），所以把 host 改写成另一种形式会被当作新主机、不继承 pin，并按未固定的主机处理（开着「跳过校验」并带已保存凭据时走高风险确认）；已固定的 host 不能从域的服务器列表里移除或改名，须先移除固定。pin 的所有写入（设置、替换、移除、刷新）都对最新状态做比较并交换（CAS）：原生确认期间或刷新期间被别处改动时重读重试，已被移除的 pin 不会被旧快照写回。同一台域控的 LDAPS（636）、全局编录的 LDAPS（3269）、389 与 3268 上的 StartTLS 出示的是同一张服务器证书，共用该 host 的 pin 集合，不按端口各存一份。pin 只在有 TLS 握手的连接上起作用：在显式开启「允许明文绑定」的域上走明文 389/3268（包括其上的 Kerberos/GSSAPI 绑定）没有 TLS，pin 不适用，也不能当作这类连接的保护，它们仍按 §6.2 的规则处理（默认拒绝，开启后每次绑定标记高风险）。到 KDC（88）的 Kerberos 交换本身不走 TLS，同样与 pin 无关。
+- **适用范围**：pin 跟着 host 走，不分端口，也不分域：同一 host 在多个已保存域里出现时，`Test`、`TestDraft`、`Discover`，以及目录读取用的 `Open`（P2，#15）都使用所有已保存域里该 host 的 pin（范围一致，不会因为从哪个入口连接而绕过 pin）。连接池里的目录连接按「连接设置 + 凭据 + 该主机 pin 集合」的指纹复用：pin 变化（包括同主机其他域改的）会让旧连接作废，正在拨号的连接若在拨号期间遇到回收也不放回池，而是重新拨号；`Open` 成功后自动刷新同钥换发的记录不改变这个指纹，不会造成多余的重连；同钥换发的记录刷新落在持有该 pin 的域上。host 按「字面值」匹配，规范化只做去首尾空白、去掉末尾的点（FQDN 写法）、统一小写；短名、FQDN 与 IP 是不同写法，不会互相识别（无法可靠判断它们是否指向同一台服务器，猜错等于放过 pin），所以把 host 改写成另一种形式会被当作新主机、不继承 pin，并按未固定的主机处理（开着「跳过校验」并带已保存凭据时走高风险确认）；已固定的 host 不能从域的服务器列表里移除或改名，须先移除固定。pin 的所有写入（设置、替换、移除、刷新）都对最新状态做比较并交换（CAS）：原生确认期间或刷新期间被别处改动时重读重试，已被移除的 pin 不会被旧快照写回。同一台域控的 LDAPS（636）、全局编录的 LDAPS（3269）、389 与 3268 上的 StartTLS 出示的是同一张服务器证书，共用该 host 的 pin 集合，不按端口各存一份。pin 只在有 TLS 握手的连接上起作用：在显式开启「允许明文绑定」的域上走明文 389/3268（包括其上的 Kerberos/GSSAPI 绑定）没有 TLS，pin 不适用，也不能当作这类连接的保护，它们仍按 §6.2 的规则处理（默认拒绝，开启后每次绑定标记高风险）。到 KDC（88）的 Kerberos 交换本身不走 TLS，同样与 pin 无关。
 - **首次固定是 TOFU（首次使用即信任）**：`PinCertificate` 取指纹的那次握手本身可能已经被中间人截获，pin 只能保证「之后一直是同一把公钥」，不能证明第一次看到的就是真域控。因此原生确认框的正文必须写明：请把这里显示的指纹与域控上看到的指纹（Windows 证书管理器，或 `certutil -store My`）带外核对，一致后再确认；不能只列出指纹让操作员点确认。替换 pin 时同样提示。审计记录固定时的指纹，事后可以复核。
 - **校验顺序**（LDAPS 与 StartTLS 相同；`TLSOptions` 携带该 host 的 pin 集合）：
   1. 该 host 有 pin → **只**按 pin 判定。对端叶证书的 SPKI SHA-256 命中任一 pin 即通过，不再要求链到受信根，也不校验主机名与有效期（固定的就是这把公钥）；不命中即失败，错误码 `ldap.tls.pin_mismatch`。
@@ -483,8 +486,9 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 - 全局只读模式与每域只读：只读生效时所有写类 Action 在 Guard 层被拒绝，而非依赖 UI 隐藏按钮。全局默认只读；开启写模式是高风险 Action 且限时（默认 45 分钟，到期自动回到只读），只能经 `AccessService.EnableWriteMode`（§3.1），不能经通用设置接口。
 - 高风险动作（删除/移动目录对象、重置密码、终止进程、停服务、删文件、跳过 TLS 校验、允许明文绑定、固定或替换域控证书、开启写模式、关闭审批人约束、读取敏感属性等）由原生确认框二次确认（§3.1）；风险只分普通写与高风险两级。多设备任务需要审批；审批人是否须不同于发起人可配置，默认关闭时由本人经原生确认框确认（§3.1）。
 - 审计（两段式）：Guard 写**判定**记录（允许/拒绝及原因）；动作结束后调用方经 `Grant.Finish` 追加**结果**记录（它包了一层 `Grant.Done`：动作本身成功但结果记录写不进审计时，向调用方返回错误而不是静默吞掉）（成功/失败/取消、错误码、耗时）。两条记录以 `request_id` 关联；只有判定、没有结果的（例如应用中途退出）在界面上标为「结果未知」。覆盖范围：域增删改、连接测试、目录写操作、远程连接与执行、文件传输、审批、凭据使用、安全开关与设置变更、MCP 调用，均记录 `actor/action/target/result/risk/detail`；详情已脱敏；哈希链。
-- 敏感属性（清单由 `service/directory` 维护，P2 #15 落地，变更需评审）：
+- 敏感属性（**唯一清单**在 `internal/redact`（`SensitiveAttributes` 与 `sensitiveOIDs`），日志、审计、MCP、界面共用，变更需评审；`service/directory` 只引用它，不另存一份）：
   - 清单：口令与密钥类 `unicodePwd`、`userPassword`、`unixUserPassword`、`msSFU30Password`、`dBCSPwd`、`ntPwdHistory`、`lmPwdHistory`、`supplementalCredentials`、`trustAuthIncoming`、`trustAuthOutgoing`、`initialAuthIncoming`、`initialAuthOutgoing`、`currentValue`、`priorValue`；LAPS `ms-Mcs-AdmPwd`、`msLAPS-Password`、`msLAPS-EncryptedPassword`、`msLAPS-EncryptedPasswordHistory`、`msLAPS-EncryptedDSRMPassword`、`msLAPS-EncryptedDSRMPasswordHistory`；BitLocker `msFVE-RecoveryPassword`、`msFVE-KeyPackage`；gMSA `msDS-ManagedPassword`；以及 schema 中 `searchFlags` 带机密位（`0x80`）的属性。
+  - 匹配规则：按 LDAP 属性描述的**基名**判断，大小写不敏感，去掉 `;option`（如 `unicodePwd;binary`、`ms-Mcs-AdmPwd;range=0-*`）与 `oid.` 前缀；数字 OID（`1.2.840.113556.1.4.90` = `unicodePwd`）与名字等价——静态清单带已知 OID，机密属性集同时登记 `attributeID`；数字 OID 先规范化（去 `OID.` 前缀、去各段前导零，`1.2.840.113556.1.4.090` 与 `…4.90` 等价），再由目录服务按该域架构（`attributeID` ↔ `lDAPDisplayName`，结果缓存）解析成名字，用名字与机密属性集判断；**解析不到的数字 OID 一律按敏感处理**（失败即敏感，宁可多屏蔽）。**机密属性集载入失败（含调用方取消请求）同样 fail-closed**：失败不缓存、不留空窗期（下一次请求即重试），载入成功前除一小撮已知非敏感属性（`cn`、`objectClass`、`member` 等，`knownNonSensitive`）外的属性都按敏感处理——MCP 过滤/请求被拒绝并提示稍后重试，界面侧条目里未知属性被屏蔽。不指定属性的扩展匹配（如 `(:caseExactMatch:=x)`）会作用于条目的全部属性，等于引用了敏感属性，同样按敏感处理。请求与返回两侧、MCP 过滤拒绝、`directory.read_sensitive` 审计都用同一个判断函数（`Service.sensitiveNames`）。到期时间类属性（`ms-Mcs-AdmPwdExpirationTime`、`msLAPS-PasswordExpirationTime`）不是秘密，不在清单里。
   - MCP：结果里一律剔除值（只返回属性名与「已屏蔽」标记）；过滤条件引用敏感属性的查询直接拒绝，防止用子串匹配逐位探测。
   - 界面：默认遮蔽。查看单个值走 `DirectoryService.RevealSecret` → Guard `directory.read_secret`（高风险、原生确认）并写审计；值不进前端缓存，离开页面即清除。
   - 导出：LDIF 等导出默认排除；要包含它们同样需要 `directory.read_secret`。

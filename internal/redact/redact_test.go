@@ -133,3 +133,43 @@ func TestCredentialIDNotMasked(t *testing.T) {
 		}
 	}
 }
+
+// 带选项、大小写混写、OID 写法都按同一个基名判断（请求与返回两侧共用这一个函数）。
+func TestSensitiveAttributeDescriptions(t *testing.T) {
+	yes := []string{
+		"ms-Mcs-AdmPwd;range=0-*", "MS-MCS-ADMPWD", "UNICODEPWD;binary", " unicodePwd ", "userPassword;lang-en;binary",
+		"1.2.840.113556.1.4.90", "1.2.840.113556.1.4.90;binary", "OID.1.2.840.113556.1.4.90", "2.5.4.35",
+	}
+	for _, a := range yes {
+		if !IsSensitiveAttribute(a) {
+			t.Errorf("%q 应被识别为敏感属性", a)
+		}
+	}
+	no := []string{"cn", "member;range=0-1499", "ms-Mcs-AdmPwdExpirationTime", "2.5.4.3", "1.2.840.113556.1.4.221", ""}
+	for _, a := range no {
+		if IsSensitiveAttribute(a) {
+			t.Errorf("%q 不应敏感", a)
+		}
+	}
+	if !IsNumericOID("1.2.3") || !IsNumericOID("oid.1.2.3;binary") || IsNumericOID("cn") || IsNumericOID("1") || IsNumericOID("1.2.x") {
+		t.Error("IsNumericOID 判断有误")
+	}
+}
+
+func TestAttrBaseNormalizesOID(t *testing.T) {
+	for in, want := range map[string]string{
+		"1.2.840.113556.1.4.090":         "1.2.840.113556.1.4.90",
+		"OID.1.2.840.113556.1.4.090;bin": "1.2.840.113556.1.4.90",
+		"oid.2.5.04.3":                   "2.5.4.3",
+		"1.0.0":                          "1.0.0",
+		"1..2":                           "1..2",
+		"cn":                             "cn",
+	} {
+		if got := AttrBase(in); got != want {
+			t.Errorf("AttrBase(%q) = %q，想要 %q", in, got, want)
+		}
+	}
+	if !IsSensitiveAttribute("1.2.840.113556.1.4.090") || !IsSensitiveAttribute("OID.1.2.840.113556.1.4.90") {
+		t.Error("前导零与 OID. 前缀写法的 unicodePwd 应判为敏感")
+	}
+}

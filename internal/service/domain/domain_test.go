@@ -76,8 +76,12 @@ func (fakeConn) RootDSE(context.Context) (ldapx.RootDSE, error) {
 	return ldapx.RootDSE{DefaultNamingContext: "DC=lab,DC=test", NamingContexts: []string{"DC=lab,DC=test"}, DNSHostName: "dc1.lab.test"}, nil
 }
 func (fakeConn) Search(context.Context, ldapx.SearchRequest) ([]ldapx.Entry, error) { return nil, nil }
-func (fakeConn) Secure() bool                                                       { return true }
-func (fakeConn) Close() error                                                       { return nil }
+func (fakeConn) SearchPage(context.Context, ldapx.PageRequest) (ldapx.PageResult, error) {
+	return ldapx.PageResult{Done: true}, nil
+}
+func (fakeConn) Alive() bool  { return true }
+func (fakeConn) Secure() bool { return true }
+func (fakeConn) Close() error { return nil }
 
 type fakeCreds struct{}
 

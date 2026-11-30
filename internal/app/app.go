@@ -21,6 +21,7 @@ import (
 	"github.com/tzf1003/touchad/internal/secret"
 	"github.com/tzf1003/touchad/internal/service/auditlog"
 	"github.com/tzf1003/touchad/internal/service/credential"
+	"github.com/tzf1003/touchad/internal/service/directory"
 	"github.com/tzf1003/touchad/internal/service/domain"
 	"github.com/tzf1003/touchad/internal/service/security"
 	"github.com/tzf1003/touchad/internal/service/settings"
@@ -65,6 +66,7 @@ type App struct {
 	Credentials *credential.Service
 	Security    *security.Service
 	Domain      *domain.Service
+	Directory   *directory.Service
 	AuditLog    *auditlog.Service
 	Operator    access.Actor
 
@@ -129,6 +131,8 @@ func (a *App) Start(ctx context.Context) error {
 		return system.Component{Name: "keystore", Status: "ok"}
 	})
 	a.Domain = domain.New(db, a.Guard, a.Credentials, ldapx.NetDialer{})
+	a.Directory = directory.New(a.Guard, a.Domain, 0)
+	a.Domain.OnChange(a.Directory.Forget) // 域配置变更/删除时回收对应的目录连接
 	a.AuditLog = auditlog.New(a.Guard, a.Audit)
 	actor := func() access.Actor { return a.Operator }
 
@@ -145,6 +149,7 @@ func (a *App) Start(ctx context.Context) error {
 	sweepCtx, cancel := context.WithCancel(context.Background())
 	a.stop = cancel
 	go a.sweepWriteMode(sweepCtx)
+	go a.Directory.Run(sweepCtx)
 	return nil
 }
 
@@ -161,9 +166,18 @@ func (a *App) sweepWriteMode(ctx context.Context) {
 				a.log.Warn("写模式到期处理失败", "err", redact.String(err.Error()))
 			} else if expired {
 				a.log.Info("写模式已到期，自动回到只读")
+				a.RecycleConnections("写模式已到期，已断开目录连接")
 				ipc.BroadcastAccess(ctx, a.Security)
 			}
 		}
+	}
+}
+
+// RecycleConnections 回收全部目录连接并清空游标与缓存（锁屏、休眠、写模式回只读；ARCHITECTURE.md §3.3）。
+// 下次读取会按需重新建立连接（重新走 Guard 与审计）。
+func (a *App) RecycleConnections(reason string) {
+	if a.Directory != nil {
+		a.Directory.RecycleAll(reason)
 	}
 }
 
@@ -171,6 +185,9 @@ func (a *App) sweepWriteMode(ctx context.Context) {
 func (a *App) Close() error {
 	if a.stop != nil {
 		a.stop()
+	}
+	if a.Directory != nil {
+		a.Directory.Close()
 	}
 	if a.Store != nil {
 		return a.Store.Close()
