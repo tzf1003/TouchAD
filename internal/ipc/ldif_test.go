@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -80,7 +81,7 @@ func TestWriteFileAtomic(t *testing.T) {
 	if b, _ := os.ReadFile(dst); string(b) != "ok" {
 		t.Fatalf("内容: %q", b)
 	}
-	if fi, _ := os.Stat(dst); fi.Mode().Perm() != 0o600 {
+	if fi, _ := os.Stat(dst); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 { // Windows 没有 POSIX 权限位
 		t.Errorf("导出文件权限应为 0600: %v", fi.Mode())
 	}
 	// 失败不覆盖旧文件，也不留临时文件。
