@@ -26,7 +26,18 @@ func (f *fakeConfirmer) Confirm(_ context.Context, r ConfirmRequest) (bool, erro
 	return f.answer, f.err
 }
 
+// setup 返回已开启写模式的 Guard（绕过确认直接写存储；默认只读与到期行为由 TestDefaultIsReadOnly 等专测覆盖）。
 func setup(t *testing.T) (*Guard, *audit.Recorder, store.Store) {
+	t.Helper()
+	g, rec, db := setupDefault(t)
+	if err := g.persistWriteMode(context.Background(), true, time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	return g, rec, db
+}
+
+// setupDefault 返回全新安装状态的 Guard（默认只读）。
+func setupDefault(t *testing.T) (*Guard, *audit.Recorder, store.Store) {
 	t.Helper()
 	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -441,6 +452,112 @@ func TestOutcomeCarriesErrorCodeAndDuration(t *testing.T) {
 	}
 }
 
+func TestDefaultIsReadOnly(t *testing.T) {
+	g, _, _ := setupDefault(t)
+	ctx := context.Background()
+	if ro, err := g.GlobalReadOnly(ctx); err != nil || !ro {
+		t.Fatalf("全新安装应为只读: ro=%v err=%v", ro, err)
+	}
+	_, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDomainCreate})
+	var de *DeniedError
+	if !errors.As(err, &de) || de.Code != "access.read_only" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWriteModeExpiresAutomatically(t *testing.T) {
+	g, rec, _ := setupDefault(t)
+	ctx := context.Background()
+	c := &fakeConfirmer{answer: true}
+	g.SetConfirmer(c)
+	clk := &fakeClock{t: time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)}
+	g.now = clk.Now
+	if err := g.EnableWriteMode(ctx, Local("a"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(c.calls[0].Summary, "45 分钟") {
+		t.Fatalf("确认框须写明时长，got %q", c.calls[0].Summary)
+	}
+	until, ok, _ := g.WriteUntil(ctx)
+	if !ok || !until.Equal(clk.Now().Add(45*time.Minute)) {
+		t.Fatalf("until = %v ok=%v", until, ok)
+	}
+	if _, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDomainCreate}); err != nil {
+		t.Fatalf("写模式内应放行: %v", err)
+	}
+	// 未到期：ExpireWriteMode 什么也不做
+	if exp, err := g.ExpireWriteMode(ctx); err != nil || exp {
+		t.Fatalf("未到期不应落回只读: %v %v", exp, err)
+	}
+	clk.advance(45*time.Minute + time.Second)
+	// 即使定时器没跑，判定也立即按只读处理
+	_, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDomainCreate})
+	var de *DeniedError
+	if !errors.As(err, &de) || de.Code != "access.read_only" {
+		t.Fatalf("到期后应拒绝: %v", err)
+	}
+	if exp, err := g.ExpireWriteMode(ctx); err != nil || !exp {
+		t.Fatalf("到期应落回只读并审计: %v %v", exp, err)
+	}
+	if exp, _ := g.ExpireWriteMode(ctx); exp {
+		t.Fatal("重复调用不应再记审计")
+	}
+	var sys int
+	for _, r := range records(t, rec) {
+		if r.Actor == string(System) && r.Action == ActEnableReadOnly {
+			sys++
+		}
+	}
+	if sys != 2 { // 判定 + 结果
+		t.Fatalf("系统审计记录数 = %d", sys)
+	}
+}
+
+func TestWriteWindowIsClamped(t *testing.T) {
+	g, _, _ := setupDefault(t)
+	g.SetConfirmer(&fakeConfirmer{answer: true})
+	clk := &fakeClock{t: time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)}
+	g.now = clk.Now
+	if err := g.EnableWriteMode(context.Background(), Local("a"), 1000*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	until, _, _ := g.WriteUntil(context.Background())
+	if !until.Equal(clk.Now().Add(MaxWriteWindow)) {
+		t.Fatalf("until = %v", until)
+	}
+}
+
+func TestDistinctApproverBlocksSelfConfirmButCanBeRelaxed(t *testing.T) {
+	g, _, _ := setup(t)
+	ctx := context.Background()
+	c := &fakeConfirmer{answer: true}
+	g.SetConfirmer(c)
+	clk := &fakeClock{t: time.Now()}
+	g.now = clk.Now
+	if err := g.SetDistinctApprover(ctx, Local("a"), true); err != nil {
+		t.Fatal(err) // 收紧：低风险，不弹框
+	}
+	if len(c.calls) != 0 {
+		t.Fatalf("收紧不应弹框: %d", len(c.calls))
+	}
+	_, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDomainDelete, Risk: RiskHigh, Summary: "x"})
+	var de *DeniedError
+	if !errors.As(err, &de) || de.Code != "access.approver_required" || len(c.calls) != 0 {
+		t.Fatalf("应在弹框前拒绝: %v calls=%d", err, len(c.calls))
+	}
+	// 放松：高风险，本人经原生确认框确认
+	if err := g.SetDistinctApprover(ctx, Local("a"), false); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.calls) != 1 || c.calls[0].Risk != RiskHigh {
+		t.Fatalf("放松应弹一次高风险确认: %+v", c.calls)
+	}
+	clk.advance(DeclineCooldown + time.Second)
+	if _, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDomainDelete, Risk: RiskHigh, Summary: "x"}); err != nil {
+		t.Fatalf("放松后本人确认应放行: %v", err)
+	}
+}
+
 // Actor 名字部分须与 Local/MCP 构造函数的规则一致（无空白、无冒号）。
 func TestActorKindValidatesName(t *testing.T) {
 	for a, want := range map[Actor]string{
@@ -453,12 +570,15 @@ func TestActorKindValidatesName(t *testing.T) {
 	}
 }
 
-// 关闭只读的风险等级由注册表决定：即便调用方什么都不传，注册表也把它抬到 high。
-func TestRegistryDecidesDisableReadOnlyRisk(t *testing.T) {
-	if got := DefaultActions()[ActDisableReadOnly].MinRisk; got != RiskHigh {
-		t.Fatalf("access.disable_read_only 的 MinRisk = %q, want high", got)
-	}
-	if got := DefaultActions()[ActEnableReadOnly].MinRisk; got != RiskLow {
-		t.Fatalf("access.enable_read_only 的 MinRisk = %q, want low", got)
+// 风险等级由动作注册表决定，而不是调用方：放开类动作在注册表里就是 high。
+func TestRegistryDecidesLoosenRisk(t *testing.T) {
+	reg := DefaultActions()
+	for a, want := range map[string]Risk{
+		ActEnableReadOnly: RiskLow, ActDisableReadOnly: RiskHigh,
+		ActEnableDistinctApprover: RiskLow, ActDisableDistinctApprover: RiskHigh,
+	} {
+		if got := reg[a].MinRisk; got != want {
+			t.Errorf("%s 的 MinRisk = %q, want %q", a, got, want)
+		}
 	}
 }

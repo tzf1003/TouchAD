@@ -28,7 +28,8 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 /**
  * 默认跟随系统，用户可覆盖。
- * TODO(#10)：偏好改存 SettingsService，并经 mygo.Theme.SetSource 同步原生窗口外观；此处的 localStorage 仅为外壳阶段的过渡。
+ * 权威来源是后端 SettingsService（见 lib/prefs.tsx 的 PreferencesSync/useSavePrefs）；localStorage 只是首屏缓存，避免启动时闪一下。
+ * 原生窗口外观同步（mygo.Theme.SetSource）属 Go 侧，留待后续 PR。
  */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setPref] = useState<ThemePreference>(readPreference);

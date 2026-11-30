@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/access/accesstest"
 	"github.com/tzf1003/touchad/internal/audit"
 	"github.com/tzf1003/touchad/internal/secret"
 	"github.com/tzf1003/touchad/internal/service/errs"
@@ -61,6 +62,7 @@ func setup(t *testing.T) env {
 	t.Cleanup(func() { _ = db.Close() })
 	rec := audit.New(db.Audit())
 	ks := &memKS{}
+	accesstest.EnableWrites(t, db)
 	return env{New(db, access.NewGuard(db, rec, nil, nil), secret.NewVault(ks)), db, rec, ks, path}
 }
 

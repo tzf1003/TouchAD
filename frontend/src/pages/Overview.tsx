@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ErrorState } from "@/components/ErrorState";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { useI18n } from "@/i18n";
 import { toAppError } from "@/lib/errors";
 import { SystemService } from "@/mygo";
 
@@ -15,38 +16,39 @@ function Row({ k, v }: { k: string; v: string }) {
 }
 
 export function Overview() {
+  const { t } = useI18n();
   const info = useQuery({ queryKey: ["system", "info"], queryFn: () => SystemService.info() });
   const health = useQuery({ queryKey: ["system", "health"], queryFn: () => SystemService.health() });
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
-      <h1 className="text-xl font-semibold">Overview</h1>
-      {info.isError ? <ErrorState error={toAppError(info.error)} title="无法读取应用信息" /> : null}
+      <h1 className="text-xl font-semibold">{t("overview.title")}</h1>
+      {info.isError ? <ErrorState error={toAppError(info.error)} title={t("overview.infoFailed")} /> : null}
       <Card>
         <CardHeader>
-          <CardTitle>应用</CardTitle>
+          <CardTitle>{t("overview.app")}</CardTitle>
         </CardHeader>
         <CardContent>
           {info.data ? (
             <dl className="divide-y">
-              <Row k="版本" v={info.data.version} />
-              <Row k="平台" v={`${info.data.os}/${info.data.arch}`} />
-              <Row k="构建" v={info.data.dev ? "开发" : "正式"} />
-              <Row k="数据目录" v={info.data.dataDir} />
-              <Row k="当前操作者" v={info.data.operator} />
+              <Row k={t("overview.version")} v={info.data.version} />
+              <Row k={t("overview.platform")} v={`${info.data.os}/${info.data.arch}`} />
+              <Row k={t("overview.build")} v={info.data.dev ? t("overview.build.dev") : t("overview.build.release")} />
+              <Row k={t("overview.dataDir")} v={info.data.dataDir} />
+              <Row k={t("overview.operator")} v={info.data.operator} />
             </dl>
           ) : (
-            <p className="text-sm text-muted-foreground">{info.isPending ? "读取中…" : "—"}</p>
+            <p className="text-sm text-muted-foreground">{info.isPending ? t("common.loading") : t("common.none")}</p>
           )}
         </CardContent>
       </Card>
-      {health.isError ? <ErrorState error={toAppError(health.error)} title="无法读取健康状态" /> : null}
+      {health.isError ? <ErrorState error={toAppError(health.error)} title={t("overview.healthFailed")} /> : null}
       <Card>
         <CardHeader>
-          <CardTitle>组件健康</CardTitle>
+          <CardTitle>{t("overview.health")}</CardTitle>
         </CardHeader>
         <CardContent>
-          {health.data && health.data.components.length === 0 ? <p className="text-sm text-muted-foreground">暂无已注册的组件检查。</p> : null}
+          {health.data && health.data.components.length === 0 ? <p className="text-sm text-muted-foreground">{t("overview.healthEmpty")}</p> : null}
           <ul className="space-y-2">
             {health.data?.components.map((c) => (
               <li key={c.name} className="flex items-center justify-between text-sm">

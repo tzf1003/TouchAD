@@ -147,6 +147,5 @@ func (s *Service) Set(ctx context.Context, actor access.Actor, key string, value
 		return err
 	}
 	werr := s.st.Settings().Set(ctx, key, value)
-	_ = gr.Done(ctx, werr, nil)
-	return werr
+	return gr.Finish(ctx, werr, nil)
 }

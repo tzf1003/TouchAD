@@ -123,8 +123,7 @@ func (s *Service) Create(ctx context.Context, actor access.Actor, in CreateInput
 		return Info{}, err
 	}
 	info, err := s.create(ctx, id, in)
-	_ = gr.Done(ctx, err, map[string]any{"id": id})
-	return info, err
+	return info, gr.Finish(ctx, err, map[string]any{"id": id})
 }
 
 func (s *Service) create(ctx context.Context, id string, in CreateInput) (Info, error) {
@@ -178,8 +177,7 @@ func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in 
 		return Info{}, err
 	}
 	info, err := s.update(ctx, cur, in)
-	_ = gr.Done(ctx, err, nil)
-	return info, err
+	return info, gr.Finish(ctx, err, nil)
 }
 
 func (s *Service) update(ctx context.Context, cur store.Credential, in UpdateInput) (Info, error) {
@@ -221,8 +219,7 @@ func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) err
 	if errors.Is(err, store.ErrConflict) {
 		err = errs.New(errs.CodeCredentialInUse, "该凭据仍被域连接引用，请先修改或删除相关域")
 	}
-	_ = gr.Done(ctx, err, nil)
-	return err
+	return gr.Finish(ctx, err, nil)
 }
 
 // Resolve 解密凭据供协议层使用。这是读取明文的唯一出口，调用方负责 Zero()；

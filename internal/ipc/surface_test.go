@@ -1,0 +1,55 @@
+package ipc
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+)
+
+// 页面可调用的接口 = 绑定类型的全部导出方法。这张清单就是 docs/ipc.md 的方法表；
+// 新增导出方法（尤其是装配入口、未经 Guard 的内部方法）必须在这里显式登记，评审才看得见。
+func TestBoundServicesExportedSurface(t *testing.T) {
+	m := NewMapper(nil, nil)
+	cases := map[string]struct {
+		svc  any
+		want []string
+	}{
+		"DomainService":     {NewDomainService(m), []string{"Create", "Delete", "Discover", "Get", "List", "Test", "TestDraft", "Update"}},
+		"AccessService":     {NewAccessService(m), []string{"EnableWriteMode", "SetDistinctApprover", "SetReadOnly", "State"}},
+		"CredentialService": {NewCredentialService(m), []string{"Create", "Delete", "List", "Update"}},
+		"AuditService":      {NewAuditService(m), []string{"List", "Verify"}},
+		"SettingsService":   {NewSettingsService(m), []string{"Get", "List", "Set"}},
+	}
+	for name, c := range cases {
+		typ := reflect.TypeOf(c.svc)
+		var got []string
+		for i := 0; i < typ.NumMethod(); i++ {
+			got = append(got, typ.Method(i).Name)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s 导出方法 %v，期望 %v", name, got, c.want)
+		}
+	}
+}
+
+// 装配前所有方法都应返回 app.not_ready，而不是 panic（Start 在 WhenReady 里异步完成）。
+func TestServicesNotReadyBeforeAttach(t *testing.T) {
+	m := NewMapper(nil, nil)
+	ctx := context.Background()
+	if _, err := NewDomainService(m).List(ctx); !errors.Is(err, ErrNotReady) {
+		t.Errorf("DomainService.List: %v", err)
+	}
+	if _, err := NewAccessService(m).State(ctx); !errors.Is(err, ErrNotReady) {
+		t.Errorf("AccessService.State: %v", err)
+	}
+	if _, err := NewCredentialService(m).List(ctx); !errors.Is(err, ErrNotReady) {
+		t.Errorf("CredentialService.List: %v", err)
+	}
+	if _, err := NewAuditService(m).Verify(ctx); !errors.Is(err, ErrNotReady) {
+		t.Errorf("AuditService.Verify: %v", err)
+	}
+	if _, err := NewSettingsService(m).List(ctx); !errors.Is(err, ErrNotReady) {
+		t.Errorf("SettingsService.List: %v", err)
+	}
+}
