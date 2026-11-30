@@ -1,0 +1,48 @@
+# 隔离的 Samba AD 靶场。端口只映射到 127.0.0.1，且使用高位端口（不依赖 DNS/hosts，也不占用本机 389/636/88）。
+# 两个域控共用一个镜像，区别只在 LDAP 签名配置：
+#   dc-strict  : allow_sasl_over_tls，明文 389 上的简单绑定与未签名 SASL 会被拒绝，TLS 上可用（含 Kerberos/GSSAPI）
+#   dc-lenient : ldap server require strong auth = no（用来验证客户端自己不在明文连接上发口令）
+# 两者是各自独立的域（同名，互不相通），仅供测试使用。
+name: touchad-samba-ad
+
+# 两个服务共用同一个本地镜像：只有 dc-strict 带 build，避免同一镜像标签被两个构建任务同时写入。
+x-dc: &dc
+  image: touchad/samba-ad-lab:local
+  hostname: dc1
+  cap_add: [SYS_ADMIN]
+  healthcheck:
+    test: ["CMD-SHELL", "test -f /var/lib/samba/.seeded && ldapsearch -x -H ldap://127.0.0.1 -s base -b '' namingContexts | grep -q namingContexts"]
+    interval: 3s
+    timeout: 5s
+    retries: 60
+    start_period: 10s
+
+services:
+  dc-strict:
+    <<: *dc
+    build: .
+    environment:
+      LDAP_STRONG_AUTH: "allow_sasl_over_tls"
+    ports:
+      - "127.0.0.1:10389:389"
+      - "127.0.0.1:10636:636"
+      - "127.0.0.1:13268:3268"
+      - "127.0.0.1:13269:3269"
+      - "127.0.0.1:10088:88/tcp"
+      - "127.0.0.1:10088:88/udp"
+
+  dc-lenient:
+    <<: *dc
+    pull_policy: never
+    depends_on:
+      dc-strict:
+        condition: service_started
+    environment:
+      LDAP_STRONG_AUTH: "no"
+    ports:
+      - "127.0.0.1:11389:389"
+      - "127.0.0.1:11636:636"
+      - "127.0.0.1:11268:3268"
+      - "127.0.0.1:11269:3269"
+      - "127.0.0.1:11088:88/tcp"
+      - "127.0.0.1:11088:88/udp"

@@ -1,0 +1,149 @@
+// Package ldapx 封装 LDAP 连接：分阶段拨号（dns→tcp→tls→kerberos→bind→rootdse）、搜索与 RootDSE 读取。
+//
+// 本包只依赖标准库、go-ldap、gokrb5 与 internal/secret、internal/protocol/*，不依赖业务、权限与存储。
+// 安全不变量（ARCHITECTURE.md §6.2、PR #50 评审）：
+//   - 明文 LDAP（389、未升级 TLS）上，除非端点显式 AllowPlaintextBind，否则**不发送任何凭据**，也不做 Kerberos 取票后绑定；
+//   - StartTLS 失败即失败，绝不回退成明文；
+//   - 不支持 NTLM 绑定（不暴露任何 pass-the-hash 式绑定入口，CI 的 archtest 会拦截）；
+//   - Kerberos 只走 LDAPS/StartTLS（gokrb5 路径没有 SASL 签名/封装与 channel binding）。
+package ldapx
+
+import (
+	"context"
+	"time"
+
+	"github.com/tzf1003/touchad/internal/protocol/diag"
+	"github.com/tzf1003/touchad/internal/protocol/netprobe"
+	"github.com/tzf1003/touchad/internal/secret"
+)
+
+// Transport 是传输方式。
+type Transport string
+
+const (
+	TransportLDAP     Transport = "ldap"     // 明文（默认拒绝发送凭据）
+	TransportLDAPS    Transport = "ldaps"    // 隐式 TLS
+	TransportStartTLS Transport = "starttls" // 明文连接后升级为 TLS
+)
+
+// AuthKind 是认证方式。
+type AuthKind string
+
+const (
+	AuthAnonymous AuthKind = "anonymous"
+	AuthSimple    AuthKind = "simple"
+	AuthKerberos  AuthKind = "kerberos"
+)
+
+// TLSOptions 是 TLS 校验选项。
+type TLSOptions struct {
+	CAPEM      string // 额外信任的 CA（PEM，可多段）；与系统根证书并用
+	SkipVerify bool   // 跳过证书校验（高风险，须经 Guard 与原生确认）
+}
+
+// Endpoint 描述一个要连接的服务器。
+type Endpoint struct {
+	Host      string // 用于 DNS、TLS 校验与 Kerberos SPN（ldap/<Host>）
+	Addr      string // 可选：手工指定 IP（或 ip:port），跳过 DNS
+	Port      int    // 0 则按 Transport 取默认（389/636）；全局编录用 3268/3269
+	Transport Transport
+	TLS       TLSOptions
+	Timeout   time.Duration // 单个网络阶段的超时；0 取 10 秒
+
+	// AllowPlaintextBind 是按域的高风险开关：为 true 才允许在未加密连接上发送口令（simple）或取 Kerberos 票据。
+	// Kerberos 在这条路径上只保护口令，不保护会话（没有 SASL 签名/封装）。
+	AllowPlaintextBind bool
+}
+
+// Auth 是认证信息。Password 为 secret.Bytes，永不被格式化输出。
+type Auth struct {
+	Kind     AuthKind
+	Username string // simple：DN 或 UPN；kerberos：用户名（不含域前缀）
+	Password secret.Bytes
+	Realm    string   // kerberos
+	KDCs     []string // kerberos：显式 KDC（可选）
+}
+
+// RootDSE 是 RootDSE 里 TouchAD 关心的属性。
+type RootDSE struct {
+	DefaultNamingContext          string   `json:"defaultNamingContext"`
+	RootDomainNamingContext       string   `json:"rootDomainNamingContext"`
+	ConfigurationNamingContext    string   `json:"configurationNamingContext"`
+	SchemaNamingContext           string   `json:"schemaNamingContext"`
+	NamingContexts                []string `json:"namingContexts"`
+	DNSHostName                   string   `json:"dnsHostName"`
+	ServerName                    string   `json:"serverName"`
+	DomainFunctionality           string   `json:"domainFunctionality"`
+	ForestFunctionality           string   `json:"forestFunctionality"`
+	DomainControllerFunctionality string   `json:"domainControllerFunctionality"`
+	SupportedLDAPVersion          []string `json:"supportedLDAPVersion"`
+	SupportedSASLMechanisms       []string `json:"supportedSASLMechanisms"`
+	SupportedControl              []string `json:"supportedControl"`
+	SupportedCapabilities         []string `json:"supportedCapabilities"`
+	IsGlobalCatalogReady          string   `json:"isGlobalCatalogReady"`
+	CurrentTime                   string   `json:"currentTime"`
+}
+
+// Scope 是搜索范围。
+type Scope int
+
+const (
+	ScopeBase Scope = iota
+	ScopeOne
+	ScopeSub
+)
+
+// SearchRequest 是一次搜索。
+type SearchRequest struct {
+	BaseDN     string
+	Scope      Scope
+	Filter     string
+	Attributes []string
+	SizeLimit  int // 0 = 服务器默认
+	TimeLimit  time.Duration
+}
+
+// Entry 是一条结果。属性值一律是字符串；二进制属性以原始字节的字符串形式保存，由调用方决定如何展示。
+type Entry struct {
+	DN         string
+	Attributes map[string][]string
+}
+
+// Conn 是已建立并完成认证的连接。
+type Conn interface {
+	RootDSE(ctx context.Context) (RootDSE, error)
+	Search(ctx context.Context, req SearchRequest) ([]Entry, error)
+	// Secure 报告连接是否已加密（LDAPS 或已升级的 StartTLS）。
+	Secure() bool
+	Close() error
+}
+
+// Dialer 建立连接。report 实时上报各阶段（可为 nil）。
+type Dialer interface {
+	Dial(ctx context.Context, ep Endpoint, auth Auth, report diag.Reporter) (Conn, error)
+}
+
+// NetDialer 是基于真实网络的 Dialer。
+type NetDialer struct {
+	Resolver netprobe.Resolver // 为空用系统解析器
+}
+
+func (ep Endpoint) port() int {
+	if ep.Port != 0 {
+		return ep.Port
+	}
+	if ep.Transport == TransportLDAPS {
+		return 636
+	}
+	return 389
+}
+
+func (ep Endpoint) timeout() time.Duration {
+	if ep.Timeout > 0 {
+		return ep.Timeout
+	}
+	return 10 * time.Second
+}
+
+// Plaintext 报告该端点的连接是否会停留在明文上。
+func (ep Endpoint) Plaintext() bool { return ep.Transport == "" || ep.Transport == TransportLDAP }

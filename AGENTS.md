@@ -46,7 +46,7 @@ bun run generate                                    # 重新生成 frontend/src/
 bun run build                                       # 构建应用产物（mygo build，当前平台）
 
 # 隔离 AD 实验环境集成测试
-docker compose -f deploy/samba-ad/compose.yaml up -d --wait
+docker compose -f deploy/samba-ad/compose.yaml up -d --build --wait
 go test -tags integration ./internal/protocol/... ./internal/service/...
 docker compose -f deploy/samba-ad/compose.yaml down -v
 ```
