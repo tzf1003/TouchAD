@@ -240,11 +240,14 @@ func (s *Service) memberChange(ctx context.Context, actor access.Actor, in Membe
 	res, err := s.ModifyEntry(ctx, actor, ModifyRequest{DomainID: in.DomainID, DN: dn, Changes: []AttrChange{{Op: op, Attr: "member", Values: vals}}, Expect: ex})
 	if err != nil {
 		switch ldapx.ResultKind(err) {
-		case "value_exists":
+		case "value_exists", "entry_exists": // Samba/AD 对重复的 member 值回 68
 			return res, errs.Wrap(CodeMemberExists, "所选成员里有已经在该组里的", err).WithHint("刷新成员列表后只选择尚未加入的对象")
 		case "no_such_attribute":
 			return res, errs.Wrap(CodeMemberMissing, "所选成员里有不在该组里的", err).WithHint("刷新成员列表后再试")
 		case "unwilling":
+			if op == OpDelete && strings.Contains(err.Error(), "already deleted") { // Samba 对不存在的成员回 53
+				return res, errs.Wrap(CodeMemberMissing, "所选成员里有不在该组里的", err).WithHint("刷新成员列表后再试")
+			}
 			return res, withHint(err, "组的类型限制了可加入的成员：全局组只能含同域成员，域本地组不能加入全局范围之外的约束对象")
 		}
 	}

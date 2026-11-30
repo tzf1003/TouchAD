@@ -1,0 +1,382 @@
+//go:build integration
+
+package directory
+
+// 类型化对象管理（#18）对 Samba AD 靶场的端到端测试：真实 LDAPS 上的 用户/组/OU/计算机 列表、详情、
+// 新建、启用禁用、成员增删、移动、重命名、删除；管理员重置口令与用户自行改密后用新口令真实绑定；
+// 明文连接上的重置口令被拒绝。写入全部发生在各测试自建的临时 OU 下，用完删除。
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	goldap "github.com/go-ldap/ldap/v3"
+
+	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/secret"
+	"github.com/tzf1003/touchad/internal/service/domain"
+	"github.com/tzf1003/touchad/internal/store"
+)
+
+// bindAs 在真实 LDAPS 上用 upn/口令绑定，返回绑定错误（nil=成功）。
+func bindAs(t *testing.T, ca, upn, pw string) error {
+	t.Helper()
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM([]byte(ca))
+	l, err := goldap.DialURL("ldaps://127.0.0.1:10636", goldap.DialWithTLSConfig(&tls.Config{RootCAs: pool, ServerName: "dc1.lab.touchad.test", MinVersion: tls.VersionTLS12}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.SetTimeout(30 * time.Second)
+	return l.Bind(upn, pw)
+}
+
+func (lb *lab) mustObjects(t *testing.T, req ListRequest) ObjectPage {
+	t.Helper()
+	req.DomainID = lb.domID
+	pg, err := lb.svc.ListObjects(context.Background(), access.Local("lab"), req)
+	if err != nil {
+		t.Fatalf("ListObjects(%+v): %v", req, err)
+	}
+	return pg
+}
+
+func TestLabObjectsListAndDetail(t *testing.T) {
+	lb := newLab(t, labAdmin, adminPass, 10636, "")
+	ctx := context.Background()
+	op := access.Local("lab")
+
+	users := lb.mustObjects(t, ListRequest{Kind: KindUser, BaseDN: "OU=Corp," + labBase, Max: 1000})
+	names := map[string]Object{}
+	for _, o := range users.Objects {
+		if o.Kind != KindUser {
+			t.Fatalf("用户列表里混入了 %s: %+v", o.Kind, o)
+		}
+		names[strings.ToLower(o.SAM)] = o
+	}
+	if _, ok := names["alice"]; !ok {
+		t.Fatalf("用户列表应含 alice，实际 %d 个", len(users.Objects))
+	}
+	// 与 samba-tool 对账：Corp 下的用户集合一致。
+	out := sambaTool(t, "user", "list")
+	for sam := range names {
+		if !strings.Contains(strings.ToLower(out), sam) {
+			t.Errorf("samba-tool user list 里没有 %s", sam)
+		}
+	}
+	a := names["alice"]
+	if !a.Enabled || a.Name == "" || a.PwdLastSet == "" || a.Parent == "" {
+		t.Fatalf("alice 字段解码不全: %+v", a)
+	}
+
+	// 计算机：区分目录对象，不是在线主机；WS01/SRV01 是靶场里的计算机账户。
+	comps := lb.mustObjects(t, ListRequest{Kind: KindComputer, Max: 1000})
+	seen := map[string]bool{}
+	for _, c := range comps.Objects {
+		if c.Kind != KindComputer {
+			t.Fatalf("计算机列表混入 %s", c.Kind)
+		}
+		seen[strings.ToUpper(strings.TrimSuffix(c.SAM, "$"))] = true
+	}
+	if !seen["WS01"] || !seen["SRV01"] {
+		t.Fatalf("计算机列表应含 WS01/SRV01: %v", seen)
+	}
+	if !seen["DC1"] {
+		t.Logf("提示：列表未含域控 DC1：%v", seen)
+	}
+	dcs := 0
+	for _, c := range comps.Objects {
+		if c.IsDC {
+			dcs++
+		}
+	}
+	if dcs == 0 {
+		t.Error("应识别出至少一个域控计算机账户（UAC SERVER_TRUST_ACCOUNT）")
+	}
+
+	// 组 + 筛选 + 详情（成员）。
+	groups := lb.mustObjects(t, ListRequest{Kind: KindGroup, Query: "IT-Admins"})
+	if len(groups.Objects) != 1 || groups.Objects[0].GroupScope == "" {
+		t.Fatalf("按名搜索组: %+v", groups.Objects)
+	}
+	d, err := lb.svc.GetObject(ctx, op, lb.domID, groups.Objects[0].DN, KindGroup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberOut := sambaTool(t, "group", "listmembers", "IT-Admins")
+	if got, want := len(d.Members), len(strings.Fields(memberOut)); got != want {
+		t.Errorf("IT-Admins 成员数 页面=%d samba-tool=%d", got, want)
+	}
+	// 反向：成员的 memberOf 里有该组。
+	if len(d.Members) > 0 {
+		um, err := lb.svc.GetObject(ctx, op, lb.domID, d.Members[0], KindUser)
+		if err == nil {
+			found := false
+			for _, g := range um.MemberOf {
+				found = found || strings.EqualFold(g, groups.Objects[0].DN)
+			}
+			if !found {
+				t.Errorf("%s 的 memberOf 缺 IT-Admins: %v", d.Members[0], um.MemberOf)
+			}
+		}
+	}
+	// 类型不符。
+	if _, err := lb.svc.GetObject(ctx, op, lb.domID, groups.Objects[0].DN, KindUser); codeOf(err) != CodeKindMismatch {
+		t.Errorf("以用户身份读组应 kind_mismatch: %v", err)
+	}
+
+	// OU 列表带子对象数。
+	ous := lb.mustObjects(t, ListRequest{Kind: KindOU, BaseDN: labBase, Max: 100})
+	var corp *Object
+	for i := range ous.Objects {
+		if strings.EqualFold(ous.Objects[i].Name, "Corp") {
+			corp = &ous.Objects[i]
+		}
+	}
+	if corp == nil {
+		t.Fatalf("OU 列表应含 Corp: %d 项", len(ous.Objects))
+	}
+	od, err := lb.svc.GetObject(ctx, op, lb.domID, corp.DN, KindOU)
+	if err != nil || od.ChildCount < 4 {
+		t.Fatalf("Corp 子对象数 = %d, %v（至少 Users/Servers/Workstations/Groups）", od.ChildCount, err)
+	}
+
+	// 状态筛选：禁用账户（Guest 默认禁用）。
+	dis := lb.mustObjects(t, ListRequest{Kind: KindUser, Status: StatusDisabled, Max: 100})
+	var guest bool
+	for _, o := range dis.Objects {
+		if o.Enabled {
+			t.Errorf("禁用筛选里出现启用账户 %s", o.SAM)
+		}
+		guest = guest || strings.EqualFold(o.SAM, "Guest")
+	}
+	if !guest {
+		t.Error("禁用筛选应含 Guest")
+	}
+}
+
+func TestLabObjectsLifecycle(t *testing.T) {
+	lb, ou := newWriteLab(t)
+	ctx := context.Background()
+	op := access.Local("lab")
+	sam := fmt.Sprintf("t18u%d", time.Now().UnixNano()%1e9)
+
+	// 新建用户（带口令、启用）。口令是高风险动作，要确认。
+	before := lb.conf.count()
+	pw := "TouchAD-Lab-First1!"
+	res, err := lb.svc.CreateUser(ctx, op, CreateUserRequest{DomainID: lb.domID, ParentDN: ou, Name: "t18 user", SAM: sam, UPN: sam + "@lab.touchad.test",
+		GivenName: "T", Surname: "Eighteen", DisplayName: "T Eighteen", Password: secret.FromString(pw), Enabled: true})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if lb.conf.count() < before+2 { // 重置口令 + 启用（改 userAccountControl）各一次
+		t.Errorf("新建并启用用户应至少确认两次: %d→%d", before, lb.conf.count())
+	}
+	u, err := lb.svc.GetObject(ctx, op, lb.domID, res.DN, KindUser)
+	if err != nil || !u.Enabled || u.DisplayName != "T Eighteen" {
+		t.Fatalf("新建后读回: %+v %v", u.Object, err)
+	}
+	if err := bindAs(t, lb.ca, sam+"@lab.touchad.test", pw); err != nil {
+		t.Fatalf("新建用户用初始口令应能绑定: %v", err)
+	}
+
+	// 编辑常用属性。
+	if _, err := lb.svc.UpdateObject(ctx, op, UpdateObjectRequest{DomainID: lb.domID, DN: res.DN, Kind: KindUser, Set: map[string]string{"title": "Engineer", "department": "R&D"}}); err != nil {
+		t.Fatalf("UpdateObject: %v", err)
+	}
+	if v, _ := lb.entryAttr(t, res.DN, "title"); len(v) != 1 || v[0] != "Engineer" {
+		t.Fatalf("title = %v", v)
+	}
+
+	// 禁用 → 绑定失败 → 启用 → 绑定成功。
+	if _, err := lb.svc.SetEnabled(ctx, op, lb.domID, res.DN, false, Expect{}); err != nil {
+		t.Fatalf("禁用: %v", err)
+	}
+	if err := bindAs(t, lb.ca, sam+"@lab.touchad.test", pw); err == nil {
+		t.Fatal("禁用账户不应能绑定")
+	}
+	if _, err := lb.svc.SetEnabled(ctx, op, lb.domID, res.DN, true, Expect{}); err != nil {
+		t.Fatalf("启用: %v", err)
+	}
+	if err := bindAs(t, lb.ca, sam+"@lab.touchad.test", pw); err != nil {
+		t.Fatalf("启用后应能绑定: %v", err)
+	}
+	// 解锁（lockoutTime=0）在目录上可执行。
+	if _, err := lb.svc.UnlockAccount(ctx, op, lb.domID, res.DN, Expect{}); err != nil {
+		t.Fatalf("解锁: %v", err)
+	}
+
+	// 新建组并加/移成员。
+	grp, err := lb.svc.CreateGroup(ctx, op, CreateGroupRequest{DomainID: lb.domID, ParentDN: ou, Name: "t18grp", Scope: "global", Security: true, Description: "t18"})
+	if err != nil {
+		t.Fatalf("CreateGroup: %v", err)
+	}
+	g, err := lb.svc.GetObject(ctx, op, lb.domID, grp.DN, KindGroup)
+	if err != nil || g.GroupScope != "global" || !g.Security {
+		t.Fatalf("组读回: %+v %v", g.Object, err)
+	}
+	if _, err := lb.svc.AddMembers(ctx, op, MembersRequest{DomainID: lb.domID, GroupDN: grp.DN, Members: []string{res.DN}}); err != nil {
+		t.Fatalf("AddMembers: %v", err)
+	}
+	if _, err := lb.svc.AddMembers(ctx, op, MembersRequest{DomainID: lb.domID, GroupDN: grp.DN, Members: []string{res.DN}}); codeOf(err) != CodeMemberExists {
+		t.Fatalf("重复加入应 member_exists: %v", err)
+	}
+	if g, _ = lb.svc.GetObject(ctx, op, lb.domID, grp.DN, KindGroup); len(g.Members) != 1 {
+		t.Fatalf("成员 = %v", g.Members)
+	}
+	if out := sambaTool(t, "group", "listmembers", "t18grp"); !strings.Contains(out, "t18 user") && !strings.Contains(strings.ToLower(out), sam) {
+		t.Errorf("samba-tool 未见成员: %s", out)
+	}
+	if u, _ = lb.svc.GetObject(ctx, op, lb.domID, res.DN, KindUser); len(u.MemberOf) == 0 {
+		t.Errorf("用户 memberOf 应含新组: %v", u.MemberOf)
+	}
+	if _, err := lb.svc.RemoveMembers(ctx, op, MembersRequest{DomainID: lb.domID, GroupDN: grp.DN, Members: []string{res.DN}}); err != nil {
+		t.Fatalf("RemoveMembers: %v", err)
+	}
+	if _, err := lb.svc.RemoveMembers(ctx, op, MembersRequest{DomainID: lb.domID, GroupDN: grp.DN, Members: []string{res.DN}}); codeOf(err) != CodeMemberMissing {
+		t.Fatalf("重复移出应 member_missing: %v", err)
+	}
+
+	// 新建 OU、计算机，移动（高风险确认）、重命名、删除。
+	sub, err := lb.svc.CreateOU(ctx, op, CreateOURequest{DomainID: lb.domID, ParentDN: ou, Name: "t18sub", Description: "x"})
+	if err != nil {
+		t.Fatalf("CreateOU: %v", err)
+	}
+	comp, err := lb.svc.CreateComputer(ctx, op, CreateComputerRequest{DomainID: lb.domID, ParentDN: ou, Name: fmt.Sprintf("T18PC%d", time.Now().UnixNano()%1e6)})
+	if err != nil {
+		t.Fatalf("CreateComputer: %v", err)
+	}
+	c, err := lb.svc.GetObject(ctx, op, lb.domID, comp.DN, KindComputer)
+	if err != nil || c.Enabled || !strings.HasSuffix(c.SAM, "$") {
+		t.Fatalf("新建计算机应为禁用的计算机账户: %+v %v", c.Object, err)
+	}
+	before = lb.conf.count()
+	mv, err := lb.svc.MoveObject(ctx, op, lb.domID, comp.DN, sub.DN, KindComputer, Expect{})
+	if err != nil || mv.Risk != "high" || lb.conf.count() != before+1 {
+		t.Fatalf("移动: %+v %v 确认 %d→%d", mv, err, before, lb.conf.count())
+	}
+	rn, err := lb.svc.RenameObject(ctx, op, lb.domID, sub.DN, "t18sub2", KindOU, Expect{})
+	if err != nil {
+		t.Fatalf("RenameObject: %v", err)
+	}
+	// 非空 OU 不递归删除 → 被目录拒绝（not_leaf），不丢数据。
+	if _, err := lb.svc.DeleteObject(ctx, op, lb.domID, rn.DN, KindOU, false, Expect{}); err == nil {
+		t.Fatal("非空 OU 非递归删除应被拒绝")
+	}
+	if _, ok := lb.entryAttr(t, rn.DN, "ou"); !ok {
+		t.Fatal("被拒绝后 OU 仍应存在")
+	}
+	if _, err := lb.svc.DeleteObject(ctx, op, lb.domID, rn.DN, KindOU, true, Expect{}); err != nil {
+		t.Fatalf("递归删除 OU: %v", err)
+	}
+	if _, err := lb.svc.DeleteObject(ctx, op, lb.domID, res.DN, KindUser, false, Expect{}); err != nil {
+		t.Fatalf("删除用户: %v", err)
+	}
+	if _, ok := lb.entryAttr(t, res.DN, "cn"); ok {
+		t.Fatal("用户应已删除")
+	}
+
+	// 审计：重置口令成对记录且不含口令。
+	rs := lb.auditRecs(t, access.ActDirectoryResetPassword)
+	if len(rs) < 2 {
+		t.Fatalf("应有重置口令的判定+结果记录: %d", len(rs))
+	}
+	all, _, _ := lb.rec.List(ctx, store.AuditFilter{}, store.Page{Limit: 1000})
+	for _, r := range all {
+		if strings.Contains(string(r.Detail), pw) {
+			t.Fatalf("审计详情里出现了口令: %s", r.Action)
+		}
+	}
+}
+
+func TestLabPasswordResetAndSelfChange(t *testing.T) {
+	lb, ou := newWriteLab(t)
+	ctx := context.Background()
+	op := access.Local("lab")
+	// 靶场默认最短口令年龄 1 天，自行改密会被 constraint 拒绝；放开后还原。
+	sambaTool(t, "domain", "passwordsettings", "set", "--min-pwd-age=0")
+	t.Cleanup(func() { sambaTool(t, "domain", "passwordsettings", "set", "--min-pwd-age=1") })
+
+	sam := fmt.Sprintf("t18p%d", time.Now().UnixNano()%1e9)
+	upn := sam + "@lab.touchad.test"
+	first, second, third := "TouchAD-Lab-First1!", "TouchAD-Lab-Second2!", "TouchAD-Lab-Third3!"
+	u, err := lb.svc.CreateUser(ctx, op, CreateUserRequest{DomainID: lb.domID, ParentDN: ou, Name: sam, SAM: sam, UPN: upn, Password: secret.FromString(first), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 管理员重置（Replace unicodePwd）：旧口令失效，新口令可绑定。
+	if _, err := lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: lb.domID, DN: u.DN, Password: secret.FromString(second)}); err != nil {
+		t.Fatalf("重置口令: %v", err)
+	}
+	// 注：AD/Samba 对刚被替换的上一个口令有短暂宽限，所以这里不断言旧口令立即失效，只断言新口令生效。
+	if err := bindAs(t, lb.ca, upn, second); err != nil {
+		t.Fatalf("重置后新口令应能绑定: %v", err)
+	}
+	// 不满足复杂度 → 结构化的策略错误，口令不出现在错误里。
+	_, err = lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: lb.domID, DN: u.DN, Password: secret.FromString("weak")})
+	if codeOf(err) != CodePasswordPolicy || strings.Contains(err.Error(), "weak") {
+		t.Fatalf("弱口令应 password_policy 且不回显: %v", err)
+	}
+	// 用户自行改密：以该用户身份连接，Delete(旧)+Add(新)。
+	self := newLabAsUser(t, lb, upn, second)
+	if _, err := self.svc.ChangePassword(ctx, op, ChangePasswordRequest{DomainID: self.domID, DN: u.DN, OldPassword: secret.FromString("TouchAD-Wrong-Old9!"), NewPassword: secret.FromString(third)}); codeOf(err) != CodePasswordWrongOld {
+		t.Fatalf("旧口令错误应 password_wrong_old: %v", err)
+	}
+	if _, err := self.svc.ChangePassword(ctx, op, ChangePasswordRequest{DomainID: self.domID, DN: u.DN, OldPassword: secret.FromString(second), NewPassword: secret.FromString(third)}); err != nil {
+		t.Fatalf("自行改密: %v", err)
+	}
+	if err := bindAs(t, lb.ca, upn, third); err != nil {
+		t.Fatalf("改密后新口令应能绑定: %v", err)
+	}
+	// 审计与日志里没有任何口令。
+	all, _, _ := lb.rec.List(ctx, store.AuditFilter{}, store.Page{Limit: 1000})
+	for _, r := range all {
+		for _, p := range []string{first, second, third} {
+			if strings.Contains(string(r.Detail), p) {
+				t.Fatalf("审计里出现了口令 (%s)", r.Action)
+			}
+		}
+	}
+}
+
+// newLabAsUser 以普通用户身份建一个指向同一靶场的服务（用于自行改密）。
+func newLabAsUser(t *testing.T, admin *lab, upn, pw string) *lab {
+	t.Helper()
+	self := newLab(t, upn, pw, 10636, "")
+	self.setDomainReadOnly(t, false)
+	return self
+}
+
+// 明文 389 连接上：即使域放开了明文简单绑定，重置口令也必须被拒绝，口令不上线。
+func TestLabResetPasswordRejectedOnPlaintext(t *testing.T) {
+	lb, ou := newWriteLab(t)
+	ctx := context.Background()
+	op := access.Local("lab")
+	sam := fmt.Sprintf("t18x%d", time.Now().UnixNano()%1e9)
+	u, err := lb.svc.CreateUser(ctx, op, CreateUserRequest{DomainID: lb.domID, ParentDN: ou, Name: sam, SAM: sam, Password: secret.FromString("TouchAD-Lab-First1!"), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 同一靶场另建一个域：明文 LDAP（lenient 的 11389）+ 允许明文简单绑定。
+	pl, err := lb.dom.Create(ctx, op, domain.Input{Name: "lab-plain", Servers: []domain.Server{{Host: "dc1.lab.touchad.test", Addr: "127.0.0.1"}}, Port: 11389,
+		Transport: domain.TransportLDAP, AuthType: domain.AuthSimple, CredentialID: lb.admin, AllowPlaintextBind: true})
+	if err != nil {
+		t.Fatalf("建明文域: %v", err)
+	}
+	_, err = lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: pl.ID, DN: u.DN, Password: secret.FromString("TouchAD-Lab-Plain9!")})
+	if err == nil {
+		t.Fatal("明文连接上重置口令必须被拒绝")
+	}
+	t.Logf("明文连接重置口令被拒绝：%v", err)
+	// 口令没变：原口令仍可绑定。
+	if err := bindAs(t, lb.ca, sam+"@lab.touchad.test", "TouchAD-Lab-First1!"); err != nil {
+		t.Fatalf("口令不应被改动: %v", err)
+	}
+}
