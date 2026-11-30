@@ -14,13 +14,9 @@ import (
 
 const schemaTTL = 15 * time.Minute
 
-// confRetry 是机密属性集载入失败后再次尝试的间隔。
-const confRetry = 30 * time.Second
-
 type schemaCache struct {
 	loaded       time.Time // 完整架构载入时间（零值 = 尚未载入完整架构）
 	confLoaded   time.Time // 机密属性集载入时间
-	confFailed   time.Time // 机密属性集上次载入失败的时间（失败后一段时间内不重试，避免每次读取都多一次失败往返）
 	attrs        []AttrSchema
 	confidential map[string]bool
 }
@@ -103,14 +99,14 @@ func (s *Service) ensureSchema(ctx context.Context, actor access.Actor, domainID
 
 // ensureConfidential 只载入「机密属性集」（searchFlags 带 0x80 位的属性，通常只有几个），不读完整架构：
 // 搜索与读条目每次都要用它判断屏蔽，不能为此先读上千条架构（会拖慢第一页）。失败时退回静态敏感清单。
+//
+// 失败（含调用方取消 ctx）不缓存、不设「空窗期」：下一次请求照常重试；本次未载入成功时 confidentialKnown 为 false，
+// sensitiveNames 对不在「已知非敏感清单」里的属性一律按敏感处理（失败即敏感），不会放行自定义机密属性。
 func (s *Service) ensureConfidential(ctx context.Context, actor access.Actor, domainID string) {
 	s.mu.Lock()
 	sc := s.schemas[domainID]
 	s.mu.Unlock()
 	if sc != nil && !sc.confLoaded.IsZero() && s.now().Sub(sc.confLoaded) < schemaTTL {
-		return
-	}
-	if sc != nil && !sc.confFailed.IsZero() && s.now().Sub(sc.confFailed) < confRetry {
 		return
 	}
 	conf := map[string]bool{}
@@ -143,18 +139,11 @@ func (s *Service) ensureConfidential(ctx context.Context, actor access.Actor, do
 		}
 	})
 	if err != nil {
-		s.mu.Lock()
-		if sc = s.schemas[domainID]; sc != nil {
-			sc.confFailed = s.now()
-		} else {
-			s.schemas[domainID] = &schemaCache{confFailed: s.now()}
-		}
-		s.mu.Unlock()
 		return
 	}
 	s.mu.Lock()
 	if sc = s.schemas[domainID]; sc != nil {
-		sc.confidential, sc.confLoaded, sc.confFailed = conf, s.now(), time.Time{}
+		sc.confidential, sc.confLoaded = conf, s.now()
 	} else {
 		s.schemas[domainID] = &schemaCache{confLoaded: s.now(), confidential: conf}
 	}

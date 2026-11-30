@@ -97,8 +97,12 @@ func (s *Service) Search(ctx context.Context, actor access.Actor, in SearchReque
 	s.ensureOIDs(ctx, actor, in.DomainID, append(append([]string{}, filterAttrs...), in.Attributes...))
 	filterSens := s.sensitiveNames(in.DomainID, filterAttrs)
 	if actor.Kind() == "mcp" && len(filterSens) > 0 {
+		msg := "MCP 调用方不能按敏感属性过滤搜索（可能被用来逐字猜出口令类属性）"
+		if !s.confKnown(in.DomainID) {
+			msg = "尚未读到该域的机密属性集（读取失败或被取消），无法确认过滤器里的属性不是机密属性，已拒绝；请稍后重试"
+		}
 		return Page{}, s.guard.Reject(ctx, s.req(actor, access.ActDirectoryRead, in.DomainID, "目录搜索被拒绝：过滤器引用了敏感属性", "Directory search rejected: the filter references sensitive attributes", in.BaseDN,
-			map[string]any{"attributes": filterSens}), CodeSensitiveQuery, "MCP 调用方不能按敏感属性过滤搜索（可能被用来逐字猜出口令类属性）")
+			map[string]any{"attributes": filterSens}), CodeSensitiveQuery, msg)
 	}
 	reqSens := s.sensitiveNames(in.DomainID, append(append([]string{}, filterAttrs...), in.Attributes...))
 	action := access.ActDirectoryRead

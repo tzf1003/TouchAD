@@ -30,3 +30,15 @@ func filterAttrsOfNode(n *ldapx.FilterNode) []string {
 	}
 	return attrs
 }
+
+// knownNonSensitive 是机密属性集载入失败时唯一放行的属性（小写基名）：AD 里最常见、确定不是机密的属性，
+// 让目录树与基本信息在降级时仍可用；其余（含所有自定义属性）按敏感处理，直到架构读取成功。
+var knownNonSensitive = map[string]bool{
+	"objectclass": true, "cn": true, "name": true, "distinguishedname": true, "ou": true, "dc": true, "description": true,
+	"displayname": true, "samaccountname": true, "userprincipalname": true, "givenname": true, "sn": true, "mail": true,
+	"member": true, "memberof": true, "useraccountcontrol": true, "objectguid": true, "objectsid": true, "whencreated": true,
+	"whenchanged": true, "grouptype": true, "primarygroupid": true, "lastlogontimestamp": true, "pwdlastset": true,
+	"operatingsystem": true, "dnshostname": true, "objectcategory": true, "systemflags": true, "instancetype": true,
+	"showinadvancedviewonly": true, "isdeleted": true, "usnchanged": true, "usncreated": true, "childcount": true,
+	"subrefs": true, "namingcontexts": true, "title": true, "department": true, "company": true, "telephonenumber": true,
+}

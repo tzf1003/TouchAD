@@ -31,14 +31,15 @@ const (
 
 // fakeConn 只用于单测：内存里的条目集合，按页返回。
 type fakeConn struct {
-	mu      sync.Mutex
-	users   []ldapx.Entry          // 基底下的用户（SearchPage 返回）
-	byDN    map[string]ldapx.Entry // Search(Base) 返回
-	schema  []ldapx.Entry
-	dead    atomic.Bool
-	breakAt int // >0：第 n 次 SearchPage 起返回连接错误
-	pages   int
-	reqs    []ldapx.PageRequest
+	mu       sync.Mutex
+	users    []ldapx.Entry          // 基底下的用户（SearchPage 返回）
+	byDN     map[string]ldapx.Entry // Search(Base) 返回
+	schema   []ldapx.Entry
+	dead     atomic.Bool
+	failConf atomic.Bool // 机密属性集查询（searchFlags 位匹配）返回错误
+	breakAt  int         // >0：第 n 次 SearchPage 起返回连接错误
+	pages    int
+	reqs     []ldapx.PageRequest
 }
 
 func (c *fakeConn) RootDSE(context.Context) (ldapx.RootDSE, error) {
@@ -79,6 +80,9 @@ func (c *fakeConn) SearchPage(ctx context.Context, r ldapx.PageRequest) (ldapx.P
 	if r.BaseDN == schemaNC {
 		src = c.schema
 		if strings.Contains(r.Filter, "1.2.840.113556.1.4.803:=128") { // 只要机密位的属性
+			if c.failConf.Load() {
+				return ldapx.PageResult{}, errors.New("schema 查询失败")
+			}
 			var f []ldapx.Entry
 			for _, e := range c.schema {
 				if n, _ := strconv.Atoi(e.Attributes["searchFlags"][0]); n&0x80 != 0 {

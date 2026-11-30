@@ -218,3 +218,82 @@ func TestSensitiveOIDResolvedViaSchema(t *testing.T) {
 		t.Error("按 OID 点名读取敏感属性应写 directory.read_sensitive 审计")
 	}
 }
+
+// 机密属性集载入失败（含调用方取消）不能打开放行窗口：自定义机密属性（按名或 OID）对 MCP 仍被拒绝，条目里仍被屏蔽；
+// 失败不缓存，下一次请求恢复正常。
+func TestConfidentialLoadFailureFailsClosed(t *testing.T) {
+	e := setup(t, 3)
+	mcp := access.MCP("claude")
+	ctx := context.Background()
+	// 1) 调用方取消一次请求，触发载入失败：不记为成功、不留空窗——此刻自定义机密属性（名或 OID）与未知属性都按敏感处理，
+	// 而下一次正常请求会重新载入并恢复。
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	e.svc.ensureConfidential(cctx, mcp, "d1")
+	if e.svc.confKnown("d1") {
+		t.Fatal("取消的载入不应记为成功")
+	}
+	for _, n := range []string{"secretish", "1.2.3.4.5", "customAttr"} {
+		if len(e.svc.sensitiveNames("d1", []string{n})) == 0 {
+			t.Errorf("%s 在机密属性集未载入时必须按敏感处理", n)
+		}
+	}
+	if len(e.svc.sensitiveNames("d1", []string{"cn", "objectClass"})) != 0 {
+		t.Error("已知非敏感属性降级时仍应可用")
+	}
+	if _, err := e.svc.Search(ctx, mcp, SearchRequest{DomainID: "d1", Filter: "(cn=u00001)"}); err != nil {
+		t.Fatalf("下一次请求应重新载入并通过: %v", err)
+	}
+	if !e.svc.confKnown("d1") {
+		t.Fatal("取消没有毒化缓存：下一次请求应已载入机密属性集")
+	}
+	_, err := e.svc.Search(ctx, mcp, SearchRequest{DomainID: "d1", Filter: "(secretish=x)"})
+	var de0 *access.DeniedError
+	if !errors.As(err, &de0) || de0.Code != CodeSensitiveQuery {
+		t.Errorf("载入后 secretish（CONFIDENTIAL）应被拒绝: %v", err)
+	}
+
+	// 2) 服务器侧失败（不是取消）：同样 fail-closed，且不进入「30 秒空窗」——不推进时钟，故障恢复后下一次请求即恢复
+	e2 := setup(t, 3)
+	e2.conn.failConf.Store(true)
+	_, _ = e2.svc.Search(ctx, mcp, SearchRequest{DomainID: "d1", Filter: "(secretish=x)"})
+	for _, f := range []string{"(secretish=x)", "(1.2.3.4.5=x)", "(customAttr=x)"} {
+		_, err := e2.svc.Search(ctx, mcp, SearchRequest{DomainID: "d1", Filter: f})
+		var de *access.DeniedError
+		if !errors.As(err, &de) || de.Code != CodeSensitiveQuery {
+			t.Errorf("%s 在载入失败期间应被拒绝: %v", f, err)
+		}
+	}
+	// 条目屏蔽（IPC 路径）：自定义机密属性 secretish 与未知属性都被屏蔽，已知的 cn 不屏蔽
+	res, err := e2.svc.ReadEntry(ctx, local, "d1", "CN=pc1,OU=Corp,"+baseDN, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range res.Entry.Attributes {
+		switch strings.ToLower(a.Name) {
+		case "secretish", "ms-mcs-admpwd":
+			if !a.Masked {
+				t.Errorf("%s 应被屏蔽", a.Name)
+			}
+		case "cn":
+			if a.Masked {
+				t.Error("cn 不应被屏蔽")
+			}
+		}
+	}
+	e2.conn.failConf.Store(false)
+	if _, err := e2.svc.Search(ctx, mcp, SearchRequest{DomainID: "d1", Filter: "(customAttr=x)"}); err != nil {
+		t.Errorf("故障恢复后下一次请求应立即恢复（失败不缓存）: %v", err)
+	}
+	if !e2.svc.confKnown("d1") {
+		t.Error("恢复后机密属性集应已载入")
+	}
+	reject2 := func(f string) {
+		_, err := e2.svc.Search(ctx, mcp, SearchRequest{DomainID: "d1", Filter: f})
+		var de *access.DeniedError
+		if !errors.As(err, &de) {
+			t.Errorf("%s 载入后 secretish 应因 CONFIDENTIAL 被拒绝: %v", f, err)
+		}
+	}
+	reject2("(secretish=x)")
+}

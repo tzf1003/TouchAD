@@ -266,12 +266,35 @@ func (s *Service) req(actor access.Actor, action, domainID, summary, summaryEN, 
 		Summary: summary, SummaryEN: summaryEN, Detail: detail}
 }
 
+// confidentialKnown 报告该域的机密属性集（schema 里 searchFlags 带 CONFIDENTIAL 位的属性）是否已成功载入过。
+func confidentialKnown(sc *schemaCache) bool { return sc != nil && !sc.confLoaded.IsZero() }
+
+func (s *Service) confKnown(domainID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return confidentialKnown(s.schemas[domainID])
+}
+
+// nameSensitive 判断单个属性名：静态清单，或（机密属性集已载入时）架构里的 CONFIDENTIAL 属性。
+// 机密属性集没载入成功时无从知道哪些自定义属性是机密的，于是只放行「已知非敏感」清单里的属性，其余一律按敏感处理。
+func (s *Service) nameSensitive(sc *schemaCache, name, key string) bool {
+	if IsSensitiveStatic(name) {
+		return true
+	}
+	if !confidentialKnown(sc) {
+		return !knownNonSensitive[key]
+	}
+	return sc.confidential[key]
+}
+
 // sensitiveNames 返回 names 里的敏感属性，去重（按原样写法，大小写不敏感）、保持首次出现顺序。
 // 逐个属性描述判断，不按基名合并：`ms-Mcs-AdmPwd` 与 `ms-Mcs-AdmPwd;range=0-*` 都要出现在结果里，
 // 否则 shape 里按返回名查表时会漏掉带选项的写法。
 // 判断依据（同一个函数，MCP 过滤拒绝、read_sensitive 审计与条目屏蔽共用）：
 //   - 静态清单（名字与已知 OID，internal/redact）；
 //   - 该域架构里的 CONFIDENTIAL 属性（名字与 attributeID）；
+//   - 机密属性集载入失败（含调用方取消请求）时不缓存失败、不放行：除 knownNonSensitive 外的属性都按敏感处理，
+//     MCP 过滤拒绝与条目屏蔽因此保持 fail-closed；
 //   - 数字 OID 写法：先规范化（去 `OID.` 前缀与前导零），再用 ensureOIDs 从架构解析出的名字按上面两条判断；
 //     解析不到的数字 OID 一律按敏感处理（失败即敏感）；
 //   - 不指定属性的扩展匹配（AnyAttribute）等于引用了所有属性，按敏感处理。
@@ -288,10 +311,10 @@ func (s *Service) sensitiveNames(domainID string, names []string) []string {
 			continue
 		}
 		k := attrKey(n)
-		sens := n == AnyAttribute || IsSensitiveStatic(n) || (sc != nil && sc.confidential[k])
+		sens := n == AnyAttribute || s.nameSensitive(sc, n, k)
 		if !sens && isNumericOID(n) {
 			name, ok := oidNames[k]
-			sens = !ok || IsSensitiveStatic(name) || (sc != nil && sc.confidential[attrKey(name)])
+			sens = !ok || s.nameSensitive(sc, name, attrKey(name))
 		}
 		if sens {
 			seen[l] = true
