@@ -1,0 +1,21 @@
+{
+  "name": "touchad-design-mockups",
+  "private": true,
+  "description": "Static high-fidelity UI mockups for TouchAD (design only, no product code).",
+  "type": "module",
+  "scripts": {
+    "build:css": "tailwindcss -i assets/src.css -o assets/app.css --minify",
+    "build:icons": "node tools/build-icons.mjs",
+    "build": "npm run build:icons && npm run build:css",
+    "watch": "tailwindcss -i assets/src.css -o assets/app.css --watch",
+    "shots": "node tools/screenshot.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@tailwindcss/cli": "^4.3.5",
+    "lucide-static": "^1.84.0",
+    "playwright-core": "^1.65.1",
+    "tailwindcss": "^4.3.5"
+  }
+}

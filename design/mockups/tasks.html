@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tasks · TouchAD</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-nav="tasks" data-default-view="list">
+<main id="page" class="flex min-h-0 flex-1 flex-col">
+
+  <!-- ================= header for queue / approvals ================= -->
+  <div class="page-header" data-show="list approvals">
+    <h1 class="page-title">Tasks</h1>
+    <span class="text-sm text-muted-foreground">2 running · 1 queued · 3 awaiting approval</span>
+    <span class="flex-1"></span>
+    <span class="text-xs text-subtle-foreground">Up to 8 hosts in parallel · queue is local to this workstation</span>
+    <button class="btn btn-outline"><i data-icon="pause"></i>Pause queue</button>
+    <button class="btn btn-primary" data-write data-set-view="batch"><i data-icon="plus"></i>New task</button>
+  </div>
+  <div class="tabs shrink-0 px-3" data-show="list approvals">
+    <span class="tab" data-set-view="list">Queue<span class="count count-info">3</span></span>
+    <span class="tab" data-set-view="approvals"><i data-icon="stamp"></i>Approvals<span class="count count-warning">3</span></span>
+    <span class="tab">Scheduled<span class="count">4</span></span>
+    <span class="tab">Templates<span class="count">11</span></span>
+    <span class="tab">History</span>
+  </div>
+
+  <!-- ============================ QUEUE ============================ -->
+  <div class="flex min-h-0 flex-1" data-show="list">
+    <div class="flex min-w-0 flex-1 flex-col">
+      <div class="toolbar shrink-0">
+        <div class="input-group w-52"><i data-icon="search"></i><span class="truncate text-subtle-foreground">Filter tasks</span></div>
+        <div class="segmented"><span class="is-active">All</span><span>Active</span><span>Failed</span><span>Mine</span><span><i data-icon="bot" class="size-3!"></i>AI agent</span></div>
+        <span class="select"><span>Today</span><i data-icon="chevron-down"></i></span>
+        <span class="flex-1"></span>
+        <span class="num text-xs whitespace-nowrap text-muted-foreground">8 tasks</span>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto bg-card" data-scroll>
+        <table class="tbl">
+          <thead><tr><th class="w-[132px]">Status</th><th>Task</th><th class="w-[150px]">Targets</th><th class="w-[124px]">Initiator</th><th class="w-[84px] text-right!">Started</th></tr></thead>
+          <tbody id="queue"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- selected task -->
+    <div class="flex w-[540px] shrink-0 flex-col border-l bg-card">
+      <div class="shrink-0 border-b px-3 py-2.5">
+        <div class="flex items-center gap-2 whitespace-nowrap">
+          <span class="mono text-muted-foreground">T-2291</span>
+          <span class="font-semibold">Restart service <span class="mono">Spooler</span></span>
+          <span class="badge badge-info"><i data-icon="loader"></i>Running</span>
+          <span class="flex-1"></span>
+          <button class="btn btn-outline btn-sm"><i data-icon="pause"></i>Pause</button>
+          <button class="btn btn-danger-outline btn-sm" title="Cancel hosts that have not started"><i data-icon="square"></i>Cancel rest</button>
+        </div>
+        <div class="mt-1 text-xs text-muted-foreground">Medium risk · started 14:04:12 by a.morgan · WinRM as <span class="mono">CORP\t0-a.morgan</span> · 8 in parallel · stops after 5 failures</div>
+        <!-- progress -->
+        <div class="mt-2.5 flex h-2 gap-0.5" role="img" aria-label="21 succeeded, 2 failed, 4 running, 7 queued, 4 skipped">
+          <span class="rounded-[2px] bg-success" style="flex:21"></span>
+          <span class="rounded-[2px] bg-danger" style="flex:2"></span>
+          <span class="rounded-[2px] bg-info" style="flex:4"></span>
+          <span class="rounded-[2px] bg-neutral/30" style="flex:7"></span>
+          <span class="rounded-[2px] border border-dashed border-border-strong" style="flex:4"></span>
+        </div>
+        <div class="mt-1.5 flex items-center gap-3 text-xs whitespace-nowrap">
+          <span class="flex items-center gap-1"><i data-icon="check" class="size-3! text-success"></i><b class="num font-medium">21</b><span class="text-muted-foreground">succeeded</span></span>
+          <span class="flex items-center gap-1"><i data-icon="x" class="size-3! text-danger"></i><b class="num font-medium">2</b><span class="text-muted-foreground">failed</span></span>
+          <span class="flex items-center gap-1"><i data-icon="loader" class="size-3! text-info"></i><b class="num font-medium">4</b><span class="text-muted-foreground">running</span></span>
+          <span class="flex items-center gap-1"><i data-icon="clock" class="size-3! text-muted-foreground"></i><b class="num font-medium">7</b><span class="text-muted-foreground">queued</span></span>
+          <span class="flex items-center gap-1"><i data-icon="skip-forward" class="size-3! text-muted-foreground"></i><b class="num font-medium">4</b><span class="text-muted-foreground">skipped</span></span>
+          <span class="flex-1"></span><span class="num text-muted-foreground">of 38 · about 40 s left</span>
+        </div>
+      </div>
+
+      <div class="tabs shrink-0 px-2">
+        <span class="tab" aria-selected="true">Targets<span class="count">38</span></span>
+        <span class="tab">Definition</span>
+        <span class="tab">Audit trail</span>
+        <span class="flex-1"></span>
+        <div class="segmented mb-1 h-6"><span class="is-active">All</span><span>Failed 2</span><span>Running 4</span></div>
+      </div>
+      <div class="h-[236px] shrink-0 overflow-auto" data-scroll>
+        <table class="tbl tbl-compact"><tbody id="targets"></tbody></table>
+      </div>
+
+      <!-- live output -->
+      <div class="flex min-h-0 flex-1 flex-col border-t bg-term text-term-foreground">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b border-term-border px-3 text-xs text-term-muted">
+          <span class="dot dot-info dot-pulse"></span><span class="font-medium text-term-foreground">Live output</span>
+          <span class="mono">FIN-WS-0147</span><span>· attempt 1 · 00:00:06</span>
+          <span class="flex-1"></span>
+          <span class="flex items-center gap-1.5 text-term-foreground"><span class="switch is-on"></span>Follow</span>
+          <span>All hosts</span>
+          <i data-icon="wrap-text" class="size-3.5!"></i><i data-icon="copy" class="size-3.5!"></i><i data-icon="download" class="size-3.5!"></i>
+        </div>
+        <pre class="term min-h-0 flex-1 overflow-auto px-3 py-2 text-xs!" id="output"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ APPROVALS ============================ -->
+  <div class="flex min-h-0 flex-1" data-show="approvals">
+    <div class="flex w-[392px] shrink-0 flex-col border-r bg-card">
+      <div class="toolbar shrink-0"><div class="segmented"><span class="is-active">Waiting on me <b class="num font-medium">1</b></span><span>My requests <b class="num font-medium">2</b></span><span>Decided</span></div></div>
+      <div class="min-h-0 flex-1 overflow-auto" data-scroll>
+        <div class="overline px-3 pt-3 pb-1.5">Needs your decision</div>
+        <div class="border-y bg-selection px-3 py-2.5 shadow-[inset_2px_0_0_var(--primary)]">
+          <div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">A-0412</span><span class="badge badge-agent"><i data-icon="bot"></i>AI proposal</span><span class="badge badge-danger">High risk</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">18 min ago</span></div>
+          <div class="mt-1 font-medium">Disable 12 stale computer accounts</div>
+          <div class="text-xs text-muted-foreground">claude-desktop via MCP · <span class="mono">directory.disable_accounts</span> · corp.example</div>
+          <div class="mt-1.5 flex items-center gap-1.5 text-xs text-warning"><i data-icon="hourglass" class="size-3!"></i>Expires in 3 h 42 min, then it is dropped</div>
+        </div>
+        <div class="overline px-3 pt-4 pb-1.5">Your requests, waiting on someone else</div>
+        <div class="border-y px-3 py-2.5">
+          <div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">A-0413</span><span class="badge badge-danger">High risk</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">4 min ago</span></div>
+          <div class="mt-1 font-medium">Restart computer <span class="mono">FIN-WS-0142</span></div>
+          <div class="text-xs text-muted-foreground">You · from terminal session S-0418 · <span class="mono">Restart-Computer -Force</span></div>
+          <div class="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground"><i data-icon="user-round" class="size-3!"></i>Waiting on m.chen or j.alvarez · you cannot approve your own request</div>
+        </div>
+        <div class="border-b px-3 py-2.5">
+          <div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">A-0411</span><span class="badge badge-warning">Medium risk</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">17 min ago</span></div>
+          <div class="mt-1 font-medium">Upload <span class="mono">hotfix-rollup.msu</span> to FIN-WS-0142</div>
+          <div class="text-xs text-muted-foreground">You · executable to <span class="mono">C:\Windows\Temp</span> · 318 MB</div>
+          <div class="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground"><i data-icon="user-round" class="size-3!"></i>Waiting on m.chen or j.alvarez</div>
+        </div>
+        <div class="overline px-3 pt-4 pb-1.5">Decided today</div>
+        <div class="border-y px-3 py-2">
+          <div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">A-0409</span><span class="min-w-0 flex-1 truncate">Reset password for <span class="mono">svc-fin-ws-deploy</span></span><span class="badge badge-success"><i data-icon="check"></i>Approved</span></div>
+          <div class="text-xs text-muted-foreground">m.chen approved your request · 11:02 · ran as T-2279</div>
+        </div>
+        <div class="border-b px-3 py-2">
+          <div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">A-0407</span><span class="min-w-0 flex-1 truncate">Stop service <span class="mono">WinDefend</span> on 6 hosts</span><span class="badge badge-danger"><i data-icon="x"></i>Rejected</span></div>
+          <div class="text-xs text-muted-foreground">You rejected a proposal from claude-desktop · 09:40 · “outside ROE”</div>
+        </div>
+        <div class="border-b px-3 py-2">
+          <div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">A-0406</span><span class="min-w-0 flex-1 truncate">Move 3 computers to <span class="mono">OU=Quarantine</span></span><span class="badge"><i data-icon="timer-off"></i>Expired</span></div>
+          <div class="text-xs text-muted-foreground">No decision within 4 h · nothing was changed</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- approval detail -->
+    <div class="flex min-w-0 flex-1 flex-col">
+      <div class="min-h-0 flex-1 overflow-auto p-4" data-scroll>
+        <div class="flex items-start gap-3">
+          <div class="flex size-9 shrink-0 items-center justify-center rounded-md bg-agent-subtle text-agent"><i data-icon="bot" class="size-[18px]!"></i></div>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2"><h2 class="text-lg font-semibold">Disable 12 stale computer accounts</h2><span class="badge badge-danger">High risk</span><span class="badge badge-warning"><i data-icon="hourglass"></i>Awaiting approval</span></div>
+            <div class="text-xs text-muted-foreground">A-0412 · proposed 13:48 by <span class="text-agent">claude-desktop</span> through the MCP server · would run as task T-2289 with credential <span class="mono">CORP\t0-a.morgan</span></div>
+          </div>
+        </div>
+
+        <!-- flow -->
+        <div class="mt-4 flex items-center text-xs whitespace-nowrap">
+          <span class="flex items-center gap-1.5"><span class="flex size-5 items-center justify-center rounded-full bg-success-subtle text-success"><i data-icon="check" class="size-3!"></i></span><span><b class="font-medium">Proposed</b> <span class="text-muted-foreground">13:48 · AI agent</span></span></span>
+          <span class="mx-2 h-px flex-1 bg-border-strong"></span>
+          <span class="flex items-center gap-1.5"><span class="flex size-5 items-center justify-center rounded-full bg-success-subtle text-success"><i data-icon="check" class="size-3!"></i></span><span><b class="font-medium">Policy check</b> <span class="text-muted-foreground">in scope · high risk</span></span></span>
+          <span class="mx-2 h-px flex-1 bg-border-strong"></span>
+          <span class="flex items-center gap-1.5"><span class="flex size-5 items-center justify-center rounded-full bg-warning text-warning-foreground"><i data-icon="stamp" class="size-3!"></i></span><span><b class="font-medium">Human approval</b> <span class="text-muted-foreground">you · 1 of 1 needed</span></span></span>
+          <span class="mx-2 h-px flex-1 bg-border"></span>
+          <span class="flex items-center gap-1.5 text-muted-foreground"><span class="flex size-5 items-center justify-center rounded-full border border-border-strong"><i data-icon="play" class="size-3!"></i></span>Run</span>
+          <span class="mx-2 h-px flex-1 bg-border"></span>
+          <span class="flex items-center gap-1.5 text-muted-foreground"><span class="flex size-5 items-center justify-center rounded-full border border-border-strong"><i data-icon="scroll-text" class="size-3!"></i></span>Audit record</span>
+        </div>
+
+        <div class="mt-4 grid grid-cols-[1fr_300px] gap-3">
+          <div class="flex min-w-0 flex-col gap-3">
+            <div class="callout callout-agent">
+              <i data-icon="message-square-quote"></i>
+              <div><div class="font-medium">Reason given by the agent</div>
+              <div class="mt-0.5">“These 12 computer accounts in OU=Workstations have not logged on for more than 180 days and do not answer probes. Disabling them reduces the attack surface. The change is reversible by re-enabling the accounts.”</div>
+              <div class="mt-1 text-xs opacity-80">Text supplied by the AI client. It is shown as written and is not verified by TouchAD.</div></div>
+            </div>
+
+            <div class="card overflow-hidden">
+              <div class="card-header"><span class="card-title">Exact change</span><span class="text-xs text-muted-foreground">what TouchAD will send, per object</span><span class="flex-1"></span><div class="segmented h-6"><span class="is-active">Summary</span><span>LDIF</span></div></div>
+              <div class="mono px-3 py-2 text-xs leading-5">
+                <div class="text-muted-foreground">dn: CN=FIN-WS-0098,OU=Finance,OU=Workstations,DC=corp,DC=example</div>
+                <div class="text-muted-foreground">changetype: modify · replace: userAccountControl</div>
+                <div class="-mx-3 bg-danger-subtle px-3 text-danger">- userAccountControl: 4096 <span class="font-sans opacity-80">WORKSTATION_TRUST_ACCOUNT</span></div>
+                <div class="-mx-3 bg-success-subtle px-3 text-success">+ userAccountControl: 4098 <span class="font-sans opacity-80">WORKSTATION_TRUST_ACCOUNT | ACCOUNTDISABLE</span></div>
+                <div class="mt-1 font-sans text-muted-foreground">Same change on 11 more objects. Rollback values are stored with the task.</div>
+              </div>
+            </div>
+
+            <div class="card overflow-hidden">
+              <div class="card-header"><span class="card-title">Targets</span><span class="count">12</span><span class="text-xs whitespace-nowrap text-muted-foreground">re-resolved 14:06</span><span class="flex-1"></span><span class="flex items-center gap-1 text-xs whitespace-nowrap text-warning"><i data-icon="triangle-alert" class="size-3!"></i>2 changed since proposed</span></div>
+              <table class="tbl tbl-compact">
+                <thead><tr><th class="w-8"><span class="checkbox is-checked"><i data-icon="minus"></i></span></th><th>Computer</th><th>Last logon</th><th>Observed now</th><th>Note</th></tr></thead>
+                <tbody id="apptargets"></tbody>
+              </table>
+              <div class="border-t px-3 py-1.5 text-xs text-muted-foreground">10 of 12 selected · unticked objects are removed from the task before it runs</div>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-3">
+            <div class="card">
+              <div class="card-header"><span class="card-title">Why this needs approval</span></div>
+              <div class="flex flex-col gap-2 p-3 text-sm">
+                <div class="flex gap-2"><i data-icon="shield-alert" class="mt-0.5 size-3.5! shrink-0 text-danger"></i><span>Disabling accounts is classified <b class="font-medium">high risk</b> in this project.</span></div>
+                <div class="flex gap-2"><i data-icon="bot" class="mt-0.5 size-3.5! shrink-0 text-agent"></i><span>Every write proposed through MCP needs a human decision.</span></div>
+                <div class="flex gap-2"><i data-icon="layers" class="mt-0.5 size-3.5! shrink-0 text-muted-foreground"></i><span>More than 5 objects in one change.</span></div>
+                <div class="flex gap-2"><i data-icon="shield-check" class="mt-0.5 size-3.5! shrink-0 text-success"></i><span>All targets are inside scope rule <span class="mono tag">OU=Workstations</span></span></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header"><span class="card-title">Agent context</span></div>
+              <dl class="dl p-3">
+                <dt>Client</dt><dd>claude-desktop <span class="text-muted-foreground">· stdio</span></dd>
+                <dt>Tool</dt><dd class="mono text-xs break-all whitespace-normal!">directory.disable_accounts</dd>
+                <dt>Earlier reads</dt><dd>7 in this session <a class="text-link" href="audit-logs.html">view</a></dd>
+                <dt>Prior proposals</dt><dd>4 approved · 1 rejected</dd>
+              </dl>
+            </div>
+            <div class="card">
+              <div class="card-header"><span class="card-title">Activity</span></div>
+              <div class="flex flex-col gap-2 p-3 text-xs">
+                <div class="flex gap-2"><span class="num w-10 shrink-0 text-muted-foreground">13:48</span><span>Proposed by <span class="text-agent">claude-desktop</span></span></div>
+                <div class="flex gap-2"><span class="num w-10 shrink-0 text-muted-foreground">13:48</span><span>Policy check passed, held for approval</span></div>
+                <div class="flex gap-2"><span class="num w-10 shrink-0 text-muted-foreground">13:51</span><span>m.chen commented: “0101 was re-imaged last week, check first.”</span></div>
+                <div class="flex gap-2"><span class="num w-10 shrink-0 text-muted-foreground">14:06</span><span>Targets re-resolved: 2 differ from the proposal</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- decision bar -->
+      <div class="flex shrink-0 items-center gap-2 border-t bg-card px-4 py-2.5">
+        <div class="input flex min-w-0 flex-1 items-center text-subtle-foreground">Add a note for the audit record (required when rejecting)</div>
+        <button class="btn btn-outline"><i data-icon="x"></i>Reject</button>
+        <button class="btn btn-outline"><i data-icon="pencil"></i>Edit, then approve</button>
+        <button class="btn btn-primary" data-write><i data-icon="check"></i>Approve and run on 10</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ BATCH: CONFIRM TARGETS ============================ -->
+  <div class="page-header" data-show="batch">
+    <button class="btn btn-ghost btn-icon" data-set-view="list" title="Back to queue"><i data-icon="arrow-left"></i></button>
+    <h1 class="page-title">New batch task</h1>
+    <span class="flex-1"></span>
+    <div class="flex items-center gap-2 text-xs whitespace-nowrap">
+      <span class="flex items-center gap-1.5 text-muted-foreground"><span class="flex size-5 items-center justify-center rounded-full bg-success-subtle text-success"><i data-icon="check" class="size-3!"></i></span>Action</span>
+      <span class="h-px w-8 bg-border-strong"></span>
+      <span class="flex items-center gap-1.5 font-medium"><span class="flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground num">2</span>Confirm targets</span>
+      <span class="h-px w-8 bg-border"></span>
+      <span class="flex items-center gap-1.5 text-muted-foreground"><span class="flex size-5 items-center justify-center rounded-full border border-border-strong num">3</span>Confirm and run</span>
+    </div>
+    <span class="flex-1"></span>
+    <button class="btn btn-ghost"><i data-icon="save"></i>Save as template</button>
+  </div>
+
+  <div class="flex min-h-0 flex-1" data-show="batch">
+    <!-- definition -->
+    <div class="w-[320px] shrink-0 overflow-auto border-r bg-card" data-scroll>
+      <div class="border-b p-3">
+        <div class="overline mb-1.5">Action</div>
+        <div class="flex items-center gap-2"><i data-icon="rotate-cw" class="text-muted-foreground"></i><span class="font-semibold">Restart computer</span><span class="badge badge-danger">High risk</span></div>
+        <div class="well mono mt-2 px-2.5 py-1.5 text-xs">Restart-Computer -Force -Wait -For WinRM -Timeout 600</div>
+        <div class="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground"><i data-icon="stamp" class="mt-0.5 size-3! shrink-0 text-warning"></i>Needs approval from a second operator in this project. It runs only after that.</div>
+      </div>
+      <div class="border-b p-3">
+        <div class="overline mb-2">Execution</div>
+        <div class="flex flex-col gap-2.5">
+          <div><div class="field-label">Run as</div><span class="select w-full"><span class="flex items-center gap-1.5"><i data-icon="key-round" class="size-3.5! text-muted-foreground"></i><span class="mono">CORP\t0-a.morgan</span><span class="text-muted-foreground">Kerberos</span></span><i data-icon="chevron-down"></i></span></div>
+          <div class="grid grid-cols-2 gap-2">
+            <div><div class="field-label">In parallel</div><div class="input num flex items-center">4<span class="ml-auto text-xs text-muted-foreground">hosts</span></div></div>
+            <div><div class="field-label">Per-host timeout</div><div class="input num flex items-center">600<span class="ml-auto text-xs text-muted-foreground">s</span></div></div>
+          </div>
+          <div><div class="field-label">Order</div><div class="segmented w-full"><span class="is-active flex-1 justify-center">Canary first</span><span class="flex-1 justify-center">All at once</span></div><div class="mt-1 text-xs text-muted-foreground">1 host, wait for it to come back, then the rest in waves of 4.</div></div>
+          <div><div class="field-label">Stop the task when</div><div class="input flex items-center gap-1.5"><span class="num">3</span><span class="text-muted-foreground">hosts fail or do not return</span></div></div>
+          <label class="flex items-center gap-2"><span class="checkbox is-checked"><i data-icon="check"></i></span>Skip hosts with an active console user</label>
+          <label class="flex items-center gap-2"><span class="checkbox"></span>Retry offline hosts for 24 h</label>
+        </div>
+      </div>
+      <div class="p-3">
+        <div class="overline mb-2">Where the list came from</div>
+        <div class="text-sm">Selection in <a class="text-link" href="computers.html?view=grouped">Computers</a></div>
+        <div class="mono mt-1 text-xs text-muted-foreground">ou:"Workstations/Finance" tag:pilot</div>
+        <div class="mt-2 flex items-start gap-1.5 text-xs text-muted-foreground"><i data-icon="pin" class="mt-0.5 size-3! shrink-0"></i>The list is frozen when you confirm. Hosts that match the filter later are not added.</div>
+      </div>
+    </div>
+
+    <!-- targets -->
+    <div class="flex min-w-0 flex-1 flex-col">
+      <div class="shrink-0 border-b bg-card px-4 py-3">
+        <div class="flex items-baseline gap-2"><span class="text-lg font-semibold">22 of 38 selected computers will be restarted</span><span class="text-muted-foreground">checked 12 s ago</span><span class="flex-1"></span><button class="btn btn-ghost btn-sm"><i data-icon="refresh-cw"></i>Check again</button></div>
+        <div class="mt-2 flex h-2 gap-0.5" role="img" aria-label="22 will run, 13 skipped, 2 out of scope, 1 without remote management">
+          <span class="rounded-[2px] bg-primary" style="flex:22"></span>
+          <span class="rounded-[2px] bg-neutral/40" style="flex:13"></span>
+          <span class="rounded-[2px] bg-danger" style="flex:2"></span>
+          <span class="rounded-[2px] bg-warning" style="flex:1"></span>
+        </div>
+        <div class="mt-2 flex items-center gap-1.5 whitespace-nowrap">
+          <span class="badge badge-outline h-6! bg-selection"><span class="size-2 rounded-[2px] bg-primary"></span>Will run <b class="num font-semibold">22</b></span>
+          <span class="badge badge-outline h-6!"><span class="size-2 rounded-[2px] bg-neutral/40"></span>Skipped <b class="num font-semibold">13</b><span class="font-normal text-muted-foreground">9 user signed in · 4 offline</span></span>
+          <span class="badge badge-outline h-6!"><span class="size-2 rounded-[2px] bg-danger"></span>Excluded, out of scope <b class="num font-semibold">2</b></span>
+          <span class="badge badge-outline h-6!"><span class="size-2 rounded-[2px] bg-warning"></span>Cannot run, no WinRM <b class="num font-semibold">1</b></span>
+          <span class="flex-1"></span>
+                    <span class="flex items-center gap-1 text-xs text-warning"><i data-icon="server" class="size-3!"></i>1 is a server</span>
+        </div>
+      </div>
+      <div class="toolbar shrink-0">
+        <div class="input-group w-52"><i data-icon="search"></i><span class="truncate text-subtle-foreground">Filter this list</span></div>
+        <div class="segmented"><span class="is-active">All 38</span><span>Will run 22</span><span>Not running 16</span><span>Needs attention 3</span></div>
+        <span class="flex-1"></span>
+        <button class="btn btn-ghost btn-sm"><i data-icon="plus"></i>Add hosts</button>
+        <button class="btn btn-ghost btn-sm"><i data-icon="file-down"></i>Export list</button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto bg-card" data-scroll>
+        <table class="tbl tbl-compact">
+          <thead><tr><th class="w-8"><span class="checkbox is-checked"><i data-icon="minus"></i></span></th><th>Computer</th><th>Observed</th><th>Remote mgmt</th><th>Scope</th><th>Signed-in user</th><th>If you confirm</th></tr></thead>
+          <tbody id="batch"></tbody>
+        </table>
+      </div>
+      <div class="flex shrink-0 items-center gap-3 border-t bg-card px-4 py-2.5">
+        <span class="truncate text-xs text-muted-foreground">Showing 18 of 38 · skipped and excluded hosts stay in the task record with the reason</span>
+        <span class="flex-1"></span>
+        <button class="btn btn-ghost" data-set-view="list">Cancel</button>
+        <button class="btn btn-outline"><i data-icon="arrow-left"></i>Back</button>
+        <button class="btn btn-primary" data-write data-open="risk">Continue with 22 computers<i data-icon="arrow-right"></i></button>
+      </div>
+    </div>
+  </div>
+</main>
+
+<!-- ============================ HIGH-RISK CONFIRMATION ============================ -->
+<div data-dialog="risk" hidden>
+  <div class="scrim" data-close></div>
+  <div class="dialog w-[580px]!">
+    <div class="dialog-header">
+      <div class="flex size-8 shrink-0 items-center justify-center rounded-md bg-danger-subtle text-danger"><i data-icon="triangle-alert"></i></div>
+      <div class="flex-1"><div class="dialog-title">Restart 22 computers in corp.example?</div><div class="text-muted-foreground">High-risk action · Q4 Red Team Exercise · ROE-2026-041</div></div>
+      <button class="btn btn-ghost btn-icon" data-close><i data-icon="x"></i></button>
+    </div>
+    <div class="dialog-body">
+      <div class="grid grid-cols-3 divide-x rounded-md border">
+        <div class="px-3 py-2"><div class="text-xs text-muted-foreground">Will restart</div><div class="text-xl font-semibold">22</div><div class="text-xs text-muted-foreground">21 workstations, 1 server</div></div>
+        <div class="px-3 py-2"><div class="text-xs text-muted-foreground">Not touched</div><div class="text-xl font-semibold">16</div><div class="text-xs text-muted-foreground">9 in use, 4 offline, 2 out of scope, 1 no WinRM</div></div>
+        <div class="px-3 py-2"><div class="text-xs text-muted-foreground">Order</div><div class="text-xl font-semibold">Canary first</div><div class="text-xs text-muted-foreground">1 host, then waves of 4</div></div>
+      </div>
+
+      <div class="mt-3 flex flex-col gap-1.5">
+        <div class="flex gap-2"><i data-icon="circle-alert" class="mt-0.5 size-3.5! shrink-0 text-danger"></i><span>Unsaved work on these computers is lost. <span class="mono">-Force</span> does not wait for applications to close.</span></div>
+        <div class="flex gap-2"><i data-icon="circle-alert" class="mt-0.5 size-3.5! shrink-0 text-danger"></i><span><span class="mono">SRV-APP-07</span> is a server. FinanceApp will be unavailable until it is back.</span></div>
+        <div class="flex gap-2"><i data-icon="info" class="mt-0.5 size-3.5! shrink-0 text-muted-foreground"></i><span>A restart cannot be undone or cancelled once a host has accepted it. Hosts not yet started can still be cancelled.</span></div>
+      </div>
+
+      <div class="mt-3">
+        <div class="field-label">Reason <span class="text-danger">*</span> <span class="font-normal text-muted-foreground">· stored in the audit record and shown to the approver</span></div>
+        <div class="input flex h-auto! items-start py-1.5">Apply KB5046617, pending reboot on finance pilot ring. Change CHG-2291.</div>
+      </div>
+      <div class="mt-3">
+        <div class="field-label">Type <span class="mono rounded-xs bg-muted px-1">restart 22</span> to confirm</div>
+        <div class="input mono flex items-center shadow-[0_0_0_3px_var(--ring)]">restart 2<span class="term-cursor h-4! bg-foreground!"></span></div>
+        <div class="mt-1 text-xs text-muted-foreground">Typing the count stops a stale selection from being confirmed by habit. Enter does nothing until it matches.</div>
+      </div>
+
+      <div class="callout callout-warning mt-3"><i data-icon="stamp"></i><div><b class="font-medium">This does not run yet.</b> Confirming sends it to m.chen or j.alvarez for approval. You cannot approve your own request, and the approval expires after 4 hours.</div></div>
+    </div>
+    <div class="dialog-footer">
+      <span class="text-xs whitespace-nowrap text-muted-foreground">Recorded as a.morgan · 28 Nov 14:07</span>
+      <span class="flex-1"></span>
+      <button class="btn btn-outline" data-close>Cancel</button>
+      <button class="btn btn-danger is-disabled" aria-disabled="true">Confirm and request approval</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var ic = function (name, cls) { return '<i data-icon="' + name + '"' + (cls ? ' class="' + cls + '"' : "") + "></i>"; };
+  var $ = function (id) { return document.getElementById(id); };
+  var agent = '<span class="badge badge-agent">' + ic("bot") + "claude-desktop</span>";
+
+  /* ---- queue ---- */
+  var st = {
+    run: '<span class="badge badge-info">' + ic("loader") + "Running</span>",
+    queued: '<span class="badge">' + ic("clock") + "Queued</span>",
+    held: '<span class="badge badge-warning">' + ic("hourglass") + "Needs approval</span>",
+    ok: '<span class="badge badge-success">' + ic("check") + "Succeeded</span>",
+    part: '<span class="badge badge-warning">' + ic("triangle-alert") + "Partial</span>",
+    fail: '<span class="badge badge-danger">' + ic("x") + "Failed</span>",
+    cancel: '<span class="badge">' + ic("ban") + "Cancelled</span>",
+  };
+  var bar = function (ok, bad, run, rest) {
+    var seg = function (n, cls) { return n ? '<span class="rounded-[1px] ' + cls + '" style="flex:' + n + '"></span>' : ""; };
+    return '<span class="flex h-1.5 gap-px">' + seg(ok, "bg-success") + seg(bad, "bg-danger") + seg(run, "bg-info") + seg(rest, "bg-neutral/30") + "</span>";
+  };
+  var q = [
+    ["run", "T-2291", "Restart service <span class='mono'>Spooler</span>", "WinRM · Workstations / Finance", [21, 2, 4, 11], "21 of 38 · 2 failed", "a.morgan", "14:04", 1],
+    ["run", "T-2290", "Collect installed hotfixes", "WinRM · read only · 3 OUs", [112, 0, 8, 26], "112 of 146", "a.morgan", "13:57"],
+    ["queued", "T-2292", "Probe reachability, all domains", "ICMP + TCP · scheduled every 15 min", [0, 0, 0, 1], "1,284 hosts", "Scheduled", "next"],
+    ["held", "T-2289", "Disable 12 stale computer accounts", "LDAP modify · corp.example", [0, 0, 0, 1], "12 objects", agent, "13:48"],
+    ["ok", "T-2288", "Query local administrators", "WinRM · read only", [38, 0, 0, 0], "38 of 38", "m.chen", "13:35"],
+    ["part", "T-2287", "Set service <span class='mono'>RemoteRegistry</span> to Disabled", "WinRM · Servers / App", [9, 3, 0, 0], "9 of 12 · 3 failed", "m.chen", "12:58"],
+    ["fail", "T-2286", "Export OU tree to LDIF", "LDAP · lab.example · bind failed", [0, 1, 0, 0], "0 of 1", "a.morgan", "12:21"],
+    ["cancel", "T-2285", "Run script <span class='mono'>Get-BitLockerStatus.ps1</span>", "WinRM · cancelled after 14 hosts", [14, 0, 0, 30], "14 of 44", "a.morgan", "11:40"],
+    ["ok", "T-2284", "Move 6 computers to <span class='mono'>OU=Finance</span>", "LDAP modify · corp.example", [6, 0, 0, 0], "6 of 6", "m.chen", "10:12"],
+  ];
+  $("queue").innerHTML = q.map(function (t) {
+    return '<tr class="' + (t[8] ? "is-selected" : "") + '"><td>' + st[t[0]] + '</td><td class="max-w-0 w-full"><div class="flex items-center gap-2"><span class="mono text-xs text-muted-foreground">' + t[1] + '</span><span class="truncate font-medium">' + t[2] + '</span></div><div class="truncate text-xs text-muted-foreground">' + t[3] + "</div></td><td>" + bar.apply(null, t[4]) + '<div class="num mt-1 text-xs whitespace-nowrap text-muted-foreground">' + t[5] + '</div></td><td class="whitespace-nowrap">' + t[6] + '</td><td class="num text-right whitespace-nowrap text-muted-foreground">' + t[7] + "</td></tr>";
+  }).join("");
+
+  /* ---- targets of the selected task ---- */
+  var ts = {
+    ok: '<span class="flex items-center gap-1.5">' + ic("check", "size-3.5! text-success") + "Succeeded</span>",
+    run: '<span class="flex items-center gap-1.5 text-info">' + ic("loader", "size-3.5!") + "Running</span>",
+    fail: '<span class="flex items-center gap-1.5 text-danger">' + ic("x", "size-3.5!") + "Failed</span>",
+    queued: '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("clock", "size-3.5!") + "Queued</span>",
+    skip: '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("skip-forward", "size-3.5!") + "Skipped</span>",
+  };
+  var tg = [
+    ["FIN-WS-0147", "run", "Restarting Spooler…", "6 s", 1],
+    ["FIN-WS-0148", "run", "Connecting", "2 s"],
+    ["FIN-WS-0151", "run", "Waiting for service to report Running", "9 s"],
+    ["FIN-WS-0152", "run", "Connecting", "1 s"],
+    ["FIN-WS-0139", "fail", "Access is denied (0x80070005)", "1.2 s"],
+    ["FIN-WS-0144", "fail", "Service did not start within 30 s, exit 1067", "31 s"],
+    ["FIN-WS-0142", "ok", "Running · PID 3044", "1.8 s"],
+    ["FIN-WS-0141", "ok", "Running · PID 2980", "2.1 s"],
+    ["FIN-WS-0140", "ok", "Running · PID 3112", "1.6 s"],
+    ["FIN-WS-0143", "skip", "Offline when the task started", "—"],
+    ["FIN-WS-0153", "queued", "Wave 6", "—"],
+    ["FIN-WS-0154", "queued", "Wave 6", "—"],
+  ];
+  $("targets").innerHTML = tg.map(function (t) {
+    return '<tr class="' + (t[4] ? "is-selected" : "") + '"><td class="w-[112px]"><span class="mono font-medium">' + t[0] + '</span></td><td class="w-[104px]">' + ts[t[1]] + '</td><td class="max-w-0 w-full truncate ' + (t[1] === "fail" ? "text-danger" : "text-muted-foreground") + '">' + t[2] + '</td><td class="num text-right whitespace-nowrap text-muted-foreground">' + t[3] + '</td><td class="w-7">' + (t[1] === "fail" ? ic("rotate-cw", "size-3.5! text-muted-foreground") : "") + "</td></tr>";
+  }).join("");
+
+  var c = function (cls, t) { return '<span class="text-term-' + cls + '">' + t + "</span>"; };
+  $("output").innerHTML = [
+    c("muted", "14:06:31.204 ") + c("blue", "[FIN-WS-0147]") + " connect WinRM https://fin-ws-0147.corp.example:5986 · Kerberos",
+    c("muted", "14:06:31.611 ") + c("blue", "[FIN-WS-0147]") + " session open, shell " + c("muted", "5A1C-88E0"),
+    c("muted", "14:06:31.640 ") + c("blue", "[FIN-WS-0147]") + " " + c("yellow", "PS&gt;") + " Restart-Service -Name Spooler -Force -PassThru",
+    c("muted", "14:06:32.118 ") + c("blue", "[FIN-WS-0147]") + " WARNING: Waiting for service 'Print Spooler (Spooler)' to stop...",
+    c("muted", "14:06:34.502 ") + c("blue", "[FIN-WS-0147]") + " WARNING: Waiting for service 'Print Spooler (Spooler)' to start...",
+    c("muted", "14:06:35.090 ") + c("red", "[FIN-WS-0144]") + " " + c("red", "Restart-Service : Service 'Print Spooler (Spooler)' cannot be started due to the following error:"),
+    c("muted", "14:06:35.090 ") + c("red", "[FIN-WS-0144]") + " " + c("red", "Cannot start service Spooler on computer '.'. exit 1067") + c("muted", "  → marked failed, 2 of 5 allowed"),
+    c("muted", "14:06:36.774 ") + c("blue", "[FIN-WS-0147]") + " Status   Name      DisplayName",
+    c("muted", "14:06:36.774 ") + c("blue", "[FIN-WS-0147]") + " " + c("green", "Running") + "  Spooler   Print Spooler",
+    c("muted", "14:06:36.801 ") + c("blue", "[FIN-WS-0147]") + " exit 0 · verifying" + '<span class="term-cursor"></span>',
+  ].join("\n");
+
+  /* ---- approval targets ---- */
+  var at = [
+    ["FIN-WS-0098", "Finance", "211 d ago", "dir", "", 1],
+    ["FIN-WS-0101", "Finance", "3 d ago", "on", "Logged on since proposed", 0, "warn"],
+    ["FIN-WS-0104", "Finance", "198 d ago", "dir", "", 1],
+    ["HR-WS-0031", "HR", "240 d ago", "dir", "", 1],
+    ["HR-WS-0044", "HR", "187 d ago", "off", "", 1],
+    ["ENG-WS-0212", "Engineering", "402 d ago", "dir", "", 1],
+    ["ENG-WS-0219", "Engineering", "196 d ago", "dir", "Now in Wks-Kiosk-Exempt", 0, "warn"],
+    ["KIOSK-07", "Kiosks", "365 d ago", "dir", "", 1],
+  ];
+  var obs = { dir: '<span class="flex items-center gap-1.5 text-muted-foreground"><span class="dot dot-hollow"></span>Directory only</span>', on: '<span class="flex items-center gap-1.5"><span class="dot dot-success"></span>Online</span>', off: '<span class="flex items-center gap-1.5 text-muted-foreground"><span class="dot"></span>Offline</span>' };
+  $("apptargets").innerHTML = at.map(function (a) {
+    return "<tr><td><span class=\"checkbox" + (a[5] ? " is-checked" : "") + '">' + (a[5] ? ic("check") : "") + '</span></td><td class="mono font-medium">' + a[0] + '</td><td class="num ' + (a[6] ? "font-medium text-warning" : "text-muted-foreground") + '">' + a[2] + "</td><td>" + obs[a[3]] + '</td><td class="' + (a[6] ? "text-warning" : "text-muted-foreground") + '">' + (a[6] ? '<span class="flex items-center gap-1.5">' + ic("triangle-alert", "size-3.5!") + a[4] + "</span>" : "—") + "</td></tr>";
+  }).join("") + '<tr><td></td><td colspan="4" class="text-muted-foreground">4 more, all selected</td></tr>';
+
+  /* ---- batch target list ---- */
+  var on = function (ms) { return '<span class="flex items-center gap-1.5"><span class="dot dot-success"></span>Online <span class="num text-muted-foreground">' + ms + " ms</span></span>"; };
+  var off = function (ago) { return '<span class="flex items-center gap-1.5 text-muted-foreground"><span class="dot"></span>Offline · ' + ago + "</span>"; };
+  var dironly = '<span class="flex items-center gap-1.5 text-muted-foreground"><span class="dot dot-hollow"></span>Directory only</span>';
+  var winrm = '<span class="flex items-center gap-1.5"><span class="dot dot-success"></span>WinRM</span>';
+  var nowinrm = '<span class="flex items-center gap-1.5 text-warning">' + ic("triangle-alert", "size-3.5!") + "5985/5986 closed</span>";
+  var unk = '<span class="flex items-center gap-1.5 text-muted-foreground"><span class="dot dot-hollow"></span>Unknown</span>';
+  var inscope = '<span class="flex items-center gap-1.5">' + ic("shield-check", "size-3.5! text-success") + "In scope</span>";
+  var outscope = '<span class="flex items-center gap-1.5 text-danger">' + ic("shield-x", "size-3.5!") + "Out of scope</span>";
+  var will = '<span class="flex items-center gap-1.5">' + ic("play", "size-3.5! text-primary") + "Restart</span>";
+  var canary = '<span class="flex items-center gap-1.5">' + ic("play", "size-3.5! text-primary") + 'Restart <span class="tag">canary</span></span>';
+  var skipUser = '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("skip-forward", "size-3.5!") + "Skip · in use</span>";
+  var skipOff = '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("skip-forward", "size-3.5!") + "Skip · offline</span>";
+  var excl = '<span class="flex items-center gap-1.5 text-danger">' + ic("ban", "size-3.5!") + "Excluded</span>";
+  var cant = '<span class="flex items-center gap-1.5 text-warning">' + ic("circle-slash", "size-3.5!") + "Cannot run</span>";
+  var user = function (u, idle) { return '<span class="flex items-center gap-1.5">' + ic("user-round", "size-3.5! text-warning") + '<span class="mono">' + u + '</span><span class="text-muted-foreground">' + idle + "</span></span>"; };
+  var none = '<span class="text-subtle-foreground">—</span>';
+  var rows = [
+    [1, "FIN-WS-0140", "", on(2), winrm, inscope, none, canary],
+    [1, "FIN-WS-0141", "", on(3), winrm, inscope, none, will],
+    [1, "FIN-WS-0142", "", on(3), winrm, inscope, user("d.whitfield", "active"), skipUser, "warn"],
+    [0, "FIN-WS-0143", "", off("2 d"), unk, inscope, none, skipOff, "mute"],
+    [1, "FIN-WS-0144", "", on(4), winrm, inscope, none, will],
+    [1, "FIN-WS-0145", "", on(2), winrm, inscope, user("r.osei", "idle 3 h"), skipUser, "warn"],
+    [0, "FIN-WS-0146", "", on(6), nowinrm, inscope, none, cant, "warn"],
+    [1, "FIN-WS-0147", "", on(3), winrm, inscope, none, will],
+    [1, "FIN-WS-0148", "", on(5), winrm, inscope, none, will],
+    [0, "FIN-WS-0150", "", dironly, unk, inscope, none, skipOff, "mute"],
+    [1, "FIN-WS-0151", "", on(2), winrm, inscope, none, will],
+    [0, "FIN-LT-0007", "", on(41), winrm, outscope, none, excl, "bad"],
+    [0, "FIN-LT-0012", "", off("6 h"), unk, outscope, none, excl, "bad"],
+    [1, "FIN-WS-0152", "", on(3), winrm, inscope, none, will],
+    [1, "SRV-APP-07", " <span class='tag'>server</span>", on(1), winrm, inscope, none, will, "warn"],
+    [1, "FIN-WS-0153", "", on(4), winrm, inscope, none, will],
+    [0, "FIN-WS-0149", " <span class='tag'>account disabled</span>", off("31 d"), unk, inscope, none, skipOff, "mute"],
+    [1, "FIN-WS-0154", "", on(2), winrm, inscope, none, will],
+  ];
+  $("batch").innerHTML = rows.map(function (r) {
+    var locked = r[8] === "bad";
+    var box = locked ? '<span class="checkbox opacity-40"></span>' : '<span class="checkbox' + (r[0] ? " is-checked" : "") + '">' + (r[0] ? ic("check") : "") + "</span>";
+    return '<tr class="' + (r[8] === "mute" || locked ? "bg-sunken/60" : "") + '"><td>' + box + '</td><td><span class="mono font-medium' + (r[8] === "mute" || locked ? " text-muted-foreground" : "") + '">' + r[1] + '</span>' + r[2] + "</td><td>" + r[3] + "</td><td>" + r[4] + "</td><td>" + r[5] + "</td><td>" + r[6] + '</td><td class="whitespace-nowrap">' + r[7] + "</td></tr>";
+  }).join("");
+})();
+</script>
+<script src="assets/icons.js"></script>
+<script src="assets/shell.js"></script>
+</body>
+</html>
