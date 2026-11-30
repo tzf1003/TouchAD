@@ -361,14 +361,14 @@ type Dialer interface {
 
 1. **AP-REQ 带 `mutual-required`**（Windows Server 2022 要求；原 `mutualGSSClient` 的职责）。
 2. **TLS channel binding（`tls-server-end-point`，RFC 5929）。** LDAPS 与 StartTLS 上，取握手后服务器**叶证书**，算 `"tls-server-end-point:" + hash(证书 DER)`（哈希取证书签名算法所用的那个，MD5/SHA-1 升为 SHA-256），再按 RFC 4121 §4.1.1.2 算 `Bnd = MD5(五个小端 uint32{0,0,0,0,len} ‖ 应用数据)`，放进 AP-REQ 认证器的 GSS 校验和。纯 Go（gokrb5），全平台，无 cgo。**取不到通道绑定（叶证书签名算法没有哈希，如 Ed25519；或 TLS 会话没有对端证书）即失败**（`ldap.kerberos.channel_binding_unavailable`），不回退成「不带通道绑定」——静默降级会让「域控要求通道绑定」的失败变成不可见的安全差异。始终发送通道绑定是安全的：域控 `LdapEnforceChannelBinding=0` 时忽略它。明文连接（仅在显式允许明文绑定时才会走到 Kerberos）没有 TLS 证书，不带通道绑定。
-3. **校验 AP-REP**（RFC 4120 §3.2.5）：服务器的应答必须能用服务票据的会话密钥解开，且其中的 `ctime`/`cusec` 与我们发出的认证器一致；没有应答、解不开、或不一致都使绑定失败（`ldap.kerberos.ap_rep_invalid`），并且不会进入 SASL 最后一步。go-ldap 与 gokrb5 的 `Client` 只解密 AP-REP、不比对（#51 实测时已记录），此前 TLS 上的 Kerberos 对服务端的身份证明实际只靠 TLS 证书校验；现在 Kerberos 层面的双向认证是有效的，两层互为补充。
+3. **校验 AP-REP**（RFC 4120 §3.2.5）：服务器的应答必须能用服务票据的会话密钥解开，且其中的 `ctime`/`cusec` 与我们发出的认证器一致；没有应答、解不开、或不一致都使绑定失败（`ldap.kerberos.ap_rep_invalid`），并且不会进入 SASL 最后一步；最后一步里服务器 wrap 令牌的完整性校验失败同样归为 `ap_rep_invalid`（服务器没能证明持有会话密钥）。go-ldap 与 gokrb5 的 `Client` 只解密 AP-REP、不比对（#51 实测时已记录），此前 TLS 上的 Kerberos 对服务端的身份证明实际只靠 TLS 证书校验；现在 Kerberos 层面的双向认证是有效的，两层互为补充。
 
 go-ldap v3 的能力边界（对照 v3 源码）：
 
 - **没有 SASL 安全层。** `NegotiateSaslAuth` 固定协商「无安全层」（`bind.go` 注释：`SASL security layers are not supported currently`）。我们的 `Initiator` 同样只协商无安全层。
 - **NTLM。** `NTLMBind` 没有 channel binding，也没有签名/封装；另有以 NT 哈希认证的 `NTLMBindWithHash`（禁用，见规则 4）。
 
-**Windows SSPI（`AuthKerberosSSPI`，#21，协议层已实现、未接入界面）。** Windows 加域机上，`ldapx` 可以用当前登录用户的凭据经 SSPI 做 Kerberos：`gssapi.NewSSPIClientWithChannelBinding(叶证书)`，由 SSPI 自己完成 AP-REQ/AP-REP 校验与通道绑定，选「无安全层」。限制：只能用**当前登录用户**的凭据，不能用操作员在 TouchAD 里保存的其他账号；仅 Windows 构建可用，其他平台返回 `ldap.kerberos.sspi_unsupported`；同样遵守明文拒绝规则（规则 1）。尚未接入域服务、存储与界面（需要放宽 `domains.auth_type` 的 CHECK、做 Windows 专属的界面项、并明确 Guard/审计里「操作员身份」与「当前登录用户」的关系），见 §14 待决项。
+**Windows SSPI（`AuthKerberosSSPI`，#21，协议层已实现、未接入界面）。** Windows 加域机上，`ldapx` 可以用当前登录用户的凭据经 SSPI 做 Kerberos：`gssapi.NewSSPIClientWithChannelBinding(叶证书)`，由 SSPI 自己完成 AP-REQ/AP-REP 校验与通道绑定，选「无安全层」。取不到通道绑定（叶证书的签名算法没有哈希，如 Ed25519）时先于 SSPI 调用失败为 `ldap.kerberos.channel_binding_unavailable`，不与 SSPI 自身的 `sspi_failed` 混淆；凭据句柄随 `DeleteSecContext` 一并释放，每次 Dial 不泄漏。限制：只能用**当前登录用户**的凭据，不能用操作员在 TouchAD 里保存的其他账号；仅 Windows 构建可用，其他平台返回 `ldap.kerberos.sspi_unsupported`；同样遵守明文拒绝规则（规则 1）。尚未接入域服务、存储与界面（需要放宽 `domains.auth_type` 的 CHECK、做 Windows 专属的界面项、并明确 Guard/审计里「操作员身份」与「当前登录用户」的关系），见 §14 待决项。
 
 支持矩阵：
 

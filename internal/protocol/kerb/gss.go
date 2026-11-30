@@ -80,6 +80,8 @@ var _ interface {
 
 // DeleteSecContext 销毁会话密钥。
 func (c *Initiator) DeleteSecContext() error {
+	clear(c.ekey.KeyValue)
+	clear(c.subkey.KeyValue)
 	c.ekey, c.subkey = types.EncryptionKey{}, types.EncryptionKey{}
 	c.sentAuth, c.apRepChecked = false, false
 	return nil
@@ -164,6 +166,9 @@ func (c *Initiator) verifyAPRep(input []byte) error {
 	if !tok.IsAPRep() {
 		return &APRepError{Reason: "server reply is not an AP-REP"}
 	}
+	if tok.APRep.EncPart.EType != c.ekey.KeyType {
+		return &APRepError{Reason: fmt.Sprintf("AP-REP etype %d differs from the service session key etype %d", tok.APRep.EncPart.EType, c.ekey.KeyType)}
+	}
 	plain, err := crypto.DecryptEncPart(tok.APRep.EncPart, c.ekey, keyusage.AP_REP_ENCPART)
 	if err != nil {
 		return &APRepError{Reason: "cannot decrypt AP-REP with the service session key: " + err.Error()}
@@ -186,25 +191,27 @@ func (c *Initiator) NegotiateSaslAuth(input []byte, authzid string) ([]byte, err
 	if !c.apRepChecked {
 		return nil, &APRepError{Reason: "SASL negotiation attempted before the AP-REP was verified"}
 	}
+	// 下面任何一步失败都意味着服务器没能证明自己持有会话密钥（双向认证/完整性失败），与 AP-REP 校验失败同类。
+	bad := func(format string, a ...any) error { return &APRepError{Reason: fmt.Sprintf(format, a...)} }
 	var wt gssapi.WrapToken
 	if err := goldapgss.UnmarshalWrapToken(&wt, input, true); err != nil {
-		return nil, err
+		return nil, bad("malformed server wrap token: %v", err)
 	}
 	if wt.Flags&0b1 == 0 {
-		return nil, errors.New("got a wrap token that is not from the server")
+		return nil, bad("got a wrap token that is not from the server")
 	}
 	key := c.ekey
 	if wt.Flags&0b100 != 0 {
 		if len(c.subkey.KeyValue) == 0 {
-			return nil, errors.New("server used the acceptor subkey but sent none in the AP-REP")
+			return nil, bad("server used the acceptor subkey but sent none in the AP-REP")
 		}
 		key = c.subkey
 	}
 	if _, err := wt.Verify(key, keyusage.GSSAPI_ACCEPTOR_SEAL); err != nil {
-		return nil, err
+		return nil, bad("server wrap token integrity check failed: %v", err)
 	}
 	if len(wt.Payload) != 4 {
-		return nil, errors.New("server sent a bad final token for the SASL GSSAPI handshake")
+		return nil, bad("server sent a bad final token for the SASL GSSAPI handshake")
 	}
 	// 绝不要安全层：安全层位掩码 0、最大缓冲 0。
 	payload := append([]byte{0, 0, 0, 0}, authzid...)
@@ -212,7 +219,8 @@ func (c *Initiator) NegotiateSaslAuth(input []byte, authzid string) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	out := &gssapi.WrapToken{Flags: 0b100, EC: uint16(et.GetHMACBitLength() / 8), SndSeqNum: 1, Payload: payload}
+	out := &gssapi.WrapToken{Flags: wt.Flags & 0b100, // 只在确实用了接受方子密钥时置位（RFC 4121 §4.2.2）
+		EC: uint16(et.GetHMACBitLength() / 8), SndSeqNum: 1, Payload: payload}
 	if err := out.SetCheckSum(key, keyusage.GSSAPI_INITIATOR_SEAL); err != nil {
 		return nil, err
 	}
@@ -225,7 +233,7 @@ func ClassifyAPRep(err error) *diag.Error {
 	if !errors.As(err, &ae) {
 		return nil
 	}
-	return diag.New(diag.StageBind, CodeAPRepInvalid, "域控回的 Kerberos 应答（AP-REP）校验失败，未能确认对端身份，已中止绑定",
+	return diag.New(diag.StageBind, CodeAPRepInvalid, "域控的 Kerberos 双向认证校验失败（AP-REP 或最后一步的完整性校验），未能确认对端身份，已中止绑定",
 		"可能是中间人或被篡改的响应，也可能是服务票据与服务器不匹配；核对 SPN 与主机名，必要时联系域管理员", false, err)
 }
 

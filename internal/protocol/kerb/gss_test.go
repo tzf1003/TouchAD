@@ -1,17 +1,22 @@
 package kerb
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
-	"crypto/md5"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
+	"hash"
 	"math/big"
+	"os"
 	"testing"
 	"time"
 
@@ -263,24 +268,44 @@ func TestNegotiateSaslAuthSelectsNoSecurityLayer(t *testing.T) {
 	tok2, _, _ := c2.InitSecContext("ldap/x", nil)
 	_, a2 := parseAPReq(t, k, tok2)
 	_, _, _ = c2.InitSecContext("ldap/x", apRepToken(t, k.key, a2.CTime, a2.Cusec, nil))
-	if _, err := c2.NegotiateSaslAuth(sb, ""); err == nil {
-		t.Error("被篡改的服务器令牌必须被拒绝")
+	_, err = c2.NegotiateSaslAuth(sb, "")
+	var ae *APRepError
+	if !errors.As(err, &ae) {
+		t.Errorf("被篡改的服务器令牌必须被拒绝，且归为双向认证/完整性失败（*APRepError）：%v", err)
+	}
+	if d := ClassifyAPRep(err); d == nil || d.Code != CodeAPRepInvalid {
+		t.Errorf("诊断码不符：%+v", d)
 	}
 }
 
-func TestBndKnownVector(t *testing.T) {
-	// 空应用数据：MD5(20 个零字节 + 长度 0) = MD5(24 零字节？不：结构只有 5 个 LE32 字段共 20 字节)。
-	got := Bnd(nil)
-	// 与独立实现交叉校验：用手工拼装的结构再算一次。
-	buf := make([]byte, 20)
-	if want := md5sum(buf); got != want {
-		t.Errorf("Bnd(nil) = %x，期望 %x", got, want)
+// 外部已知向量：testdata 里是靶场 LDAPS 的叶证书（公开的测试证书，不含私钥，签名算法 sha256WithRSA）。
+// 期望值由独立实现（Python hashlib/struct，按 RFC 5929 §4.1 与 RFC 4121 §4.1.1.2 / MIT krb5 的公式）算出，
+// 并经评审人在同一张证书上独立复算一致，不是把被测代码的公式再抄一遍：
+//
+//	sha256(DER) = b75e9748…230a16
+//	Bnd         = md5(LE32{0,0,0,0,len(app)} ‖ app) = bb44fe1e11459184ea2e4900036cbc50
+func TestChannelBindingExternalVector(t *testing.T) {
+	pemBytes, err := os.ReadFile("testdata/lab-leaf-sha256rsa.crt")
+	if err != nil {
+		t.Fatal(err)
 	}
-	app := []byte("tls-server-end-point:abc")
-	buf = make([]byte, 20)
-	binary.LittleEndian.PutUint32(buf[16:], uint32(len(app)))
-	if want := md5sum(append(buf, app...)); Bnd(app) != want {
-		t.Error("Bnd 的结构拼装不符 RFC 4121 §4.1.1.2 / SEC_CHANNEL_BINDINGS")
+	blk, _ := pem.Decode(pemBytes)
+	cert, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := TLSServerEndPoint(cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantHash = "b75e974864af1087d863006d0c77eba65fb3ca90b22c25426074045527230a16"
+	if got := hex.EncodeToString(app[len("tls-server-end-point:"):]); got != wantHash {
+		t.Errorf("证书哈希 = %s，期望 %s", got, wantHash)
+	}
+	const wantBnd = "bb44fe1e11459184ea2e4900036cbc50"
+	b := Bnd(app)
+	if got := hex.EncodeToString(b[:]); got != wantBnd {
+		t.Errorf("Bnd = %s，期望 %s", got, wantBnd)
 	}
 }
 
@@ -302,20 +327,57 @@ func selfSigned(t *testing.T, alg x509.SignatureAlgorithm) *x509.Certificate {
 	return c
 }
 
-func TestTLSServerEndPoint(t *testing.T) {
+// TLSServerEndPoint 只看 Raw 与 SignatureAlgorithm（Go 无法签出 MD5/SHA-1 证书，所以直接构造）。
+// 期望的哈希算法按 RFC 5929 §4.1：MD5/SHA-1 提升为 SHA-256，其余沿用签名所用的哈希。
+func TestTLSServerEndPointHashSelection(t *testing.T) {
+	raw := []byte("fake-der-bytes")
+	h := func(f func() hash.Hash) []byte { x := f(); x.Write(raw); return x.Sum(nil) }
+	cases := []struct {
+		alg  x509.SignatureAlgorithm
+		want []byte
+	}{
+		{x509.MD5WithRSA, h(sha256.New)},
+		{x509.SHA1WithRSA, h(sha256.New)},
+		{x509.ECDSAWithSHA1, h(sha256.New)},
+		{x509.DSAWithSHA1, h(sha256.New)},
+		{x509.SHA256WithRSA, h(sha256.New)},
+		{x509.SHA256WithRSAPSS, h(sha256.New)},
+		{x509.ECDSAWithSHA256, h(sha256.New)},
+		{x509.SHA384WithRSA, h(sha512.New384)},
+		{x509.SHA384WithRSAPSS, h(sha512.New384)},
+		{x509.ECDSAWithSHA384, h(sha512.New384)},
+		{x509.SHA512WithRSA, h(sha512.New)},
+		{x509.SHA512WithRSAPSS, h(sha512.New)},
+		{x509.ECDSAWithSHA512, h(sha512.New)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.alg.String(), func(t *testing.T) {
+			got, err := TLSServerEndPoint(&x509.Certificate{Raw: raw, SignatureAlgorithm: tc.alg})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := append([]byte("tls-server-end-point:"), tc.want...); !bytes.Equal(got, want) {
+				t.Errorf("%s：得到 %x，期望 %x", tc.alg, got, want)
+			}
+		})
+	}
+	for _, alg := range []x509.SignatureAlgorithm{x509.UnknownSignatureAlgorithm, x509.PureEd25519, x509.MD2WithRSA} {
+		if _, err := TLSServerEndPoint(&x509.Certificate{Raw: raw, SignatureAlgorithm: alg}); !errors.Is(err, ErrNoChannelBinding) {
+			t.Errorf("%s 没有可用哈希，应失败：%v", alg, err)
+		}
+	}
+}
+
+// 真证书（ECDSA P-384 / SHA-384）端到端：哈希覆盖整张 DER。
+func TestTLSServerEndPointRealCert(t *testing.T) {
 	c := selfSigned(t, x509.ECDSAWithSHA384)
 	got, err := TLSServerEndPoint(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got[:21]) != "tls-server-end-point:" || len(got) != 21+48 {
-		t.Fatalf("SHA-384 证书应得 48 字节哈希：len=%d", len(got))
-	}
-	c = selfSigned(t, x509.ECDSAWithSHA256)
-	got, _ = TLSServerEndPoint(c)
-	sum := sha256.Sum256(c.Raw)
-	if string(got[21:]) != string(sum[:]) {
-		t.Error("SHA-256 哈希应覆盖整张证书 DER")
+	sum := sha512.Sum384(c.Raw)
+	if want := append([]byte("tls-server-end-point:"), sum[:]...); !bytes.Equal(got, want) {
+		t.Errorf("得到 %x，期望 %x", got, want)
 	}
 }
 
@@ -334,5 +396,3 @@ func TestTLSServerEndPointNoHash(t *testing.T) {
 		t.Fatalf("无证书应失败：%v", err)
 	}
 }
-
-func md5sum(b []byte) [16]byte { return md5.Sum(b) } //nolint:gosec // 与实现交叉校验

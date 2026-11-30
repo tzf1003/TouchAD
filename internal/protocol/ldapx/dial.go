@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -114,7 +115,8 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 		if auth.Kind == AuthKerberosSSPI {
 			// SSPI 用当前 Windows 登录身份：没有口令，也没有我们自己的 TGT 阶段，票据由系统取。
 			report.Report(diag.OK(diag.StageKerberos, 0, "使用当前 Windows 登录身份（SSPI）"))
-			gc, cbe = newSSPIInitiator(lc, secure)
+			st, hasTLS := lc.TLSConnectionState()
+			gc, cbe = newSSPIInitiator(st, hasTLS, secure)
 		} else {
 			sess, kerr := kerb.Login(ctx, kerb.Config{Realm: auth.Realm, Username: auth.Username, Password: auth.Password,
 				KDCs: auth.KDCs, Resolver: d.Resolver, Timeout: ep.timeout()}, report)
@@ -123,7 +125,8 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 			}
 			c.krb = sess
 			start = time.Now()
-			gc, cbe = newKerberosInitiator(sess.Client, lc, secure)
+			st, hasTLS := lc.TLSConnectionState()
+			gc, cbe = newKerberosInitiator(sess.Client, st, hasTLS, secure)
 		}
 		if cbe != nil {
 			c.Close()
@@ -218,20 +221,39 @@ func classifyGSSAPI(err error, realm string) *diag.Error {
 // newKerberosInitiator 创建 GSSAPI 发起方。TLS 连接（LDAPS/StartTLS）上必须带 tls-server-end-point 通道绑定：
 // 取不到就直接失败，不退回成「不带通道绑定」——那会让「域控要求通道绑定时才失败」变成静默降级（见 ARCHITECTURE.md §6.2）。
 // 明文连接（仅在显式允许明文绑定时才会走到这里）没有 TLS 证书，不带通道绑定。
-func newKerberosInitiator(cl *client.Client, lc *goldap.Conn, secure bool) (goldap.GSSAPIClient, *diag.Error) {
-	if !secure {
-		return kerb.NewInitiator(cl, nil), nil
+func newKerberosInitiator(cl *client.Client, st tls.ConnectionState, hasTLS, secure bool) (goldap.GSSAPIClient, *diag.Error) {
+	cb, e := tlsChannelBinding(st, hasTLS, secure)
+	if e != nil {
+		return nil, e
 	}
-	st, ok := lc.TLSConnectionState()
-	if !ok || len(st.PeerCertificates) == 0 {
+	return kerb.NewInitiator(cl, cb), nil
+}
+
+// tlsChannelBinding 取 TLS 连接的 tls-server-end-point 通道绑定（RFC 5929，对服务器叶证书）。
+// 明文连接返回 (nil, nil)；TLS 连接上拿不到对端证书、或证书签名算法没有可用哈希（如 Ed25519），一律失败，不回退。
+// Kerberos（gokrb5）与 SSPI 两条路径共用，保证两处的失败分类一致。
+func tlsChannelBinding(st tls.ConnectionState, hasTLS, secure bool) ([]byte, *diag.Error) {
+	if !secure {
+		return nil, nil
+	}
+	if !hasTLS || len(st.PeerCertificates) == 0 {
 		return nil, kerb.ChannelBindingUnavailable(errors.New("TLS session has no peer certificate"))
 	}
 	cb, err := kerb.TLSServerEndPoint(st.PeerCertificates[0])
 	if err != nil {
 		return nil, kerb.ChannelBindingUnavailable(err)
 	}
-	return kerb.NewInitiator(cl, cb), nil
+	return cb, nil
 }
+
+// closeOnDelete 让 go-ldap 在 GSSAPIBind 结束时 defer 的 DeleteSecContext 同时释放底层资源（SSPI 凭据句柄）：
+// go-ldap 只调 DeleteSecContext，不会调 SSPIClient.Close，否则每次 Dial 泄漏一个凭据句柄。
+type closeOnDelete struct {
+	goldap.GSSAPIClient
+	io.Closer
+}
+
+func (c closeOnDelete) DeleteSecContext() error { return c.Closer.Close() }
 
 func asDiag(err error, stage diag.Stage) *diag.Error {
 	if e, ok := diag.As(err); ok {

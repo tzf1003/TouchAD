@@ -3,9 +3,16 @@ package ldapx
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"runtime"
 	"strconv"
@@ -14,6 +21,9 @@ import (
 	"time"
 
 	ber "github.com/go-asn1-ber/asn1-ber"
+	goldap "github.com/go-ldap/ldap/v3"
+	"github.com/jcmturner/gokrb5/v8/client"
+	krbconfig "github.com/jcmturner/gokrb5/v8/config"
 
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/kerb"
@@ -351,7 +361,7 @@ func TestKerberosSSPIUnsupportedOffWindows(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 上走真实 SSPI，见 winlab 测试")
 	}
-	_, e := newSSPIInitiator(nil, true)
+	_, e := newSSPIInitiator(tls.ConnectionState{}, false, true)
 	if e == nil || e.Code != kerb.CodeSSPIUnsupported {
 		t.Fatalf("期望 %s，得到 %+v", kerb.CodeSSPIUnsupported, e)
 	}
@@ -361,5 +371,100 @@ func TestKerberosSSPIRequiresFQDN(t *testing.T) {
 	_, err := NetDialer{}.Dial(context.Background(), Endpoint{Host: "10.0.0.5", Transport: TransportLDAPS}, Auth{Kind: AuthKerberosSSPI}, nil)
 	if code(err) != "ldap.kerberos.host_must_be_fqdn" {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// 通道绑定预检：TLS 连接上取不到就失败（fail-closed），明文不带；两条路径（gokrb5/SSPI）共用这一处。
+func TestTLSChannelBindingFailClosed(t *testing.T) {
+	ed := func() *x509.Certificate {
+		_, priv, _ := ed25519.GenerateKey(rand.Reader)
+		tpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ed"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+		der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, priv.Public(), priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := x509.ParseCertificate(der)
+		return c
+	}()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "ok"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	good, _ := x509.ParseCertificate(der)
+
+	for _, tc := range []struct {
+		name    string
+		st      tls.ConnectionState
+		hasTLS  bool
+		wantErr bool
+	}{
+		{"TLS 状态不可用", tls.ConnectionState{}, false, true},
+		{"没有对端证书", tls.ConnectionState{}, true, true},
+		{"Ed25519 叶证书（无哈希）", tls.ConnectionState{PeerCertificates: []*x509.Certificate{ed}}, true, true},
+		{"ECDSA/SHA-256 叶证书", tls.ConnectionState{PeerCertificates: []*x509.Certificate{good}}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cb, e := tlsChannelBinding(tc.st, tc.hasTLS, true)
+			if tc.wantErr {
+				if e == nil || e.Code != kerb.CodeChannelBindingUnavailable || e.Stage != diag.StageKerberos || cb != nil {
+					t.Fatalf("应 fail-closed 为 %s：cb=%x e=%+v", kerb.CodeChannelBindingUnavailable, cb, e)
+				}
+				if _, e2 := newKerberosInitiator(nil, tc.st, tc.hasTLS, true); e2 == nil || e2.Code != kerb.CodeChannelBindingUnavailable {
+					t.Fatalf("newKerberosInitiator 也应拒绝：%+v", e2)
+				}
+				return
+			}
+			if e != nil || !strings.HasPrefix(string(cb), "tls-server-end-point:") {
+				t.Fatalf("cb=%q e=%+v", cb, e)
+			}
+		})
+	}
+	// 明文（仅显式允许明文绑定时才会走到）：没有证书，不带通道绑定，也不是错误。
+	if cb, e := tlsChannelBinding(tls.ConnectionState{}, false, false); cb != nil || e != nil {
+		t.Fatalf("明文不应带通道绑定：%x %+v", cb, e)
+	}
+}
+
+// TLS 上的 Kerberos 发起方必须是带通道绑定的 kerb.Initiator；明文（显式允许）则不带。
+// gokrb5 client 离线构造即可（取 TGT/服务票据才联网），不依赖靶场。
+func TestKerberosInitiatorCarriesChannelBindingOnTLS(t *testing.T) {
+	cl := client.NewWithPassword("alice", "LAB.TOUCHAD.TEST", "x", krbconfig.New())
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "dc"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	leaf, _ := x509.ParseCertificate(der)
+
+	g, e := newKerberosInitiator(cl, tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}, true, true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if ini, ok := g.(*kerb.Initiator); !ok || !ini.WithChannelBinding() {
+		t.Fatalf("TLS 上应是带通道绑定的 kerb.Initiator：%T", g)
+	}
+	g, e = newKerberosInitiator(cl, tls.ConnectionState{}, false, false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if ini, ok := g.(*kerb.Initiator); !ok || ini.WithChannelBinding() {
+		t.Fatalf("明文不应带通道绑定：%T", g)
+	}
+}
+
+type fakeGSS struct {
+	goldap.GSSAPIClient
+	deleted int
+}
+
+func (f *fakeGSS) DeleteSecContext() error { f.deleted++; return nil }
+
+type countCloser struct{ n int }
+
+func (c *countCloser) Close() error { c.n++; return nil }
+
+// go-ldap 的 GSSAPIBind 只会 defer DeleteSecContext：包装必须在这时释放底层资源（SSPI 凭据句柄），且只释放一次。
+func TestCloseOnDeleteReleasesResource(t *testing.T) {
+	cc := &countCloser{}
+	g := closeOnDelete{GSSAPIClient: &fakeGSS{}, Closer: cc}
+	if err := g.DeleteSecContext(); err != nil || cc.n != 1 {
+		t.Fatalf("Close 调用次数 = %d，err = %v", cc.n, err)
 	}
 }
