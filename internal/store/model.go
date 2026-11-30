@@ -80,10 +80,24 @@ const (
 	PhaseDecision = "decision" // Guard 的判定记录（动作执行前）
 	PhaseOutcome  = "outcome"  // 动作的执行结果记录（与判定记录共享 RequestID）
 
-	ResultOK     = "ok"
-	ResultDenied = "denied"
-	ResultError  = "error"
+	// 判定记录的结果：allowed | denied；结果记录的结果：ok | error | cancelled（ARCHITECTURE.md §5.1）。
+	ResultAllowed   = "allowed"
+	ResultDenied    = "denied"
+	ResultOK        = "ok"
+	ResultError     = "error"
+	ResultCancelled = "cancelled"
 )
+
+// ValidAuditResult 判断 result 是否与 phase 相容。
+func ValidAuditResult(phase, result string) bool {
+	switch phase {
+	case PhaseDecision:
+		return result == ResultAllowed || result == ResultDenied
+	case PhaseOutcome:
+		return result == ResultOK || result == ResultError || result == ResultCancelled
+	}
+	return false
+}
 
 // AuditRecord 是审计日志的一行（只追加）。
 type AuditRecord struct {
@@ -144,6 +158,20 @@ type SettingsRepo interface {
 	List(ctx context.Context) (map[string]json.RawMessage, error)
 }
 
+// SecurityPrefix 是安全开关键的保留前缀：这些键与通用设置存放在同一张表，
+// 但通用 SettingsRepo 读不到、写不了，只有 SecurityRepo（供 access 使用）能读写（ARCHITECTURE.md §3.1）。
+const SecurityPrefix = "sec."
+
+// ErrReservedKey 表示通用设置接口被用来触碰安全开关键（或安全接口被用于普通键）。
+var ErrReservedKey = errors.New("store: 键属于保留命名空间")
+
+// SecurityRepo 保存全局只读等安全开关。只应被 internal/access 使用；
+// 通用的 SettingsRepo 对 `sec.` 前缀的键一律拒绝。
+type SecurityRepo interface {
+	Get(ctx context.Context, key string) (json.RawMessage, error) // 不存在返回 ErrNotFound
+	Set(ctx context.Context, key string, value json.RawMessage) error
+}
+
 // ProjectRepo 管理项目。
 type ProjectRepo interface {
 	Get(ctx context.Context, id string) (Project, error)
@@ -183,6 +211,7 @@ type AuditRepo interface {
 // Store 聚合各仓储。业务只依赖本接口。
 type Store interface {
 	Settings() SettingsRepo
+	Security() SecurityRepo
 	Projects() ProjectRepo
 	Credentials() CredentialRepo
 	Domains() DomainRepo

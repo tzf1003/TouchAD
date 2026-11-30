@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/tzf1003/touchad/internal/store"
@@ -14,7 +15,41 @@ import (
 
 type settingsRepo struct{ d *DB }
 
+func reserved(key string) bool { return strings.HasPrefix(key, store.SecurityPrefix) }
+
+// Get/Set/List 是通用设置接口：保留前缀的安全开关键对它们不可见、不可写。
 func (r settingsRepo) Get(ctx context.Context, key string) (json.RawMessage, error) {
+	if reserved(key) {
+		return nil, store.ErrReservedKey
+	}
+	return r.get(ctx, key)
+}
+
+func (r settingsRepo) Set(ctx context.Context, key string, value json.RawMessage) error {
+	if reserved(key) {
+		return store.ErrReservedKey
+	}
+	return r.set(ctx, key, value)
+}
+
+// securityRepo 只接受保留前缀的键。
+type securityRepo struct{ r settingsRepo }
+
+func (s securityRepo) Get(ctx context.Context, key string) (json.RawMessage, error) {
+	if !reserved(key) {
+		return nil, store.ErrReservedKey
+	}
+	return s.r.get(ctx, key)
+}
+
+func (s securityRepo) Set(ctx context.Context, key string, value json.RawMessage) error {
+	if !reserved(key) {
+		return store.ErrReservedKey
+	}
+	return s.r.set(ctx, key, value)
+}
+
+func (r settingsRepo) get(ctx context.Context, key string) (json.RawMessage, error) {
 	var v string
 	if err := r.d.q.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v); err != nil {
 		return nil, mapErr(err)
@@ -22,7 +57,7 @@ func (r settingsRepo) Get(ctx context.Context, key string) (json.RawMessage, err
 	return json.RawMessage(v), nil
 }
 
-func (r settingsRepo) Set(ctx context.Context, key string, value json.RawMessage) error {
+func (r settingsRepo) set(ctx context.Context, key string, value json.RawMessage) error {
 	if !json.Valid(value) {
 		return errors.New("sqlite: 设置值不是合法 JSON")
 	}
@@ -33,7 +68,7 @@ func (r settingsRepo) Set(ctx context.Context, key string, value json.RawMessage
 }
 
 func (r settingsRepo) List(ctx context.Context) (map[string]json.RawMessage, error) {
-	rows, err := r.d.q.QueryContext(ctx, `SELECT key, value FROM settings`)
+	rows, err := r.d.q.QueryContext(ctx, `SELECT key, value FROM settings WHERE key NOT LIKE 'sec.%'`)
 	if err != nil {
 		return nil, mapErr(err)
 	}

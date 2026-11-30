@@ -26,7 +26,7 @@ func setup(t *testing.T) (*audit.Recorder, *sqlite.DB, string) {
 }
 
 func entry(action string, detail any) audit.Entry {
-	return audit.Entry{Phase: store.PhaseDecision, Actor: "local:op", ProjectID: store.DefaultProjectID, Action: action, Result: store.ResultOK, Risk: "low", Detail: detail}
+	return audit.Entry{Phase: store.PhaseDecision, Actor: "local:op", ProjectID: store.DefaultProjectID, Action: action, Result: store.ResultAllowed, Risk: "low", Detail: detail}
 }
 
 func fill(t *testing.T, a *audit.Recorder, n int) {
@@ -144,8 +144,9 @@ func TestNonObjectDetailWrapped(t *testing.T) {
 func TestAppendValidates(t *testing.T) {
 	a, _, _ := setup(t)
 	bad := []audit.Entry{
-		{Phase: store.PhaseDecision, Result: store.ResultOK, Action: "x"},
-		{Phase: "weird", Actor: "a", Result: store.ResultOK, Action: "x"},
+		{Phase: store.PhaseDecision, Result: store.ResultAllowed, Action: "x"},
+		{Phase: "weird", Actor: "a", Result: store.ResultAllowed, Action: "x"},
+		{Phase: store.PhaseDecision, Actor: "a", Result: store.ResultOK, Action: "x"}, // result 与 phase 不相容
 		{Phase: store.PhaseDecision, Actor: "a", Result: "maybe", Action: "x"},
 	}
 	for i, e := range bad {

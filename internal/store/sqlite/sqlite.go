@@ -62,6 +62,7 @@ func (d *DB) Driver() string { return "sqlite" }
 
 // Settings 等返回各仓储（共享同一 querier，因此在事务内自然参与事务）。
 func (d *DB) Settings() store.SettingsRepo      { return settingsRepo{d} }
+func (d *DB) Security() store.SecurityRepo      { return securityRepo{settingsRepo{d}} }
 func (d *DB) Projects() store.ProjectRepo       { return projectRepo{d} }
 func (d *DB) Credentials() store.CredentialRepo { return credentialRepo{d} }
 func (d *DB) Domains() store.DomainRepo         { return domainRepo{d} }

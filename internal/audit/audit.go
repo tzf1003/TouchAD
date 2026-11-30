@@ -30,7 +30,7 @@ type Entry struct {
 	TargetType string
 	TargetID   string
 	DomainID   string
-	Result     string // store.ResultOK | ResultDenied | ResultError
+	Result     string // 判定：allowed|denied；结果：ok|error|cancelled
 	Risk       string
 	Detail     any
 }
@@ -115,10 +115,8 @@ func (a *Recorder) Append(ctx context.Context, e Entry) (store.AuditRecord, erro
 	default:
 		return store.AuditRecord{}, fmt.Errorf("audit: 非法 phase %q", e.Phase)
 	}
-	switch e.Result {
-	case store.ResultOK, store.ResultDenied, store.ResultError:
-	default:
-		return store.AuditRecord{}, fmt.Errorf("audit: 非法 result %q", e.Result)
+	if !store.ValidAuditResult(e.Phase, e.Result) {
+		return store.AuditRecord{}, fmt.Errorf("audit: result %q 与 phase %q 不相容", e.Result, e.Phase)
 	}
 	detail, err := canonicalDetail(e.Detail)
 	if err != nil {

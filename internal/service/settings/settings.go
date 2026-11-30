@@ -17,12 +17,14 @@ import (
 	"github.com/tzf1003/touchad/internal/store"
 )
 
-// 白名单键。
+// 白名单键：只有界面偏好（ARCHITECTURE.md §3.1）。全局只读、跳过 TLS 校验、明文绑定、MCP 启停等安全开关
+// 不在其中，各有专用方法；此处写它们的键一律被拒绝。
 const (
-	KeyTheme       = "ui.theme"        // "system" | "light" | "dark"
-	KeyOperator    = "operator.name"   // 审计里的操作员显示名
-	KeyDefaultTime = "net.timeout_sec" // 新建域的默认超时（秒）
-	KeyLogLevel    = "log.level"       // "debug" | "info" | "warn" | "error"
+	KeyTheme          = "ui.theme"           // "system" | "light" | "dark"
+	KeyLanguage       = "ui.language"        // "zh-CN" | "en"
+	KeyTableDensity   = "ui.table_density"   // "comfortable" | "compact"
+	KeySessionTimeout = "ui.session_timeout" // 空闲多少分钟后回收连接（0 = 不回收）
+	KeyOperator       = "operator.name"      // 审计里的操作员显示名
 )
 
 type spec struct {
@@ -57,17 +59,18 @@ var allowed = map[string]spec{
 		}
 		return nil
 	}},
-	KeyDefaultTime: {def: json.RawMessage(`10`), validate: func(raw json.RawMessage) error {
+	KeyLanguage:     {validate: enum("zh-CN", "en"), def: json.RawMessage(`"zh-CN"`)},
+	KeyTableDensity: {validate: enum("comfortable", "compact"), def: json.RawMessage(`"comfortable"`)},
+	KeySessionTimeout: {def: json.RawMessage(`30`), validate: func(raw json.RawMessage) error {
 		var n int
 		if err := json.Unmarshal(raw, &n); err != nil {
 			return errors.New("应为整数")
 		}
-		if n < 1 || n > 300 {
-			return errors.New("须在 1–300 秒之间")
+		if n < 0 || n > 1440 {
+			return errors.New("须在 0–1440 分钟之间")
 		}
 		return nil
 	}},
-	KeyLogLevel: {validate: enum("debug", "info", "warn", "error"), def: json.RawMessage(`"info"`)},
 }
 
 // Keys 返回白名单键（排序）。

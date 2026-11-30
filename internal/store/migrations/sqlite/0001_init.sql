@@ -77,11 +77,12 @@ CREATE TABLE audit_logs (
     target_type TEXT NOT NULL DEFAULT '',
     target_id   TEXT NOT NULL DEFAULT '',
     domain_id   TEXT NOT NULL DEFAULT '',
-    result      TEXT NOT NULL CHECK (result IN ('ok', 'denied', 'error')),
+    result      TEXT NOT NULL CHECK (result IN ('allowed', 'denied', 'ok', 'error', 'cancelled')),
     risk        TEXT NOT NULL DEFAULT '',
     detail      TEXT NOT NULL DEFAULT '{}',   -- 已脱敏的规范化 JSON
     prev_hash   TEXT NOT NULL,
-    hash        TEXT NOT NULL
+    hash        TEXT NOT NULL,
+    CHECK ((phase = 'decision' AND result IN ('allowed', 'denied')) OR (phase = 'outcome' AND result IN ('ok', 'error', 'cancelled')))
 );
 
 CREATE INDEX idx_audit_ts ON audit_logs(ts);

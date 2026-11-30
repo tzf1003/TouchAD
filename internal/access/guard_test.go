@@ -2,9 +2,13 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/tzf1003/touchad/internal/audit"
 	"github.com/tzf1003/touchad/internal/store"
@@ -69,7 +73,7 @@ func TestAllowedWriteIsAuditedInTwoPhases(t *testing.T) {
 	if dec.RequestID == "" || dec.RequestID != out.RequestID || dec.RequestID != gr.RequestID() {
 		t.Fatalf("request id 未关联: %q %q %q", dec.RequestID, out.RequestID, gr.RequestID())
 	}
-	if dec.Result != store.ResultOK || out.Result != store.ResultOK || dec.Actor != "local:alice" {
+	if dec.Result != store.ResultAllowed || out.Result != store.ResultOK || dec.Actor != "local:alice" {
 		t.Fatalf("unexpected: %+v %+v", dec, out)
 	}
 	if v, _ := rec.Verify(ctx); !v.OK || v.Checked != 2 {
@@ -161,11 +165,14 @@ func TestDisablingReadOnlyIsHighRiskAndNeedsConfirmation(t *testing.T) {
 	// 操作员拒绝
 	c := &fakeConfirmer{answer: false}
 	g.SetConfirmer(c)
+	clk := &fakeClock{t: time.Now()}
+	g.now = clk.Now
 	if err := g.SetReadOnly(ctx, Local("a"), false); !errors.Is(err, ErrDenied) {
 		t.Fatalf("操作员拒绝后应被拒绝，got %v", err)
 	}
-	// 操作员同意
+	// 操作员同意（冷却期过后）
 	c.answer = true
+	clk.advance(DeclineCooldown + time.Second)
 	if err := g.SetReadOnly(ctx, Local("a"), false); err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +229,9 @@ func TestHighRiskConfirmFlow(t *testing.T) {
 	if _, err := g.Check(ctx, req); !errors.Is(err, ErrDenied) {
 		t.Fatalf("确认出错应拒绝: %v", err)
 	}
+	clk := &fakeClock{t: time.Now()}
+	g.now = clk.Now
+	clk.advance(DeclineCooldown + time.Second) // 出错同样进入冷却
 	c := &fakeConfirmer{answer: true}
 	g.SetConfirmer(c)
 	gr, err := g.Check(ctx, req)
@@ -269,10 +279,164 @@ func TestPolicyDeniesOtherProject(t *testing.T) {
 func TestCorruptReadOnlyValueFailsClosed(t *testing.T) {
 	g, _, st := setup(t)
 	ctx := context.Background()
-	if err := st.Settings().Set(ctx, SettingReadOnly, []byte(`"garbage"`)); err != nil {
+	if err := st.Security().Set(ctx, SettingReadOnly, []byte(`"garbage"`)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDomainCreate}); !errors.Is(err, ErrDenied) {
 		t.Fatalf("损坏的只读值应按只读处理: %v", err)
+	}
+}
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) Now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// 操作员取消后进入冷却：连环调用不会再弹框；冷却过后恢复。
+func TestDeclineCooldownThrottlesDialogs(t *testing.T) {
+	g, rec, _ := setup(t)
+	clk := &fakeClock{t: time.Now()}
+	g.now = clk.Now
+	c := &fakeConfirmer{answer: false}
+	g.SetConfirmer(c)
+	ctx := context.Background()
+	req := Request{Actor: Local("a"), Action: ActDomainUpdate, Risk: RiskHigh, Summary: "x"}
+	for i := 0; i < 5; i++ {
+		_, err := g.Check(ctx, req)
+		var de *DeniedError
+		if !errors.As(err, &de) {
+			t.Fatalf("err = %v", err)
+		}
+		want := "access.confirm_rate_limited"
+		if i == 0 {
+			want = "access.confirm_declined"
+		}
+		if de.Code != want {
+			t.Fatalf("第 %d 次: code = %s, want %s", i, de.Code, want)
+		}
+	}
+	if len(c.calls) != 1 {
+		t.Fatalf("5 次调用只应弹 1 次框，got %d", len(c.calls))
+	}
+	// 其他动作不受影响
+	if _, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActCredentialDelete, Risk: RiskHigh}); !errors.Is(err, ErrDenied) {
+		t.Fatal(err)
+	}
+	if len(c.calls) != 2 {
+		t.Fatalf("不同动作应各自弹框，got %d", len(c.calls))
+	}
+	clk.advance(DeclineCooldown + time.Millisecond)
+	c.answer = true
+	if _, err := g.Check(ctx, req); err != nil {
+		t.Fatalf("冷却结束后应可再次确认: %v", err)
+	}
+	// 所有拒绝都有审计。
+	var rl int
+	for _, r := range records(t, rec) {
+		if strings.Contains(string(r.Detail), "access.confirm_rate_limited") {
+			rl++
+		}
+	}
+	if rl != 4 {
+		t.Fatalf("rate_limited 审计 = %d", rl)
+	}
+}
+
+// 同一动作的确认框同时只能有一个；并发请求被拒绝而不是叠出第二个框。
+func TestConcurrentConfirmIsSerialized(t *testing.T) {
+	g, _, _ := setup(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	g.SetConfirmer(blockingConfirmer{started: started, release: release})
+	ctx := context.Background()
+	req := Request{Actor: Local("a"), Action: ActDomainUpdate, Risk: RiskHigh}
+	done := make(chan error, 1)
+	go func() { _, err := g.Check(ctx, req); done <- err }()
+	<-started
+	_, err := g.Check(ctx, req)
+	var de *DeniedError
+	if !errors.As(err, &de) || de.Code != "access.confirm_busy" {
+		t.Fatalf("err = %v", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("第一个请求应通过: %v", err)
+	}
+}
+
+type blockingConfirmer struct{ started, release chan struct{} }
+
+func (b blockingConfirmer) Confirm(context.Context, ConfirmRequest) (bool, error) {
+	close(b.started)
+	<-b.release
+	return true, nil
+}
+
+func TestCancelledOutcome(t *testing.T) {
+	g, rec, _ := setup(t)
+	ctx := context.Background()
+	gr, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActCredentialCreate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = gr.Done(ctx, context.Canceled, nil)
+	for _, r := range records(t, rec) {
+		if r.Phase == store.PhaseOutcome && r.Result != store.ResultCancelled {
+			t.Fatalf("result = %s", r.Result)
+		}
+	}
+}
+
+func TestConfirmRequestCarriesTargetsAndDigest(t *testing.T) {
+	g, _, _ := setup(t)
+	c := &fakeConfirmer{answer: true}
+	g.SetConfirmer(c)
+	_, err := g.Check(context.Background(), Request{Actor: Local("a"), Action: ActDomainUpdate, Risk: RiskHigh, Summary: "s", Targets: []string{"a", "b"}, Digest: "abc123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.calls[0]; len(got.Targets) != 2 || got.Digest != "abc123" {
+		t.Fatalf("%+v", got)
+	}
+}
+
+type codedErr struct{}
+
+func (codedErr) Error() string     { return "boom" }
+func (codedErr) ErrorCode() string { return "ldap.bind.failed" }
+
+func TestOutcomeCarriesErrorCodeAndDuration(t *testing.T) {
+	g, rec, _ := setup(t)
+	ctx := context.Background()
+	gr, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActCredentialCreate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = gr.Done(ctx, codedErr{}, nil)
+	var found bool
+	for _, r := range records(t, rec) {
+		if r.Phase != store.PhaseOutcome {
+			continue
+		}
+		found = true
+		var d map[string]any
+		if err := json.Unmarshal(r.Detail, &d); err != nil {
+			t.Fatal(err)
+		}
+		if d["error_code"] != "ldap.bind.failed" {
+			t.Fatalf("detail = %v", d)
+		}
+		if _, ok := d["duration_ms"]; !ok {
+			t.Fatalf("缺少 duration_ms: %v", d)
+		}
+	}
+	if !found {
+		t.Fatal("没有结果记录")
 	}
 }

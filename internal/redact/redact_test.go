@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -93,5 +94,28 @@ func TestHandler(t *testing.T) {
 		if !strings.Contains(out, keep) {
 			t.Errorf("不应遮蔽 %q: %s", keep, out)
 		}
+	}
+}
+
+// ARCHITECTURE.md §8.3 的敏感属性清单必须全部被覆盖（大小写不敏感，含 ;range=/;binary 选项后缀）。
+func TestSensitiveAttributesCoverArchitectureList(t *testing.T) {
+	list := []string{
+		"unicodePwd", "userPassword", "unixUserPassword", "msSFU30Password", "dBCSPwd", "ntPwdHistory", "lmPwdHistory",
+		"supplementalCredentials", "trustAuthIncoming", "trustAuthOutgoing", "initialAuthIncoming", "initialAuthOutgoing",
+		"currentValue", "priorValue",
+		"ms-Mcs-AdmPwd", "msLAPS-Password", "msLAPS-EncryptedPassword", "msLAPS-EncryptedPasswordHistory",
+		"msLAPS-EncryptedDSRMPassword", "msLAPS-EncryptedDSRMPasswordHistory",
+		"msFVE-RecoveryPassword", "msFVE-KeyPackage", "msDS-ManagedPassword",
+	}
+	for _, a := range list {
+		if !IsSensitiveAttribute(a) || !IsSensitiveAttribute(strings.ToUpper(a)) || !IsSensitiveAttribute(a+";binary") {
+			t.Errorf("%s 未被识别为敏感属性", a)
+		}
+		if got := Value(map[string]any{a: "s3cr3t"}); strings.Contains(fmt.Sprint(got), "s3cr3t") {
+			t.Errorf("%s 的值未被遮蔽: %v", a, got)
+		}
+	}
+	if IsSensitiveAttribute("cn") || IsSensitiveAttribute("sAMAccountName") {
+		t.Error("普通属性不应被遮蔽")
 	}
 }

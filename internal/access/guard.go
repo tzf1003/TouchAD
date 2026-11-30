@@ -6,14 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/tzf1003/touchad/internal/audit"
 	"github.com/tzf1003/touchad/internal/store"
 )
 
-// SettingReadOnly 是全局只读开关在 settings 表里的键。
+// SettingReadOnly 是全局只读开关的键（保留前缀，通用设置接口读写不了）。
 // 只能由 Guard.SetReadOnly 写入；通用 SettingsService 的键白名单不含它（防止绕过 Guard 关闭只读）。
-const SettingReadOnly = "access.read_only"
+const SettingReadOnly = "sec.read_only"
 
 // Request 是一次授权请求（最终形态，见 ARCHITECTURE.md §3.1）。
 type Request struct {
@@ -26,11 +27,13 @@ type Request struct {
 	TargetHost string
 	TargetDN   string
 	Risk       Risk // 调用方声明的风险；与注册表的最低风险取较高者
-	// Confirmation 预留给一次性确认凭证（#17）。P1 的高风险确认由 Guard 自己通过 Confirmer
-	// （Go 侧原生对话框）完成，凭证不经页面中转，页面无法自批自签。
-	Confirmation string
 	// Summary 展示在确认对话框里的一行说明（须自带上下文，如「删除域 lab」）。
+	// 高风险确认由 Guard 自己通过 Confirmer（Go 侧原生对话框）完成，不签发任何可由页面持有的凭证（§3.1）。
 	Summary string
+	// Targets 是受影响目标的清单（对话框显示数量与前若干项）；Digest 是内容摘要（如变更内容的 SHA-256），
+	// 供操作员与页面里显示的摘要核对。二者由 Go 侧业务代码生成，不来自页面。
+	Targets []string
+	Digest  string
 	// Detail 写入审计（会脱敏）。
 	Detail any
 }
@@ -41,6 +44,8 @@ type ConfirmRequest struct {
 	Action  string
 	Risk    Risk
 	Summary string
+	Targets []string
+	Digest  string
 }
 
 // Confirmer 在 Go 侧向操作员确认高风险动作（实现：原生对话框）。
@@ -52,7 +57,7 @@ type Confirmer interface {
 // DeniedError 是拒绝错误：Reason 可直接展示给用户。
 type DeniedError struct {
 	Action string
-	Code   string // access.read_only | access.domain_read_only | access.unknown_action | access.confirm_required | access.confirm_declined | access.actor | access.policy
+	Code   string // access.read_only | access.domain_read_only | access.unknown_action | access.confirm_required | access.confirm_declined | access.confirm_busy | access.confirm_rate_limited | access.actor | access.policy
 	Reason string
 }
 
@@ -92,6 +97,47 @@ type Guard struct {
 	confirmer Confirmer
 
 	mu sync.RWMutex // 保护 confirmer（启动后由 platform 注入）
+
+	// 同一 Action 的原生确认框同时只允许一个，被拒绝后有冷却期：
+	// 防止被注入的页面反复调用高风险方法，用连环弹窗刷屏、磨掉操作员的警惕（#50 复审）。
+	cmu      sync.Mutex
+	pending  map[string]bool
+	cooldown map[string]time.Time
+	now      func() time.Time
+}
+
+// DeclineCooldown 是操作员取消某个高风险动作后，同一动作再次弹出确认框前必须等待的时间。
+const DeclineCooldown = 3 * time.Second
+
+type confirmSlot struct {
+	g      *Guard
+	action string
+}
+
+// acquireConfirm 占用 action 的确认框名额；已有框在显示或处于冷却期时返回拒绝原因。
+func (g *Guard) acquireConfirm(action string) (*confirmSlot, string, string) {
+	g.cmu.Lock()
+	defer g.cmu.Unlock()
+	if g.pending[action] {
+		return nil, "access.confirm_busy", "已有一个相同操作的确认框正在等待操作员处理"
+	}
+	if until, ok := g.cooldown[action]; ok && g.now().Before(until) {
+		return nil, "access.confirm_rate_limited", "操作员刚刚取消了该操作，请稍后再试"
+	}
+	g.pending[action] = true
+	return &confirmSlot{g: g, action: action}, "", ""
+}
+
+// release 归还名额；操作员取消（或出错）后进入冷却。
+func (s *confirmSlot) release(approved bool, err error) {
+	s.g.cmu.Lock()
+	defer s.g.cmu.Unlock()
+	delete(s.g.pending, s.action)
+	if err != nil || !approved {
+		s.g.cooldown[s.action] = s.g.now().Add(DeclineCooldown)
+	} else {
+		delete(s.g.cooldown, s.action)
+	}
 }
 
 // NewGuard 构造 Guard。policy 为空时用 AllowDefaultProject；actions 为空时用 DefaultActions。
@@ -102,7 +148,7 @@ func NewGuard(st store.Store, rec *audit.Recorder, policy Policy, actions map[st
 	if actions == nil {
 		actions = DefaultActions()
 	}
-	return &Guard{st: st, rec: rec, actions: actions, policy: policy}
+	return &Guard{st: st, rec: rec, actions: actions, policy: policy, pending: map[string]bool{}, cooldown: map[string]time.Time{}, now: time.Now}
 }
 
 // SetConfirmer 注入确认器。未注入时所有高风险动作被拒绝（fail closed）。
@@ -123,6 +169,7 @@ type Grant struct {
 	g         *Guard
 	req       Request
 	requestID string
+	started   time.Time
 	risk      Risk
 	audited   bool
 	once      sync.Once
@@ -150,8 +197,16 @@ func (gr *Grant) Done(ctx context.Context, err error, detail any) error {
 		}
 		if err != nil {
 			result = store.ResultError
+			if errors.Is(err, context.Canceled) {
+				result = store.ResultCancelled
+			}
 			d["error"] = err.Error()
+			var coded interface{ ErrorCode() string }
+			if errors.As(err, &coded) {
+				d["error_code"] = coded.ErrorCode()
+			}
 		}
+		d["duration_ms"] = gr.g.now().Sub(gr.started).Milliseconds()
 		_, werr = gr.g.rec.Append(ctx, gr.entry(store.PhaseOutcome, result, d))
 	})
 	return werr
@@ -169,7 +224,7 @@ func (g *Guard) Check(ctx context.Context, req Request) (*Grant, error) {
 	if req.ProjectID == "" {
 		req.ProjectID = store.DefaultProjectID
 	}
-	gr := &Grant{g: g, req: req, requestID: store.NewID()}
+	gr := &Grant{g: g, req: req, requestID: store.NewID(), started: g.now()}
 	spec, known := g.actions[req.Action]
 	gr.risk = maxRisk(spec.MinRisk, req.Risk)
 	gr.audited = spec.AuditAllowed
@@ -228,7 +283,12 @@ func (g *Guard) Check(ctx context.Context, req Request) (*Grant, error) {
 		if c == nil {
 			return deny("access.confirm_required", "高风险操作需要操作员确认，但当前环境无法弹出确认框")
 		}
-		ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary})
+		slot, code, reason := g.acquireConfirm(req.Action)
+		if slot == nil {
+			return deny(code, reason)
+		}
+		ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, Targets: req.Targets, Digest: req.Digest})
+		slot.release(ok, err)
 		if err != nil {
 			return deny("access.confirm_required", "无法获得操作员确认")
 		}
@@ -245,7 +305,7 @@ func (g *Guard) Check(ctx context.Context, req Request) (*Grant, error) {
 		if gr.risk == RiskHigh {
 			d["confirmed"] = true
 		}
-		if _, err := g.rec.Append(ctx, gr.entry(store.PhaseDecision, store.ResultOK, d)); err != nil {
+		if _, err := g.rec.Append(ctx, gr.entry(store.PhaseDecision, store.ResultAllowed, d)); err != nil {
 			return nil, fmt.Errorf("access: 判定记录写入审计失败，操作未执行: %w", err)
 		}
 	}
@@ -254,7 +314,7 @@ func (g *Guard) Check(ctx context.Context, req Request) (*Grant, error) {
 
 // GlobalReadOnly 读取全局只读开关。
 func (g *Guard) GlobalReadOnly(ctx context.Context) (bool, error) {
-	raw, err := g.st.Settings().Get(ctx, SettingReadOnly)
+	raw, err := g.st.Security().Get(ctx, SettingReadOnly)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
 	}
@@ -282,7 +342,7 @@ func (g *Guard) SetReadOnly(ctx context.Context, actor Actor, enabled bool) erro
 		return err
 	}
 	b, _ := json.Marshal(enabled)
-	werr := g.st.Settings().Set(ctx, SettingReadOnly, b)
+	werr := g.st.Security().Set(ctx, SettingReadOnly, b)
 	if derr := gr.Done(ctx, werr, map[string]any{"enabled": enabled}); derr != nil && werr == nil {
 		return fmt.Errorf("access: 已生效，但结果记录写入审计失败: %w", derr)
 	}

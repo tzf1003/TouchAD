@@ -66,7 +66,11 @@ func TestCannotBypassReadOnlyThroughSet(t *testing.T) {
 			t.Fatalf("%s: Get err = %v", k, err)
 		}
 	}
-	raw, _ := st.Settings().Get(ctx, access.SettingReadOnly)
+	// 仓储层也是：通用设置仓储根本读写不了这个键。
+	if err := st.Settings().Set(ctx, access.SettingReadOnly, json.RawMessage(`false`)); !errors.Is(err, store.ErrReservedKey) {
+		t.Fatalf("通用仓储写安全开关应被拒绝: %v", err)
+	}
+	raw, _ := st.Security().Get(ctx, access.SettingReadOnly)
 	if string(raw) != "true" {
 		t.Fatalf("只读被改动: %s", raw)
 	}
@@ -79,7 +83,7 @@ func TestCannotBypassReadOnlyThroughSet(t *testing.T) {
 func TestValidation(t *testing.T) {
 	s, _, _, _ := setup(t)
 	ctx := context.Background()
-	for k, v := range map[string]string{KeyTheme: `"purple"`, KeyDefaultTime: `0`, KeyDefaultTime + "x": `1`, KeyLogLevel: `3`} {
+	for k, v := range map[string]string{KeyTheme: `"purple"`, KeySessionTimeout: `-1`, KeySessionTimeout + "x": `1`, KeyLanguage: `3`} {
 		if err := s.Set(ctx, op, k, json.RawMessage(v)); err == nil {
 			t.Errorf("%s=%s 应被拒绝", k, v)
 		}

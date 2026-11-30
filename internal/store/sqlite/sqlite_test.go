@@ -98,7 +98,7 @@ func TestAuditTriggersBlockUpdateAndDelete(t *testing.T) {
 	ctx := context.Background()
 	_, err := db.Audit().AppendChained(ctx, func(prev *store.AuditRecord) (store.AuditRecord, error) {
 		return store.AuditRecord{ID: store.NewID(), RequestID: "r", Phase: store.PhaseDecision, TS: store.Now(), Actor: "system", ProjectID: store.DefaultProjectID,
-			Action: "x", Result: store.ResultOK, Risk: "low", Detail: []byte(`{}`), Seq: 1, Hash: "h"}, nil
+			Action: "x", Result: store.ResultAllowed, Risk: "low", Detail: []byte(`{}`), Seq: 1, Hash: "h"}, nil
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -25,7 +25,7 @@ var SensitiveAttributes = []string{
 	"ms-mcs-admpwd", "ms-mcs-admpwdexpirationtime", "mslaps-password", "mslaps-encryptedpassword",
 	"mslaps-encryptedpasswordhistory", "mslaps-passwordexpirationtime", "msfve-recoverypassword", "msfve-keypackage",
 	"msds-managedpassword", "msds-managedpasswordid", "msds-managedpasswordpreviousid", "unicodepwd", "userpassword",
-	"supplementalcredentials", "ntpwdhistory", "lmpwdhistory", "dbcspwd", "unixuserpassword", "currentvalue", "priorvalue",
+	"supplementalcredentials", "mssfu30password", "mslaps-encrypteddsrmpassword", "mslaps-encrypteddsrmpasswordhistory", "ntpwdhistory", "lmpwdhistory", "dbcspwd", "unixuserpassword", "currentvalue", "priorvalue",
 	"initialauthincoming", "initialauthoutgoing", "trustauthincoming", "trustauthoutgoing", "msds-keycredentiallink",
 	"msds-keycredentiallink-bl", "ms-ds-keycredentiallink", "mslaps-currentpasswordversion",
 }

@@ -70,9 +70,25 @@ func testSettings(t *testing.T, s store.Store) {
 	if err != nil || string(v) != `"v2"` {
 		t.Fatalf("Get = %s, %v", v, err)
 	}
+	// 安全开关（保留前缀）：通用设置接口读不到、写不了、列不出；SecurityRepo 才能读写。
+	if err := s.Settings().Set(ctx(), store.SecurityPrefix+"read_only", json.RawMessage(`false`)); !errors.Is(err, store.ErrReservedKey) {
+		t.Fatalf("通用接口写安全开关应被拒绝: %v", err)
+	}
+	if _, err := s.Settings().Get(ctx(), store.SecurityPrefix+"read_only"); !errors.Is(err, store.ErrReservedKey) {
+		t.Fatalf("通用接口读安全开关应被拒绝: %v", err)
+	}
+	if err := s.Security().Set(ctx(), "k", json.RawMessage(`1`)); !errors.Is(err, store.ErrReservedKey) {
+		t.Fatalf("安全接口写普通键应被拒绝: %v", err)
+	}
+	if err := s.Security().Set(ctx(), store.SecurityPrefix+"read_only", json.RawMessage(`true`)); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.Security().Get(ctx(), store.SecurityPrefix+"read_only"); err != nil || string(v) != `true` {
+		t.Fatalf("Security.Get = %s, %v", v, err)
+	}
 	all, err := s.Settings().List(ctx())
 	if err != nil || len(all) != 1 || string(all["k"]) != `"v2"` {
-		t.Fatalf("List = %v, %v", all, err)
+		t.Fatalf("List 不应包含安全开关: %v, %v", all, err)
 	}
 }
 
@@ -285,7 +301,7 @@ func testAudit(t *testing.T, s store.Store) {
 		if i%2 == 1 {
 			actor = "system"
 		}
-		r, err := s.Audit().AppendChained(ctx(), build(rec(actor, fmt.Sprintf("a.%d", i), "ok", "")))
+		r, err := s.Audit().AppendChained(ctx(), build(rec(actor, fmt.Sprintf("a.%d", i), "allowed", "")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -338,7 +354,7 @@ func testAuditConcurrent(t *testing.T, s store.Store) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_, err := s.Audit().AppendChained(ctx(), build(rec("system", fmt.Sprintf("c.%d", i), "ok", "")))
+			_, err := s.Audit().AppendChained(ctx(), build(rec("system", fmt.Sprintf("c.%d", i), "allowed", "")))
 			errs <- err
 		}(i)
 	}
@@ -373,7 +389,7 @@ func testAuditConcurrent(t *testing.T, s store.Store) {
 }
 
 func testAuditAppendOnly(t *testing.T, s store.Store) {
-	r, err := s.Audit().AppendChained(ctx(), build(rec("system", "x", "ok", "")))
+	r, err := s.Audit().AppendChained(ctx(), build(rec("system", "x", "allowed", "")))
 	if err != nil {
 		t.Fatal(err)
 	}
