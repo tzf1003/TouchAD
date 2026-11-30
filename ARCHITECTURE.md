@@ -341,7 +341,7 @@ go-ldap v3 的能力边界（对照 v3 源码）：
 3. **「允许明文绑定」是显式的高风险开关，与 `tls_skip_verify` 同级。** 按域连接设置（`domains.allow_plaintext_bind`），开启需经 Guard 与原生确认框并写审计（§3.1），界面在该域的所有页面持续警示，每次明文绑定的审计记录标记 `risk=high`。保留它的理由：没有部署证书的域控不提供 LDAPS/StartTLS，在 #21 有结论之前这是连接这类域的唯一办法。开启后界面建议优先选 Kerberos（口令不上网）。
 4. **不支持用 NTLM 绑定 LDAP。** go-ldap 的 NTLM 没有 channel binding 与签名/封装，在 TLS 上不比简单绑定多任何能力，且微软正在逐步停用 NTLM。**禁止调用 `NTLMBindWithHash`**，也禁止任何以 NT 哈希或票据代替口令的认证方式：那是 pass-the-hash，属于 §1 的非目标。凭据类型里没有「哈希」；CI 的禁用符号检查包含 `NTLMBindWithHash`（#12）。
 
-处理：Phase 1 把 LDAPS 作为默认与推荐传输，Kerberos（gokrb5）支持范围为 LDAPS/StartTLS。P2-7（#21）评估三件事，各自给出「做 / 不做」的结论：Windows 加域机上的 SSPI + channel binding；gokrb5 路径自行构造带 channel binding 的 AP-REQ 校验和（覆盖非加域 Windows 与 macOS）；明文 389 的 SASL 签名/封装（需要 fork go-ldap——上游不接受且 fork 的维护成本不可接受时明确不做，继续靠规则 3 的显式开关）。实验环境提供「严格（Samba 默认）」与「宽松（`ldap server require strong auth = no`）」两种配置以覆盖两类域控行为（#11）。
+处理：Phase 1 把 LDAPS 作为默认与推荐传输，Kerberos（gokrb5）支持范围为 LDAPS/StartTLS。P2-7（#21）评估三件事，各自给出「做 / 不做」的结论：Windows 加域机上的 SSPI + channel binding；gokrb5 路径自行构造带 channel binding 的 AP-REQ 校验和（覆盖非加域 Windows 与 macOS）；明文 389 的 SASL 签名/封装（需要 fork go-ldap——上游不接受且 fork 的维护成本不可接受时明确不做，继续靠规则 3 的显式开关）。实验环境提供「严格（`ldap server require strong auth = allow_sasl_over_tls`）」与「宽松（`= no`）」两种配置以覆盖两类域控行为（#11）。不用 Samba 默认值 `yes` 作为「严格」：它在 TLS 上也拒绝未签名的 GSSAPI，而 go-ldap 没有 SASL 签名/封装，会让 TLS 上的 Kerberos 无法测试；`allow_sasl_over_tls` 的行为（明文上拒绝简单绑定与未签名 SASL、TLS 上接受）最接近 Windows「要求签名」+ LDAPS 的现实。该选择在 Windows 域实验环境上的对照复测记在 #51（winlab）。
 
 ### 6.3 WinRM/PSRP、SSH、SMB（Phase 3/4）
 

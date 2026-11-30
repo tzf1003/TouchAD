@@ -1,0 +1,233 @@
+package ldapx
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"time"
+
+	goldap "github.com/go-ldap/ldap/v3"
+	"github.com/go-ldap/ldap/v3/gssapi"
+
+	"github.com/tzf1003/touchad/internal/protocol/diag"
+	"github.com/tzf1003/touchad/internal/protocol/kerb"
+	"github.com/tzf1003/touchad/internal/protocol/netprobe"
+)
+
+// Dial 依次执行 dns→tcp→tls→kerberos→bind→rootdse，每个阶段实时上报。
+func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag.Reporter) (Conn, error) {
+	if err := validate(ep, auth); err != nil {
+		report.Report(diag.Fail(err.Stage, 0, err))
+		return nil, err
+	}
+	// 策略拒绝发生在任何网络 I/O 之前：被拒绝时服务器收不到一个字节。
+	if ep.Plaintext() && auth.Kind != AuthAnonymous && !ep.AllowPlaintextBind {
+		e := refusePlaintext(auth.Kind)
+		report.Report(diag.Fail(diag.StageBind, 0, e))
+		return nil, e
+	}
+
+	probe, err := netprobe.Connect(ctx, d.Resolver, netprobe.Target{Host: ep.Host, Addr: ep.Addr, Port: ep.port(), Timeout: ep.timeout()}, report)
+	if err != nil {
+		return nil, err
+	}
+	raw := probe.Conn
+	closeRaw := true
+	defer func() {
+		if closeRaw {
+			raw.Close()
+		}
+	}()
+
+	// 取消时关闭底层连接，使阻塞中的读写立即返回。
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
+
+	var lc *goldap.Conn
+	secure := false
+	switch ep.Transport {
+	case TransportLDAPS:
+		tc, e := tlsConfig(ep)
+		if e != nil {
+			report.Report(diag.Fail(diag.StageTLS, 0, e))
+			return nil, e
+		}
+		start := time.Now()
+		tconn := tls.Client(raw, tc)
+		hctx, cancel := context.WithTimeout(ctx, ep.timeout())
+		herr := tconn.HandshakeContext(hctx)
+		cancel()
+		if herr != nil {
+			e := classifyTLS(herr, ep.Host, false)
+			report.Report(diag.Fail(diag.StageTLS, time.Since(start), e))
+			return nil, e
+		}
+		report.Report(diag.OK(diag.StageTLS, time.Since(start), tlsDetail(tconn.ConnectionState(), ep.TLS.SkipVerify)))
+		raw = tconn
+		lc = goldap.NewConn(tconn, true)
+		lc.Start()
+		secure = true
+	case TransportStartTLS:
+		tc, e := tlsConfig(ep)
+		if e != nil {
+			report.Report(diag.Fail(diag.StageTLS, 0, e))
+			return nil, e
+		}
+		start := time.Now()
+		lc = goldap.NewConn(raw, false)
+		lc.Start()
+		lc.SetTimeout(ep.timeout())
+		if serr := lc.StartTLS(tc); serr != nil {
+			// StartTLS 失败即失败：不回退成明文，也不发送任何绑定。
+			lc.Close()
+			closeRaw = false
+			e := classifyTLS(serr, ep.Host, true)
+			report.Report(diag.Fail(diag.StageTLS, time.Since(start), e))
+			return nil, e
+		}
+		report.Report(diag.OK(diag.StageTLS, time.Since(start), "已通过 StartTLS 升级为 TLS"))
+		secure = true
+	default:
+		lc = goldap.NewConn(raw, false)
+		lc.Start()
+		report.Report(diag.Skipped(diag.StageTLS, "明文连接（未加密）"))
+	}
+	lc.SetTimeout(ep.timeout())
+	closeRaw = false // 此后由 lc.Close 负责
+	fail := func(e *diag.Error) (Conn, error) {
+		lc.Close()
+		return nil, e
+	}
+
+	c := &conn{lc: lc, secure: secure, timeout: ep.timeout()}
+
+	// kerberos 阶段
+	if auth.Kind == AuthKerberos {
+		sess, kerr := kerb.Login(ctx, kerb.Config{Realm: auth.Realm, Username: auth.Username, Password: auth.Password,
+			KDCs: auth.KDCs, Resolver: d.Resolver, Timeout: ep.timeout()}, report)
+		if kerr != nil {
+			return fail(asDiag(kerr, diag.StageKerberos))
+		}
+		c.krb = sess
+		start := time.Now()
+		gc := &gssapi.Client{Client: sess.Client}
+		if berr := lc.GSSAPIBind(gc, "ldap/"+ep.Host, ""); berr != nil {
+			c.Close()
+			e := classifyGSSAPI(berr, auth.Realm)
+			report.Report(diag.Fail(e.Stage, time.Since(start), e))
+			if e.Stage != diag.StageBind {
+				// 取服务票据（TGS）在 kerberos 阶段失败：前面的 kerberos 记录是 TGT 成功，这里是服务票据失败；
+				// bind 阶段没有发出任何 SASL 请求，如实标为跳过，避免阶段列表缺一环。
+				report.Report(diag.Skipped(diag.StageBind, "未取得服务票据，未发送 GSSAPI 绑定"))
+			}
+			return nil, e
+		}
+		report.Report(diag.OK(diag.StageBind, time.Since(start), "已用 Kerberos（GSSAPI）绑定"))
+	} else {
+		report.Report(diag.Skipped(diag.StageKerberos, "未使用 Kerberos"))
+		start := time.Now()
+		switch auth.Kind {
+		case AuthSimple:
+			if _, berr := lc.SimpleBind(&goldap.SimpleBindRequest{Username: auth.Username, Password: string(auth.Password.Reveal())}); berr != nil {
+				c.Close()
+				e := classifyBind(berr)
+				report.Report(diag.Fail(diag.StageBind, time.Since(start), e))
+				return nil, e
+			}
+			report.Report(diag.OK(diag.StageBind, time.Since(start), "已简单绑定为 "+auth.Username))
+		default:
+			report.Report(diag.Skipped(diag.StageBind, "匿名访问"))
+		}
+	}
+
+	// rootdse 阶段
+	start := time.Now()
+	rd, rerr := c.RootDSE(ctx)
+	if rerr != nil {
+		c.Close()
+		e := diag.New(diag.StageRootDSE, "ldap.rootdse.failed", "读取 RootDSE 失败", "服务器可能限制了匿名读取或拒绝了该绑定", true, rerr)
+		report.Report(diag.Fail(diag.StageRootDSE, time.Since(start), e))
+		return nil, e
+	}
+	report.Report(diag.OK(diag.StageRootDSE, time.Since(start), "defaultNamingContext="+rd.DefaultNamingContext))
+	return c, nil
+}
+
+func validate(ep Endpoint, auth Auth) *diag.Error {
+	if strings.TrimSpace(ep.Host) == "" {
+		return diag.New(diag.StageDNS, "ldap.config.no_host", "未填写服务器主机名", "在域设置里填写域控的主机名", false, nil)
+	}
+	switch ep.Transport {
+	case "", TransportLDAP, TransportLDAPS, TransportStartTLS:
+	default:
+		return diag.New(diag.StageTCP, "ldap.config.bad_transport", "未知的传输方式 "+string(ep.Transport), "可选 ldap、ldaps、starttls", false, nil)
+	}
+	switch auth.Kind {
+	case AuthAnonymous, AuthSimple, AuthKerberos:
+	default:
+		return diag.New(diag.StageBind, "ldap.config.bad_auth", "未知的认证方式 "+string(auth.Kind), "可选 anonymous、simple、kerberos", false, nil)
+	}
+	if auth.Kind == AuthSimple && (auth.Username == "" || auth.Password.IsEmpty()) {
+		// 空口令的简单绑定在 LDAP 里等于匿名绑定，会让「测试通过」产生误导，直接拒绝。
+		return diag.New(diag.StageBind, "ldap.config.no_credential", "简单绑定需要用户名和非空口令", "为该域选择一个口令凭据", false, nil)
+	}
+	if auth.Kind == AuthKerberos {
+		// 明文且未允许的情况由统一的明文拒绝处理；明文已被显式允许时，Kerberos 仍须用 FQDN 才能构造 SPN。
+		if net.ParseIP(ep.Host) != nil {
+			return diag.New(diag.StageKerberos, "ldap.kerberos.host_must_be_fqdn", "Kerberos 需要用主机名（FQDN）连接，不能用 IP",
+				"服务主体名（SPN）是 ldap/<主机名>；用主机名连接，必要时在「服务器地址」里覆盖 IP", false, nil)
+		}
+	}
+	return nil
+}
+
+// classifyGSSAPI 区分 GSSAPI 绑定失败的来源：go-ldap 返回 *goldap.Error 说明请求已到服务器（SASL 绑定的 LDAP 结果码，
+// 按 bind 阶段分类）；其余错误来自 gokrb5 取服务票据（TGS）等客户端侧步骤（SPN 未知、时钟偏差、KDC 不可达、加密类型…），
+// 属于 kerberos 阶段，交给 kerb.Classify（识别不了的落到 ldap.kerberos.failed）。
+func classifyGSSAPI(err error, realm string) *diag.Error {
+	var le *goldap.Error
+	if errors.As(err, &le) {
+		return classifyBind(err)
+	}
+	return kerb.Classify(err, realm)
+}
+
+func asDiag(err error, stage diag.Stage) *diag.Error {
+	if e, ok := diag.As(err); ok {
+		return e
+	}
+	return diag.New(stage, "ldap.failed", "连接失败", "", true, err)
+}
+
+func tlsConfig(ep Endpoint) (*tls.Config, *diag.Error) {
+	cfg := &tls.Config{ServerName: ep.Host, MinVersion: tls.VersionTLS12}
+	// Host 是 IP 时也保持 ServerName=Host：Go 不会把 IP 放进 SNI，并按证书的 IP SAN 校验；
+	// 置空会让开启校验的握手直接失败（且被误诊为服务器不支持 StartTLS）。
+	if ep.TLS.SkipVerify {
+		cfg.InsecureSkipVerify = true // 高风险开关：由 Guard 把关并写审计
+	}
+	if strings.TrimSpace(ep.TLS.CAPEM) != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM([]byte(ep.TLS.CAPEM)) {
+			return nil, diag.New(diag.StageTLS, "ldap.tls.bad_ca", "导入的 CA 证书无法解析", "确认是 PEM 格式的证书（-----BEGIN CERTIFICATE-----）", false, errors.New("no PEM certificate found"))
+		}
+		cfg.RootCAs = pool
+	}
+	return cfg, nil
+}
+
+func tlsDetail(st tls.ConnectionState, skip bool) string {
+	v := map[uint16]string{tls.VersionTLS12: "TLS 1.2", tls.VersionTLS13: "TLS 1.3"}[st.Version]
+	s := fmt.Sprintf("%s，%s", v, tls.CipherSuiteName(st.CipherSuite))
+	if skip {
+		s += "（已跳过证书校验）"
+	}
+	return s
+}

@@ -1,0 +1,119 @@
+package ldapx
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	goldap "github.com/go-ldap/ldap/v3"
+
+	"github.com/tzf1003/touchad/internal/protocol/diag"
+)
+
+var adDataCode = regexp.MustCompile(`(?i)data ([0-9a-f]{3})`)
+
+// classifyBind 把绑定失败翻译成诊断（LDAP 结果码 + AD 扩展 data 子码）。
+func classifyBind(err error) *diag.Error {
+	var le *goldap.Error
+	if !errors.As(err, &le) {
+		if errors.Is(err, context.Canceled) {
+			return diag.New(diag.StageBind, "ldap.cancelled", "绑定已取消", "", false, err)
+		}
+		return diag.New(diag.StageBind, "ldap.bind.failed", "绑定失败", "检查网络与服务器状态", true, err)
+	}
+	text := le.Error()
+	if le.Err != nil {
+		text = le.Err.Error()
+	}
+	switch le.ResultCode {
+	case goldap.LDAPResultStrongAuthRequired:
+		return diag.New(diag.StageBind, "ldap.bind.strong_auth_required", "域控要求签名或加密，不接受这条连接上的绑定",
+			"域控要求签名，请改用 LDAPS 或 StartTLS", false, err)
+	case goldap.LDAPResultInvalidCredentials:
+		if m := adDataCode.FindStringSubmatch(text); m != nil {
+			switch strings.ToLower(m[1]) {
+			case "52e":
+				return diag.New(diag.StageBind, "ldap.bind.invalid_credentials", "用户名或口令错误", "核对用户名与口令；使用 DN 或 UPN（user@domain）", false, err)
+			case "525":
+				return diag.New(diag.StageBind, "ldap.bind.user_not_found", "用户不存在", "核对用户名与域", false, err)
+			case "530", "531":
+				return diag.New(diag.StageBind, "ldap.bind.logon_restricted", "该账户当前不允许登录（时间或工作站限制）", "联系域管理员", false, err)
+			case "532", "701":
+				return diag.New(diag.StageBind, "ldap.bind.password_expired", "口令或账户已过期", "先修改口令或联系域管理员", false, err)
+			case "533":
+				return diag.New(diag.StageBind, "ldap.bind.account_disabled", "账户已被禁用", "联系域管理员启用该账户", false, err)
+			case "773":
+				return diag.New(diag.StageBind, "ldap.bind.must_change_password", "必须先修改口令", "先修改口令后再重试", false, err)
+			case "775":
+				return diag.New(diag.StageBind, "ldap.bind.account_locked", "账户已被锁定", "等待锁定时间结束或联系域管理员解锁", false, err)
+			}
+		}
+		return diag.New(diag.StageBind, "ldap.bind.invalid_credentials", "用户名或口令错误", "核对用户名与口令", false, err)
+	case goldap.LDAPResultInappropriateAuthentication:
+		return diag.New(diag.StageBind, "ldap.bind.inappropriate_auth", "服务器不接受这种认证方式", "换用其他认证方式", false, err)
+	case goldap.LDAPResultUnwillingToPerform:
+		return diag.New(diag.StageBind, "ldap.bind.unwilling", "服务器拒绝执行绑定", "多半是服务器策略要求加密连接；改用 LDAPS 或 StartTLS", false, err)
+	}
+	if strings.Contains(text, "80090346") {
+		return diag.New(diag.StageBind, "ldap.bind.channel_binding", "域控要求 TLS 通道绑定（channel binding），当前的 Kerberos 实现无法满足",
+			"改用 LDAPS/StartTLS 上的简单绑定，或在域控上把 LdapEnforceChannelBinding 调为 1（按需）", false, err)
+	}
+	return diag.New(diag.StageBind, "ldap.bind.failed", "绑定失败", "查看本地日志获取详情", false, err)
+}
+
+// classifyTLS 把握手失败翻译成诊断。
+func classifyTLS(err error, host string, startTLS bool) *diag.Error {
+	var ua x509.UnknownAuthorityError
+	var hn x509.HostnameError
+	var ci x509.CertificateInvalidError
+	code := "ldap.tls.handshake_failed"
+	msg, hint := "TLS 握手失败", "确认该端口确实提供 TLS；检查证书与服务器配置"
+	switch {
+	case errors.As(err, &ua):
+		code, msg, hint = "ldap.tls.unknown_authority", "服务器证书不受信任（颁发者未知）", "在域设置里导入域的根 CA 证书；不建议关闭证书校验"
+	case errors.As(err, &hn):
+		code, msg, hint = "ldap.tls.hostname_mismatch", "服务器证书与主机名 "+host+" 不匹配", "用证书里列出的主机名连接（FQDN），而不是 IP；IP 连接时用「服务器地址」覆盖"
+	case errors.As(err, &ci) && ci.Reason == x509.Expired:
+		code, msg, hint = "ldap.tls.cert_expired", "服务器证书已过期或尚未生效", "更换域控证书；同时检查本机时间"
+	// go-ldap 的 StartTLS 把握手错误用 %v 格式化成字符串，类型信息丢失，只能按文本兜底。
+	case strings.Contains(err.Error(), "x509: certificate signed by unknown authority"):
+		code, msg, hint = "ldap.tls.unknown_authority", "服务器证书不受信任（颁发者未知）", "在域设置里导入域的根 CA 证书；不建议关闭证书校验"
+	case strings.Contains(err.Error(), "x509: certificate is valid for"), strings.Contains(err.Error(), "x509: certificate is not valid for"):
+		code, msg, hint = "ldap.tls.hostname_mismatch", "服务器证书与主机名 "+host+" 不匹配", "用证书里列出的主机名连接（FQDN），而不是 IP；IP 连接时用「服务器地址」覆盖"
+	case strings.Contains(err.Error(), "x509: certificate has expired"):
+		code, msg, hint = "ldap.tls.cert_expired", "服务器证书已过期或尚未生效", "更换域控证书；同时检查本机时间"
+	case errors.Is(err, context.DeadlineExceeded):
+		code, msg, hint = "ldap.tls.timeout", "TLS 握手超时", "检查网络与防火墙"
+	}
+	if startTLS && code == "ldap.tls.handshake_failed" {
+		code, msg, hint = "ldap.tls.starttls_failed", "服务器不接受 StartTLS 升级", "确认域控已配置证书并允许 StartTLS；不会自动回退到明文"
+	}
+	return diag.New(diag.StageTLS, code, msg, hint, false, err)
+}
+
+// refusePlaintext 是明文绑定的策略拒绝（发生在任何网络 I/O 之前）。
+func refusePlaintext(kind AuthKind) *diag.Error {
+	what := "口令"
+	if kind == AuthKerberos {
+		what = "Kerberos 认证"
+	}
+	return diag.New(diag.StageBind, "ldap.bind.plaintext_refused", "明文 LDAP 连接上默认不发送"+what,
+		"请改用 LDAPS 或 StartTLS；确实无法加密时，可在域设置里开启「允许明文绑定」（高风险，Kerberos 在此只保护口令，不保护会话内容）", false,
+		fmt.Errorf("plaintext %s bind refused by client policy", kind))
+}
+
+// RejectPlainUnicodePwd 预留给 Phase 3 的重置密码：unicodePwd 修改只允许在已加密连接上进行。
+func RejectPlainUnicodePwd(secure bool, attrs []string) error {
+	if secure {
+		return nil
+	}
+	for _, a := range attrs {
+		if strings.EqualFold(a, "unicodePwd") {
+			return diag.New(diag.StageBind, "ldap.modify.insecure_password", "重置口令必须经 LDAPS 或 StartTLS", "改用加密连接", false, nil)
+		}
+	}
+	return nil
+}

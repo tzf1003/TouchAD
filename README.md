@@ -63,7 +63,7 @@ bun run build          # 构建当前平台的应用产物（Windows 安装包 /
 go vet ./... && go test ./...        # Go 检查与单元测试
 
 # 对隔离的 Samba AD 实验环境运行集成测试
-docker compose -f deploy/samba-ad/compose.yaml up -d --wait
+docker compose -f deploy/samba-ad/compose.yaml up -d --build --wait
 go test -tags integration ./internal/protocol/... ./internal/service/...
 docker compose -f deploy/samba-ad/compose.yaml down -v
 ```
