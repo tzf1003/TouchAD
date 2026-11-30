@@ -29,5 +29,6 @@ export default defineConfig({
     strictPort: true,
     watch: { ignored: ["**/.mygo/**", "**/build/**"] },
   },
-  build: { outDir: "dist", emptyOutDir: true },
+  // 严格 CSP 的 font-src 只有 'self'，字体不得内联成 data: URL。
+  build: { outDir: "dist", emptyOutDir: true, assetsInlineLimit: 0 },
 });

@@ -17,7 +17,8 @@ export const en: Record<MessageKey, string> = {
   "common.cancelled": "Cancelled",
   "common.loadFailed": "Failed to load",
   "common.opFailed": "Operation failed",
-  "common.confirmDelete": "Click again to delete “{name}”",
+  "common.confirmDelete": "Delete “{name}”?",
+  "common.confirmDeleteHint": "This cannot be undone and is written to the audit log. You will be asked to confirm again in a system dialog.",
   "common.minutes": "min",
 
   "nav.aria": "Main navigation",

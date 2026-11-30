@@ -15,12 +15,12 @@ export function StageList({ stages }: { stages: StageDTO[] }) {
         const status = ["ok", "failed", "skipped"].includes(s.status) ? t(`domains.stage.status.${s.status}` as MessageKey) : s.status;
         return (
           <li key={`${s.server}-${s.stage}-${i}`} className="flex items-start gap-2">
-            <Icon className={s.status === "ok" ? "mt-0.5 size-4 text-success" : s.status === "failed" ? "mt-0.5 size-4 text-destructive" : "mt-0.5 size-4 text-muted-foreground"} />
+            <Icon className={s.status === "ok" ? "mt-0.5 size-4 text-success" : s.status === "failed" ? "mt-0.5 size-4 text-danger" : "mt-0.5 size-4 text-muted-foreground"} />
             <div className="min-w-0">
               <span className="font-medium">{name}</span> <span className="text-muted-foreground">{status} · {s.elapsedMs} ms · {s.server}</span>
               {s.detail ? <div className="truncate font-mono text-xs text-muted-foreground">{s.detail}</div> : null}
               {s.error ? (
-                <div className="text-destructive">
+                <div className="text-danger">
                   {errorText(s.error.code) ?? s.error.message}
                   {s.error.hint && !errorText(s.error.code) ? <span className="text-muted-foreground"> — {s.error.hint}</span> : null}
                   <span className="ml-2 font-mono text-xs text-muted-foreground">{s.error.code}</span>

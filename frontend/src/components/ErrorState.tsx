@@ -6,8 +6,8 @@ import type { AppError } from "@/lib/errors";
 export function ErrorState({ error, title }: { error: AppError; title?: string }) {
   const { t, errorText } = useI18n();
   return (
-    <div role="alert" className="flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm">
-      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" />
+    <div role="alert" className="flex items-start gap-2 rounded-md border border-danger-border bg-danger-subtle px-3 py-2 text-sm">
+      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-danger" />
       <div className="space-y-1">
         <p className="font-medium">{title ?? t("common.loadFailed")}</p>
         <p>{errorText(error.code) ?? error.message}</p>

@@ -18,7 +18,8 @@ export const zhCN = {
   "common.cancelled": "已取消",
   "common.loadFailed": "加载失败",
   "common.opFailed": "操作失败",
-  "common.confirmDelete": "再点一次确认删除「{name}」",
+  "common.confirmDelete": "删除「{name}」？",
+  "common.confirmDeleteHint": "此操作不可撤销，会写入审计日志；随后还需要在系统确认框中再次确认。",
   "common.minutes": "分钟",
 
   "nav.aria": "主导航",
