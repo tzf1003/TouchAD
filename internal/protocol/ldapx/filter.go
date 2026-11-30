@@ -96,6 +96,23 @@ func (n *FilterNode) Attributes() []string {
 	return out
 }
 
+// UntypedExtensible 报告过滤器里是否有不指定属性的扩展匹配（如 `(:dn:=x)`、`(:1.2.840.113556.1.4.803:=2)`）：
+// 服务器会把规则应用到条目的所有属性上，等于隐式引用了每一个属性（包括敏感属性）。
+func (n *FilterNode) UntypedExtensible() bool {
+	if n == nil {
+		return false
+	}
+	if n.Op == FilterExtensible && n.Attr == "" {
+		return true
+	}
+	for _, c := range n.Children {
+		if c.UntypedExtensible() {
+			return true
+		}
+	}
+	return false
+}
+
 // Describe 返回过滤器的白话描述（界面「读作：…」）。
 func (n *FilterNode) Describe() string {
 	switch n.Op {

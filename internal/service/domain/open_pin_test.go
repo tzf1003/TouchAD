@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
+	"github.com/tzf1003/touchad/internal/store"
 )
 
 // 目录连接（Open）与测试连接一样带上该主机的 pin：pin 优先于跳过校验，不匹配时返回 pin_mismatch。
@@ -122,5 +123,28 @@ func TestOpenUsesCrossDomainPinsAndInvalidatesSiblings(t *testing.T) {
 	}
 	if fp2, _ := e.svc.Fingerprint(ctx, b.ID); fp2 == fp1 {
 		t.Fatal("取消固定后 B 的连接指纹应变化")
+	}
+}
+
+// 同钥换发证书的自动刷新会写库、推进域的更新时间，但不应让刚建好的连接作废：指纹不含更新时间，只含连接设置、凭据与 pin 的公钥集合。
+func TestFingerprintStableAcrossPinRefresh(t *testing.T) {
+	e := setup(t)
+	info, _ := pinnedDomain(t, e)
+	ctx := context.Background()
+	before, err := e.svc.Fingerprint(ctx, info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := e.svc.casPins(ctx, info.ID, func(cur store.Domain) ([]store.TLSPin, error) {
+		pins := append([]store.TLSPin(nil), cur.TLSPins...)
+		pins[0].CertSHA256 = "reissued"
+		return pins, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := e.svc.Fingerprint(ctx, info.ID)
+	if before != after {
+		t.Fatalf("换发刷新不应改变连接指纹: %q → %q", before, after)
 	}
 }

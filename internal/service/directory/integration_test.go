@@ -40,6 +40,7 @@ import (
 	"github.com/tzf1003/touchad/internal/service/credential"
 	"github.com/tzf1003/touchad/internal/service/domain"
 	"github.com/tzf1003/touchad/internal/session"
+	"github.com/tzf1003/touchad/internal/store"
 	"github.com/tzf1003/touchad/internal/store/sqlite"
 )
 
@@ -603,6 +604,54 @@ func TestLabSensitiveAttributeVariantsAndOIDs(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// 静态清单没有登记 OID 的敏感属性（msSFU30Password，由真实架构解析）、带前导零与 OID. 前缀的写法、不指定属性的扩展匹配：
+// MCP 过滤器被拒绝；本地读取走 directory.read_sensitive 审计；未解析的数字 OID 按敏感处理。
+func TestLabSensitiveOIDResolvedFromSchema(t *testing.T) {
+	lb := newLab(t, labAdmin, adminPass, 10636, "")
+	op := access.Local("lab")
+	ctx := context.Background()
+	const sfu = "1.2.840.113556.1.6.18.1.337" // msSFU30Password 的 attributeID
+	if IsSensitiveStatic(sfu) {
+		t.Fatal("本测试要覆盖静态清单没有登记的 OID")
+	}
+	for _, filter := range []string{"(" + sfu + "=*)", "(1.2.840.113556.1.6.18.1.0337=*)", "(OID." + sfu + ";binary=x)", "(msSFU30Password=*)",
+		"(1.2.840.113556.1.4.090=*)", "(OID.1.2.840.113556.1.4.90=*)", "(9.8.7.6=*)", "(:caseIgnoreMatch:=x)", "(&(objectClass=user)(:1.2.840.113556.1.4.803:=2))"} {
+		_, err := lb.svc.Search(ctx, access.MCP("claude"), SearchRequest{DomainID: lb.domID, Filter: filter})
+		var de *access.DeniedError
+		if err == nil || !asDenied(err, &de) || de.Code != CodeSensitiveQuery {
+			t.Errorf("MCP 过滤器 %s 应被拒绝: %v", filter, err)
+		}
+	}
+	// 解析到非敏感属性的 OID（cn = 2.5.4.3，含前导零写法）不被误拒。
+	for _, filter := range []string{"(2.5.4.3=Administrator)", "(2.5.04.3=Administrator)", "(OID.2.5.4.3=Administrator)"} {
+		// Samba 自己不按 OID 写法求值属性（命中数为 0），这里只断言没被我们误拒。
+		if _, err := lb.svc.Search(ctx, access.MCP("claude"), SearchRequest{DomainID: lb.domID, Filter: filter, MaxResults: 5}); err != nil {
+			t.Errorf("MCP 过滤器 %s 不应被拒绝: %v", filter, err)
+		}
+	}
+	// 本地操作员按 OID 点名读取 → read_sensitive 审计，且不返回值。
+	admin := "CN=Administrator,CN=Users," + labBase
+	pg, err := lb.svc.Search(ctx, op, SearchRequest{DomainID: lb.domID, BaseDN: admin, Scope: ScopeBase, Filter: "(objectClass=*)", Attributes: []string{"1.2.840.113556.1.6.18.1.0337", "cn"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range pg.Entries {
+		for _, a := range e.Attributes {
+			if strings.EqualFold(a.Name, "msSFU30Password") || strings.HasPrefix(a.Name, "1.2.840.113556.1.6.18.1.") {
+				for _, v := range a.Values {
+					if v.Raw != "" {
+						t.Errorf("%s 泄露", a.Name)
+					}
+				}
+			}
+		}
+	}
+	_, total, err := lb.db.Audit().List(ctx, store.AuditFilter{Action: string(access.ActDirectoryReadSensitive)}, store.Page{Limit: 50})
+	if err != nil || total == 0 {
+		t.Fatalf("按 OID 点名读取应写 directory.read_sensitive 审计: %v / %d", err, total)
 	}
 }
 

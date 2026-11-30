@@ -7,6 +7,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -72,7 +73,11 @@ type item[C io.Closer] struct {
 	state    State
 	lastUsed time.Time
 	dialing  *dialCall[C]
+	epoch    uint64 // 每次 Recycle 加一；拨号期间被回收的连接建好后不得放进池（它是按回收前的配置/pin 建的）
 }
+
+// errRecycledDuringDial 唤醒等在同一次拨号上的调用方重试：它们要的是回收之后的连接。
+var errRecycledDuringDial = fmt.Errorf("recycled during dial: %w", context.Canceled)
 
 type dialCall[C io.Closer] struct {
 	done chan struct{}
@@ -146,6 +151,7 @@ func (m *Manager[C]) Get(ctx context.Context, key, fp string, dial DialFunc[C]) 
 		}
 		call := &dialCall[C]{done: make(chan struct{})}
 		it.dialing = call
+		epoch := it.epoch
 		prev := it.state
 		next := StateConnecting
 		if prev == StateDegraded {
@@ -185,6 +191,18 @@ func (m *Manager[C]) Get(ctx context.Context, key, fp string, dial DialFunc[C]) 
 			_ = conn.Close()
 			return Lease[C]{}, ErrClosed
 		}
+		if it.epoch != epoch {
+			// 拨号期间被回收（pin/凭据/配置变了，或锁屏）：这条连接按旧状态建成，不放回池，重新拨号。
+			it.state = StateIdle
+			call.err = errRecycledDuringDial
+			close(call.done)
+			m.mu.Unlock()
+			_ = conn.Close()
+			if ctx.Err() != nil {
+				return Lease[C]{}, ctx.Err()
+			}
+			continue
+		}
 		m.gen++
 		it.conn, it.has, it.gen, it.fp, it.lastUsed = conn, true, m.gen, fp, m.opt.Now()
 		call.conn, call.gen = conn, it.gen
@@ -217,6 +235,9 @@ func (m *Manager[C]) Recycle(key, reason string) {
 	it := m.items[key]
 	var c C
 	has := false
+	if it != nil {
+		it.epoch++
+	}
 	if it != nil && it.has {
 		c, has = it.conn, true
 		m.dropLocked(it)
@@ -233,7 +254,7 @@ func (m *Manager[C]) RecycleWhere(match func(key string) bool, reason string) in
 	m.mu.Lock()
 	var keys []string
 	for k, it := range m.items {
-		if it.has && match(k) {
+		if (it.has || it.dialing != nil) && match(k) {
 			keys = append(keys, k)
 		}
 	}

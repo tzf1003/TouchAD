@@ -36,7 +36,8 @@ type Service struct {
 	mu      sync.Mutex
 	infos   map[string]connInfo // key = 池 key
 	cursors map[string]*cursor
-	schemas map[string]*schemaCache // key = domainID
+	schemas map[string]*schemaCache      // key = domainID
+	oids    map[string]map[string]string // key = domainID → 规范化的数字 OID → 属性名（小写），按域架构解析所得
 	notify  func(Status)
 }
 
@@ -49,7 +50,7 @@ type connInfo struct {
 // New 构造。idle 为空闲回收时间（0 取 5 分钟）。
 func New(guard *access.Guard, opener Opener, idle time.Duration) *Service {
 	s := &Service{guard: guard, opener: opener, now: time.Now,
-		infos: map[string]connInfo{}, cursors: map[string]*cursor{}, schemas: map[string]*schemaCache{}}
+		infos: map[string]connInfo{}, cursors: map[string]*cursor{}, schemas: map[string]*schemaCache{}, oids: map[string]map[string]string{}}
 	s.pool = session.New[ldapx.Conn](session.Options{IdleTimeout: idle, Classify: classify, OnStatus: s.onStatus})
 	return s
 }
@@ -84,6 +85,7 @@ func (s *Service) Forget(domainID string) {
 	s.pool.Recycle(poolKey(domainID), "域配置已变更，已断开目录连接")
 	s.mu.Lock()
 	delete(s.schemas, domainID)
+	delete(s.oids, domainID)
 	for tok, c := range s.cursors {
 		if c.domainID == domainID {
 			delete(s.cursors, tok)
@@ -99,6 +101,7 @@ func (s *Service) RecycleAll(reason string) {
 	s.mu.Lock()
 	s.cursors = map[string]*cursor{}
 	s.schemas = map[string]*schemaCache{}
+	s.oids = map[string]map[string]string{}
 	s.infos = map[string]connInfo{}
 	s.mu.Unlock()
 }
@@ -266,13 +269,17 @@ func (s *Service) req(actor access.Actor, action, domainID, summary, summaryEN, 
 // sensitiveNames 返回 names 里的敏感属性，去重（按原样写法，大小写不敏感）、保持首次出现顺序。
 // 逐个属性描述判断，不按基名合并：`ms-Mcs-AdmPwd` 与 `ms-Mcs-AdmPwd;range=0-*` 都要出现在结果里，
 // 否则 shape 里按返回名查表时会漏掉带选项的写法。
-// 判断依据：静态清单（名字与 OID，internal/redact）、该域架构里的 CONFIDENTIAL 属性（名字与 attributeID）；
-// 数字 OID 且机密属性集还没载入成功时按敏感处理（无法确认它不是机密属性）。
+// 判断依据（同一个函数，MCP 过滤拒绝、read_sensitive 审计与条目屏蔽共用）：
+//   - 静态清单（名字与已知 OID，internal/redact）；
+//   - 该域架构里的 CONFIDENTIAL 属性（名字与 attributeID）；
+//   - 数字 OID 写法：先规范化（去 `OID.` 前缀与前导零），再用 ensureOIDs 从架构解析出的名字按上面两条判断；
+//     解析不到的数字 OID 一律按敏感处理（失败即敏感）；
+//   - 不指定属性的扩展匹配（AnyAttribute）等于引用了所有属性，按敏感处理。
 func (s *Service) sensitiveNames(domainID string, names []string) []string {
 	s.mu.Lock()
 	sc := s.schemas[domainID]
+	oidNames := s.oids[domainID]
 	s.mu.Unlock()
-	known := sc != nil && !sc.confLoaded.IsZero()
 	var out []string
 	seen := map[string]bool{}
 	for _, n := range names {
@@ -281,7 +288,12 @@ func (s *Service) sensitiveNames(domainID string, names []string) []string {
 			continue
 		}
 		k := attrKey(n)
-		if IsSensitiveStatic(n) || (sc != nil && sc.confidential[k]) || (isNumericOID(n) && !known) {
+		sens := n == AnyAttribute || IsSensitiveStatic(n) || (sc != nil && sc.confidential[k])
+		if !sens && isNumericOID(n) {
+			name, ok := oidNames[k]
+			sens = !ok || IsSensitiveStatic(name) || (sc != nil && sc.confidential[attrKey(name)])
+		}
+		if sens {
 			seen[l] = true
 			out = append(out, n)
 		}

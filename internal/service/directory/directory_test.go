@@ -87,6 +87,17 @@ func (c *fakeConn) SearchPage(ctx context.Context, r ldapx.PageRequest) (ldapx.P
 			}
 			src = f
 		}
+		if i := strings.Index(r.Filter, "(attributeID="); i >= 0 { // 按 OID 解析属性名
+			oid := strings.TrimSuffix(r.Filter[i+len("(attributeID="):], ")")
+			oid = oid[:strings.IndexByte(oid, ')')]
+			var f []ldapx.Entry
+			for _, e := range c.schema {
+				if v := e.Attributes["attributeID"]; len(v) > 0 && v[0] == oid {
+					f = append(f, e)
+				}
+			}
+			src = f
+		}
 	}
 	if r.PageSize <= 0 {
 		return ldapx.PageResult{Done: true}, nil
@@ -177,7 +188,9 @@ func setup(t *testing.T, users int) *env {
 		}},
 	}, schema: []ldapx.Entry{
 		{DN: "CN=secretish," + schemaNC, Attributes: map[string][]string{"lDAPDisplayName": {"secretish"}, "attributeID": {"1.2.3.4.5"}, "searchFlags": {"128"}, "attributeSyntax": {"2.5.5.12"}, "isSingleValued": {"TRUE"}}},
-		{DN: "CN=cn," + schemaNC, Attributes: map[string][]string{"lDAPDisplayName": {"cn"}, "searchFlags": {"1"}, "attributeSyntax": {"2.5.5.12"}, "isSingleValued": {"TRUE"}}},
+		{DN: "CN=msSFU30Password," + schemaNC, Attributes: map[string][]string{"lDAPDisplayName": {"msSFU30Password"}, "attributeID": {"1.2.840.113556.1.6.18.1.337"}, "searchFlags": {"0"}, "attributeSyntax": {"2.5.5.12"}, "isSingleValued": {"TRUE"}}},
+		{DN: "CN=cn," + schemaNC, Attributes: map[string][]string{"lDAPDisplayName": {"cn"}, "attributeID": {"2.5.4.3"}, "searchFlags": {"1"}, "attributeSyntax": {"2.5.5.12"}, "isSingleValued": {"TRUE"}}},
+		{DN: "CN=cn-old," + schemaNC, Attributes: map[string][]string{"lDAPDisplayName": {"cn"}, "searchFlags": {"1"}, "attributeSyntax": {"2.5.5.12"}, "isSingleValued": {"TRUE"}}},
 	}}
 	op := &fakeOpener{fp: "v1"}
 	op.next = func() *fakeConn { // 每次 Open 给一个新连接（共享数据），旧连接被回收后不能复用

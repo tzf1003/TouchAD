@@ -155,3 +155,21 @@ func TestSensitiveAttributeDescriptions(t *testing.T) {
 		t.Error("IsNumericOID 判断有误")
 	}
 }
+
+func TestAttrBaseNormalizesOID(t *testing.T) {
+	for in, want := range map[string]string{
+		"1.2.840.113556.1.4.090":         "1.2.840.113556.1.4.90",
+		"OID.1.2.840.113556.1.4.090;bin": "1.2.840.113556.1.4.90",
+		"oid.2.5.04.3":                   "2.5.4.3",
+		"1.0.0":                          "1.0.0",
+		"1..2":                           "1..2",
+		"cn":                             "cn",
+	} {
+		if got := AttrBase(in); got != want {
+			t.Errorf("AttrBase(%q) = %q，想要 %q", in, got, want)
+		}
+	}
+	if !IsSensitiveAttribute("1.2.840.113556.1.4.090") || !IsSensitiveAttribute("OID.1.2.840.113556.1.4.90") {
+		t.Error("前导零与 OID. 前缀写法的 unicodePwd 应判为敏感")
+	}
+}

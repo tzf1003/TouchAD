@@ -174,3 +174,47 @@ func TestClose(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// 拨号期间被回收（pin 变了）：这条按旧状态建成的连接不能放回池，调用方拿到的是回收之后重新拨的连接。
+func TestRecycleDuringDialDoesNotPoolStaleConn(t *testing.T) {
+	rec := &recorder{}
+	m := newMgr(rec, nil)
+	var n atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	var conns []*fakeConn
+	var mu sync.Mutex
+	dial := func(context.Context) (*fakeConn, error) {
+		c := &fakeConn{id: int(n.Add(1))}
+		mu.Lock()
+		conns = append(conns, c)
+		mu.Unlock()
+		if c.id == 1 {
+			close(started)
+			<-release
+		}
+		return c, nil
+	}
+	type res struct {
+		l   Lease[*fakeConn]
+		err error
+	}
+	out := make(chan res, 1)
+	go func() {
+		l, err := m.Get(context.Background(), "k", "v1", dial)
+		out <- res{l, err}
+	}()
+	<-started
+	if got := m.RecycleWhere(func(string) bool { return true }, "pin 变了"); got != 1 {
+		t.Fatalf("RecycleWhere 应命中拨号中的项: %d", got)
+	}
+	close(release)
+	r := <-out
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(conns) != 2 || !conns[0].closed.Load() || r.l.Conn != conns[1] || conns[1].closed.Load() {
+		t.Fatalf("旧拨号结果应被关闭并重新拨号: conns=%d lease=%v", len(conns), r.l.Conn)
+	}
+}

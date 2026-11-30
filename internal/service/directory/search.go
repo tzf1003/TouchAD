@@ -26,7 +26,7 @@ func (s *Service) ValidateFilter(domainID, filter string) FilterCheck {
 		}
 		return FilterCheck{Issue: &FilterIssue{Code: CodeInvalidFilter, Message: err.Error()}}
 	}
-	attrs := n.Attributes()
+	attrs := filterAttrsOfNode(n)
 	return FilterCheck{OK: true, Reads: n.Describe(), Attributes: attrs, Sensitive: s.sensitiveNames(domainID, attrs)}
 }
 
@@ -91,9 +91,10 @@ func (s *Service) Search(ctx context.Context, actor access.Actor, in SearchReque
 	if max > HardMaxResults {
 		max = HardMaxResults
 	}
-	filterAttrs := node.Attributes()
-	// 架构里的 CONFIDENTIAL 属性要先读架构才知道（结果缓存）；读不到时退回静态敏感清单。
+	filterAttrs := filterAttrsOfNode(node)
+	// 架构里的 CONFIDENTIAL 属性、数字 OID 对应的属性名要先读架构才知道（结果缓存）；读不到时 OID 按敏感处理。
 	s.ensureConfidential(ctx, actor, in.DomainID)
+	s.ensureOIDs(ctx, actor, in.DomainID, append(append([]string{}, filterAttrs...), in.Attributes...))
 	filterSens := s.sensitiveNames(in.DomainID, filterAttrs)
 	if actor.Kind() == "mcp" && len(filterSens) > 0 {
 		return Page{}, s.guard.Reject(ctx, s.req(actor, access.ActDirectoryRead, in.DomainID, "目录搜索被拒绝：过滤器引用了敏感属性", "Directory search rejected: the filter references sensitive attributes", in.BaseDN,
@@ -181,7 +182,7 @@ func (s *Service) nextPage(ctx context.Context, actor access.Actor, in SearchReq
 
 func filterAttrsOf(filter string) []string {
 	if n, err := ldapx.ParseFilter(filter); err == nil {
-		return n.Attributes()
+		return filterAttrsOfNode(n)
 	}
 	return nil
 }
@@ -241,6 +242,7 @@ func (s *Service) ReadEntry(ctx context.Context, actor access.Actor, domainID, d
 		return EntryResult{}, errs.New(errs.CodeInvalidArgument, "缺少域或 DN")
 	}
 	s.ensureConfidential(ctx, actor, domainID)
+	s.ensureOIDs(ctx, actor, domainID, attrs)
 	sens := s.sensitiveNames(domainID, attrs)
 	action := access.ActDirectoryRead
 	detail := map[string]any{}
@@ -275,6 +277,7 @@ func (s *Service) ReadSecret(ctx context.Context, actor access.Actor, domainID, 
 		return SecretValue{}, errs.New(errs.CodeInvalidArgument, "需要域、DN 与单个属性名")
 	}
 	s.ensureConfidential(ctx, actor, domainID)
+	s.ensureOIDs(ctx, actor, domainID, []string{attr})
 	if len(s.sensitiveNames(domainID, []string{attr})) == 0 {
 		return SecretValue{}, errs.New(CodeNotSensitive, "该属性不在敏感属性清单中，请通过普通读取查看")
 	}

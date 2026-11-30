@@ -52,14 +52,39 @@ var sensitiveOIDs = map[string]struct{}{
 	"1.2.840.113556.1.8000.2554.50.1": {},
 }
 
-// AttrBase 把 LDAP 属性描述（RFC 4512 §2.5）规范成基名：去空白、转小写、去掉 `;option` 选项与 `oid.` 前缀。
+// AttrBase 把 LDAP 属性描述（RFC 4512 §2.5）规范成基名：去空白、转小写、去掉 `;option` 选项与 `oid.` 前缀，数字 OID 去掉各段前导零。
 // 请求侧与返回侧都经它比较，避免 `ms-Mcs-AdmPwd;range=0-*`、`UNICODEPWD;binary` 一类写法绕过。
 func AttrBase(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	if i := strings.IndexByte(n, ';'); i >= 0 {
 		n = n[:i]
 	}
-	return strings.TrimPrefix(n, "oid.")
+	n = strings.TrimPrefix(n, "oid.")
+	return normOID(n)
+}
+
+// normOID 把点分数字 OID 规范成不带前导零的写法（`1.2.840.113556.1.4.090` → `…4.90`）；不是数字 OID 时原样返回。
+func normOID(n string) string {
+	if n == "" || n[0] < '0' || n[0] > '9' || !strings.Contains(n, ".") {
+		return n
+	}
+	parts := strings.Split(n, ".")
+	for i, p := range parts {
+		if p == "" {
+			return n
+		}
+		for _, c := range p {
+			if c < '0' || c > '9' {
+				return n
+			}
+		}
+		if t := strings.TrimLeft(p, "0"); t == "" {
+			parts[i] = "0"
+		} else {
+			parts[i] = t
+		}
+	}
+	return strings.Join(parts, ".")
 }
 
 // IsNumericOID 判断属性描述的基名是否是点分数字 OID。

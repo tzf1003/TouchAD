@@ -161,6 +161,63 @@ func (s *Service) ensureConfidential(ctx context.Context, actor access.Actor, do
 	s.mu.Unlock()
 }
 
+// ensureOIDs 把 names 里的数字 OID（先规范化）按该域架构解析成属性名并缓存（attributeID ↔ lDAPDisplayName），
+// 供 sensitiveNames 判断；已缓存的不再查。查询失败或架构里没有该 OID 时不缓存，sensitiveNames 对它按敏感处理（失败即敏感）。
+func (s *Service) ensureOIDs(ctx context.Context, actor access.Actor, domainID string, names []string) {
+	var need []string
+	s.mu.Lock()
+	cache := s.oids[domainID]
+	s.mu.Unlock()
+	seen := map[string]bool{}
+	for _, n := range names {
+		if !isNumericOID(n) {
+			continue
+		}
+		k := attrKey(n)
+		if seen[k] || IsSensitiveStatic(k) {
+			continue
+		}
+		seen[k] = true
+		if _, ok := cache[k]; !ok {
+			need = append(need, k)
+		}
+	}
+	if len(need) == 0 || len(need) > 20 {
+		return // 过多的 OID 不逐个查架构：它们都会按未解析处理（敏感）
+	}
+	got := map[string]string{}
+	_ = s.do(ctx, actor, domainID, 0, func(c ldapx.Conn, _ uint64) error {
+		nc := s.rootOf(domainID).SchemaNamingContext
+		if nc == "" {
+			return errs.New(CodeReadFailed, "服务器没有公布架构命名上下文")
+		}
+		for _, o := range need {
+			res, err := c.SearchPage(ctx, ldapx.PageRequest{SearchRequest: ldapx.SearchRequest{BaseDN: nc, Scope: ldapx.ScopeOne,
+				Filter: "(&(objectClass=attributeSchema)(attributeID=" + o + "))", Attributes: []string{"lDAPDisplayName", "attributeID"}}, PageSize: 2})
+			if err != nil {
+				return err
+			}
+			for _, e := range res.Entries {
+				if n := first(e, "lDAPDisplayName"); n != "" && attrKey(first(e, "attributeID")) == o {
+					got[o] = attrKey(n)
+				}
+			}
+		}
+		return nil
+	})
+	if len(got) == 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.oids[domainID] == nil {
+		s.oids[domainID] = map[string]string{}
+	}
+	for k, v := range got {
+		s.oids[domainID][k] = v
+	}
+	s.mu.Unlock()
+}
+
 func first(e ldapx.Entry, name string) string {
 	if v := e.Get(name); len(v) > 0 {
 		return v[0]

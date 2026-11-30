@@ -93,3 +93,18 @@ func TestParseFilterLimits(t *testing.T) {
 		t.Fatal("过长的过滤器应被拒绝")
 	}
 }
+
+func TestUntypedExtensible(t *testing.T) {
+	for f, want := range map[string]bool{
+		"(:caseExactMatch:=x)": true, "(&(cn=a)(:1.2.840.113556.1.4.803:=2))": true, "(!(:caseExactMatch:=a))": true,
+		"(cn:dn:=x)": false, "(userAccountControl:1.2.840.113556.1.4.803:=2)": false, "(cn=a)": false,
+	} {
+		n, err := ParseFilter(f)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if got := n.UntypedExtensible(); got != want {
+			t.Errorf("%s: UntypedExtensible = %v，想要 %v", f, got, want)
+		}
+	}
+}

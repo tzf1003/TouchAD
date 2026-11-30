@@ -15,6 +15,7 @@ import (
 func TestSensitiveNamesVariants(t *testing.T) {
 	e := setup(t, 1)
 	e.svc.ensureConfidential(context.Background(), local, "d1")
+	e.svc.ensureOIDs(context.Background(), local, "d1", []string{"2.5.4.3"})
 	cases := []struct {
 		in   []string
 		want int
@@ -28,7 +29,7 @@ func TestSensitiveNamesVariants(t *testing.T) {
 		{[]string{"secretish;binary"}, 1},              // 架构 CONFIDENTIAL 属性的带选项写法
 		{[]string{"1.2.840.113556.1.4.90"}, 1},         // unicodePwd 的 attributeID
 		{[]string{"1.2.3.4.5", "1.2.3.4.5;binary"}, 2}, // 架构里 CONFIDENTIAL 属性的 attributeID
-		{[]string{"2.5.4.3"}, 0},                       // cn：机密属性集已载入，未命中就不是敏感
+		{[]string{"2.5.4.3"}, 0},                       // cn：架构里解析到非敏感名字
 	}
 	for _, c := range cases {
 		if got := e.svc.sensitiveNames("d1", c.in); len(got) != c.want {
@@ -86,17 +87,27 @@ func TestSensitiveFilterVariantsRejectedForMCP(t *testing.T) {
 	e := setup(t, 5)
 	e.svc.ensureConfidential(context.Background(), local, "d1")
 	mcp := access.MCP("claude")
+	dataReqs := func() int { // 只数对数据命名上下文的请求；架构查询（解析 OID）不算
+		n := 0
+		for _, r := range e.conn.reqs {
+			if r.BaseDN != schemaNC {
+				n++
+			}
+		}
+		return n
+	}
 	for _, f := range []string{
-		"(1.2.840.113556.1.4.90=*)", "(1.2.840.113556.1.4.90;binary=*)", "(&(cn=a*)(MS-MCS-ADMPWD;range=0-*=x*))", "(unicodePwd:caseExactMatch:=x)",
+		"(1.2.840.113556.1.4.090=*)", "(1.2.840.113556.1.6.18.1.337=*)", "(OID.1.2.840.113556.1.6.18.1.337=x)", "(1.2.840.113556.1.6.18.1.0337;binary=x)",
+		"(:1.2.840.113556.1.4.803:=2)", "(&(cn=a)(:caseExactMatch:=x))", "(1.2.3.9.9=*)", "(1.2.840.113556.1.4.90=*)", "(1.2.840.113556.1.4.90;binary=*)", "(&(cn=a*)(MS-MCS-ADMPWD;range=0-*=x*))", "(unicodePwd:caseExactMatch:=x)",
 		"(1.2.3.4.5=*)", "(OID.1.2.840.113556.1.4.90=*)", "(1.2.840.113556.1.8000.2554.50.1=*)",
 	} {
-		before := len(e.conn.reqs)
+		before := dataReqs()
 		_, err := e.svc.Search(context.Background(), mcp, SearchRequest{DomainID: "d1", Filter: f})
 		var de *access.DeniedError
 		if !errors.As(err, &de) || de.Code != CodeSensitiveQuery {
 			t.Errorf("%s 应被拒绝: %v", f, err)
 		}
-		if len(e.conn.reqs) != before {
+		if dataReqs() != before {
 			t.Errorf("%s 被拒绝的搜索不应对目录发出查询", f)
 		}
 	}
@@ -161,5 +172,49 @@ func TestTruncationExactlyAtMax(t *testing.T) {
 	}
 	if pg := run(999); !pg.Truncated || pg.Returned != 999 {
 		t.Fatalf("上限 999 应截断并只返回 999 条: truncated=%v returned=%d", pg.Truncated, pg.Returned)
+	}
+}
+
+// 静态清单没有登记 OID 的敏感属性（msSFU30Password）：按域架构把 OID 解析成名字后判断；
+// 解析不到的数字 OID 按敏感处理；解析到非敏感名字的 OID 不误伤。
+func TestSensitiveOIDResolvedViaSchema(t *testing.T) {
+	e := setup(t, 1)
+	ctx := context.Background()
+	check := func(name string, wantSens bool) {
+		t.Helper()
+		e.svc.ensureConfidential(ctx, local, "d1")
+		e.svc.ensureOIDs(ctx, local, "d1", []string{name})
+		if got := len(e.svc.sensitiveNames("d1", []string{name})) > 0; got != wantSens {
+			t.Errorf("%q 敏感 = %v，想要 %v", name, got, wantSens)
+		}
+	}
+	check("1.2.840.113556.1.6.18.1.337", true)  // msSFU30Password 的 attributeID
+	check("1.2.840.113556.1.6.18.1.0337", true) // 前导零
+	check("OID.1.2.840.113556.1.6.18.1.337;binary", true)
+	check("1.2.840.113556.1.4.090", true) // unicodePwd，静态 OID 清单
+	check("9.9.9.9", true)                // 架构里没有：失败即敏感
+	check("2.5.4.3", false)               // cn：解析到非敏感属性
+	check("2.5.04.3", false)
+
+	// 读条目：请求里用 OID 点名读取要走 read_sensitive 审计，返回的 msSFU30Password 被屏蔽。
+	dn := "CN=u1,OU=Corp," + baseDN
+	e.conn.byDN[dn] = ldapx.Entry{DN: dn, Attributes: map[string][]string{"cn": {"u1"}, "msSFU30Password": {"p@ss"}}}
+	res, err := e.svc.ReadEntry(ctx, local, "d1", dn, []string{"1.2.840.113556.1.6.18.1.0337", "cn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range res.Entry.Attributes {
+		if strings.EqualFold(a.Name, "msSFU30Password") && (!a.Masked || a.Values[0].Display != MaskText) {
+			t.Errorf("msSFU30Password 应被屏蔽: %+v", a)
+		}
+	}
+	var n int
+	for _, rec := range e.audits(t) {
+		if rec.Action == access.ActDirectoryReadSensitive {
+			n++
+		}
+	}
+	if n == 0 {
+		t.Error("按 OID 点名读取敏感属性应写 directory.read_sensitive 审计")
 	}
 }

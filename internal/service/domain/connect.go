@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
@@ -41,7 +42,10 @@ func (s *Service) Fingerprint(ctx context.Context, domainID string) (string, err
 	if err != nil {
 		return "", err
 	}
-	fp := d.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	// 不用域的 UpdatedAt：Open 成功后自动刷新已固定证书（同钥换发）也会写库、推进 UpdatedAt，
+	// 那样每次刷新都会让刚建好的连接立刻作废、多重连一次。这里改用连接相关设置本身（不含 pin）的摘要。
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%#v", toInput(d))))
+	fp := hex.EncodeToString(sum[:8])
 	if d.CredentialID != "" {
 		c, err := s.st.Credentials().Get(ctx, d.CredentialID)
 		if err != nil {
