@@ -100,7 +100,7 @@ export function EntryPanel({ domainId, dn, onError }: { domainId: string; dn: st
   // 注意：条目里的机密值始终是遮蔽标记；明文不经过这个查询，因此不会被 TanStack Query 缓存。
   const entry = useQuery({
     queryKey: ["ldap-entry", domainId, dn],
-    queryFn: () => DirectoryService.entry(domainId, dn, []),
+    queryFn: ({ signal }) => DirectoryService.entry.with({ signal })(domainId, dn, []),
     gcTime: 0,
     enabled: !!dn,
   });

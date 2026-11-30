@@ -1,4 +1,4 @@
--- 0002：Phase 2 的保存查询（LDAP Explorer，ARCHITECTURE.md §5.2）。
+-- 0003：Phase 2 的保存查询（LDAP Explorer，ARCHITECTURE.md §5.2）。
 -- 已应用的迁移不得修改（schema_migrations 记录 checksum）；变更请新增迁移。
 
 CREATE TABLE saved_queries (
@@ -15,4 +15,4 @@ CREATE TABLE saved_queries (
     UNIQUE (project_id, name)
 );
 
-CREATE INDEX saved_queries_project ON saved_queries (project_id, name);
+-- UNIQUE (project_id, name) 已带索引，列表按项目与名称排序直接用它。

@@ -224,6 +224,10 @@ func (s *DirectoryService) Search(ctx context.Context, in DirSearchDTO) (DirPage
 	if err != nil {
 		return DirPageDTO{}, err
 	}
+	// 界面路径的总量上限与界面标注一致（默认 1 万）；更大的上限只留给服务层其他调用方。
+	if in.MaxResults <= 0 || in.MaxResults > directory.DefaultMaxResults {
+		in.MaxResults = directory.DefaultMaxResults
+	}
 	p, err := svc.Search(ctx, a, directory.SearchRequest{DomainID: in.DomainID, BaseDN: in.BaseDN, Scope: directory.Scope(in.Scope),
 		Filter: in.Filter, Attributes: in.Attributes, PageSize: in.PageSize, MaxResults: in.MaxResults, Cursor: in.Cursor})
 	if err != nil {

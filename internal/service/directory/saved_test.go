@@ -52,13 +52,30 @@ func TestSavedQueriesCRUDAndValidation(t *testing.T) {
 		t.Fatalf("不存在的域应拒绝: %v", err)
 	}
 
+	// 长度与字符集上限：过长的 Base DN / 过滤器、带空白或括号的属性名都拒绝。
+	for name, in := range map[string]SavedQueryInput{
+		"长BaseDN": {Name: "a", BaseDN: strings.Repeat("a", maxQueryBaseDNLen+1), Filter: "(cn=*)"},
+		"长过滤器":    {Name: "b", Filter: "(cn=" + strings.Repeat("a", maxQueryFilterLen) + ")"},
+		"属性名含空格":  {Name: "c", Filter: "(cn=*)", Attributes: []string{"cn sn"}},
+		"属性名含括号":  {Name: "d", Filter: "(cn=*)", Attributes: []string{"cn)(x"}},
+		"空属性名":    {Name: "e", Filter: "(cn=*)", Attributes: []string{""}},
+		"过长属性名":   {Name: "f", Filter: "(cn=*)", Attributes: []string{strings.Repeat("a", maxQueryAttrLen+1)}},
+	} {
+		if _, err = q.Save(ctx, local, in); errs.Code(err) != errs.CodeInvalidArgument {
+			t.Fatalf("%s 应拒绝: %v", name, err)
+		}
+	}
+	if _, err = q.Save(ctx, local, SavedQueryInput{Name: "合法属性", Filter: "(cn=*)", Attributes: []string{"member;range=0-499", "*", "1.2.840.113556.1.4.90"}}); err != nil {
+		t.Fatalf("合法属性写法应通过: %v", err)
+	}
+
 	// 更新（覆盖）。
 	upd, err := q.Save(ctx, local, SavedQueryInput{ID: got.ID, Name: "停用账号v2", BaseDN: "OU=Corp,DC=lab", Filter: "(cn=*)"})
 	if err != nil || upd.Name != "停用账号v2" || upd.BaseDN != "OU=Corp,DC=lab" || upd.Scope != ScopeSub {
 		t.Fatalf("更新异常: %+v %v", upd, err)
 	}
 	l, err := q.List(ctx, local, "")
-	if err != nil || len(l) != 1 {
+	if err != nil || len(l) != 2 {
 		t.Fatalf("列表: %v %v", l, err)
 	}
 	if err = q.Delete(ctx, local, got.ID); err != nil {

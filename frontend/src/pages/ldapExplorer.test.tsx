@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,7 +15,7 @@ import { I18nProvider } from "@/i18n";
 import * as mygo from "@/mygo";
 import { ThemeProvider } from "@/lib/theme";
 import { LdapExplorer } from "./LdapExplorer";
-import { attrOf, classKind, parseAttrList, rdnName } from "./ldap/helpers";
+import { attrOf, classKind, mergeConn, parseAttrList, rdnName } from "./ldap/helpers";
 
 type Mock = ReturnType<typeof vi.fn>;
 const m = mygo as unknown as Record<string, Record<string, Mock>>;
@@ -80,7 +80,39 @@ describe("LDAP 浏览器：辅助函数", () => {
   });
 });
 
+describe("LDAP 浏览器：连接状态合并", () => {
+  const ev = { domainId: "d1", state: "disconnected", reason: "连接已断开", secure: true, supportsPaging: true, supportsSort: true, generation: 1 } as mygo.DirConnectionDTO;
+  it("事件只覆盖状态字段，保留服务器与命名上下文", () => {
+    const merged = mergeConn(conn, ev)!;
+    expect(merged.state).toBe("disconnected");
+    expect(merged.reason).toBe("连接已断开");
+    expect(merged.server).toBe("dc1.lab.touchad.test");
+    expect(merged.defaultNamingContext).toBe(BASE);
+  });
+  it("比 connect 结果旧的代际的事件被忽略；只有事件时原样返回", () => {
+    expect(mergeConn({ ...conn, generation: 3 }, { ...ev, generation: 2 })!.state).toBe("connected");
+    expect(mergeConn(undefined, ev)).toBe(ev);
+    expect(mergeConn(conn, undefined)).toBe(conn);
+  });
+});
+
 describe("LDAP 浏览器页面", () => {
+  it("连接事件到达后目录树与服务器名保留，并出现重新连接入口", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    expect(await screen.findByText("dc1.lab.touchad.test")).toBeTruthy();
+    await waitFor(() => expect(m.DirectoryService!.children).toHaveBeenCalled());
+    act(() => {
+      (mygo.events.domainConnection as unknown as { emit: (p: unknown) => void }).emit({ domainId: "d1", state: "disconnected", reason: "连接已断开", secure: true, supportsPaging: true, supportsSort: true, generation: 1 });
+    });
+    expect(screen.getByText("dc1.lab.touchad.test")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "刷新" })).toBeTruthy(); // 目录树面板仍在，没有被事件冲掉
+    const btn = await screen.findByRole("button", { name: "重新连接" });
+    const before = m.DirectoryService!.connect!.mock.calls.length;
+    await user.click(btn);
+    await waitFor(() => expect(m.DirectoryService!.connect!.mock.calls.length).toBe(before + 1));
+  });
+
   it("过滤器语法错误：显示位置并禁用运行，不发搜索请求", async () => {
     m.DirectoryService!.validateFilter!.mockResolvedValue({ ok: false, issue: { pos: 4, code: "filter.syntax", message: "括号不匹配" } });
     renderPage();
@@ -137,6 +169,18 @@ describe("LDAP 浏览器页面", () => {
     expect(await screen.findByText("S3cret!")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /隐藏/ }));
     expect(screen.queryByText("S3cret!")).not.toBeInTheDocument();
+  });
+
+  it("卸载页面时放弃未读完的分页游标", async () => {
+    m.DirectoryService!.search!.mockResolvedValue({ entries: [alice], done: false, cursor: "cur-1", returned: 1, elapsedMs: 3, baseDn: BASE });
+    m.DirectoryService!.closeCursor!.mockResolvedValue(undefined);
+    const { unmount } = renderPage();
+    const run = await screen.findByRole("button", { name: "运行" });
+    await waitFor(() => expect(run).toBeEnabled());
+    await userEvent.click(run);
+    expect((await screen.findAllByText("Alice")).length).toBeGreaterThan(0);
+    unmount();
+    expect(m.DirectoryService!.closeCursor).toHaveBeenCalledWith("cur-1");
   });
 
   it("保存查询：调用 SaveQuery 并带上当前过滤器/范围", async () => {

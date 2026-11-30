@@ -16,6 +16,9 @@ const (
 	CodeQueryNameTaken = "directory.query_name_taken"
 	maxQueryNameLen    = 100
 	maxQueryAttrs      = 200
+	maxQueryBaseDNLen  = 1024
+	maxQueryFilterLen  = 4096
+	maxQueryAttrLen    = 128
 )
 
 // SavedQuery 是一条保存的查询定义。只存定义（Base DN、范围、过滤器、属性列表），从不存结果。
@@ -50,13 +53,13 @@ type Queries struct {
 // NewQueries 构造。
 func NewQueries(st store.Store, guard *access.Guard) *Queries { return &Queries{st: st, guard: guard} }
 
-func (q *Queries) req(actor access.Actor, action, summary, id string, detail map[string]any) access.Request {
-	return access.Request{Actor: actor, Action: action, ProjectID: store.DefaultProjectID, TargetType: "saved_query", TargetID: id, Summary: summary, Detail: detail}
+func (q *Queries) req(actor access.Actor, action, summary, summaryEN, id string, detail map[string]any) access.Request {
+	return access.Request{Actor: actor, Action: action, ProjectID: store.DefaultProjectID, TargetType: "saved_query", TargetID: id, Summary: summary, SummaryEN: summaryEN, Detail: detail}
 }
 
 // List 返回当前项目的全部保存查询（domainID 非空时只含该域与「任意域」的）。
 func (q *Queries) List(ctx context.Context, actor access.Actor, domainID string) ([]SavedQuery, error) {
-	if _, err := q.guard.Check(ctx, q.req(actor, access.ActDirectoryQueryRead, "列出保存的查询", "", nil)); err != nil {
+	if _, err := q.guard.Check(ctx, q.req(actor, access.ActDirectoryQueryRead, "列出保存的查询", "List saved queries", "", nil)); err != nil {
 		return nil, err
 	}
 	l, err := q.st.SavedQueries().List(ctx, store.DefaultProjectID)
@@ -86,6 +89,12 @@ func (q *Queries) Save(ctx context.Context, actor access.Actor, in SavedQueryInp
 		in.Scope = ScopeSub
 	}
 	filter := strings.TrimSpace(in.Filter)
+	if len(filter) > maxQueryFilterLen {
+		return SavedQuery{}, errs.New(errs.CodeInvalidArgument, "过滤器过长（最多 4096 个字符）")
+	}
+	if len(in.BaseDN) > maxQueryBaseDNLen {
+		return SavedQuery{}, errs.New(errs.CodeInvalidArgument, "Base DN 过长（最多 1024 个字符）")
+	}
 	if filter == "" {
 		filter = "(objectClass=*)"
 	}
@@ -94,6 +103,11 @@ func (q *Queries) Save(ctx context.Context, actor access.Actor, in SavedQueryInp
 	}
 	if len(in.Attributes) > maxQueryAttrs {
 		return SavedQuery{}, errs.New(errs.CodeInvalidArgument, "属性列表过长")
+	}
+	for _, a := range in.Attributes {
+		if !validAttrName(a) {
+			return SavedQuery{}, errs.New(errs.CodeInvalidArgument, "属性名不合法："+truncateRunes(a, 40)).WithHint("属性名只能含字母、数字、连字符、点、下划线和分号选项，例如 member;range=0-499")
+		}
 	}
 	if in.DomainID != "" {
 		if _, err := q.st.Domains().Get(ctx, in.DomainID); err != nil {
@@ -111,7 +125,7 @@ func (q *Queries) Save(ctx context.Context, actor access.Actor, in SavedQueryInp
 		rec.ID, rec.CreatedAt = store.NewID(), now
 	}
 	// 审计只记名称与范围，不记过滤器全文（过滤器里可能含目标环境的标识信息）。
-	gr, err := q.guard.Check(ctx, q.req(actor, access.ActDirectoryQuerySave, "保存查询："+in.Name, rec.ID, map[string]any{"name": in.Name, "scope": rec.Scope, "create": create}))
+	gr, err := q.guard.Check(ctx, q.req(actor, access.ActDirectoryQuerySave, "保存查询："+in.Name, "Save query: "+in.Name, rec.ID, map[string]any{"name": in.Name, "scope": rec.Scope, "create": create}))
 	if err != nil {
 		return SavedQuery{}, err
 	}
@@ -138,7 +152,7 @@ func (q *Queries) Save(ctx context.Context, actor access.Actor, in SavedQueryInp
 
 // Delete 删除一条保存的查询。
 func (q *Queries) Delete(ctx context.Context, actor access.Actor, id string) error {
-	gr, err := q.guard.Check(ctx, q.req(actor, access.ActDirectoryQueryDrop, "删除保存的查询", id, nil))
+	gr, err := q.guard.Check(ctx, q.req(actor, access.ActDirectoryQueryDrop, "删除保存的查询", "Delete a saved query", id, nil))
 	if err != nil {
 		return err
 	}
@@ -155,4 +169,30 @@ func fromStore(r store.SavedQuery) SavedQuery {
 		a = []string{}
 	}
 	return SavedQuery{ID: r.ID, DomainID: r.DomainID, Name: r.Name, BaseDN: r.BaseDN, Scope: Scope(r.Scope), Filter: r.Filter, Attributes: a, UpdatedAt: r.UpdatedAt.UTC().Format("2006-01-02T15:04:05.000Z")}
+}
+
+// validAttrName 判断属性描述是否合法：RFC 4512 的描述符/数字 OID，可带 ;选项，另允许 `*` 与 `+`（全部用户/操作属性）。
+func validAttrName(a string) bool {
+	if a == "" || len(a) > maxQueryAttrLen {
+		return false
+	}
+	if a == "*" || a == "+" {
+		return true
+	}
+	for _, r := range a {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '.', r == '_', r == ';', r == '=':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }

@@ -5,7 +5,13 @@ import { vi } from "vitest";
  * 每个服务方法都是 vi.fn，用例按需 mockResolvedValue / mockRejectedValue。默认全部「后端不可用」。
  */
 function service(...methods: string[]) {
-  return Object.fromEntries(methods.map((m) => [m, vi.fn().mockRejectedValue(new Error("no backend"))]));
+  return Object.fromEntries(
+    methods.map((m) => {
+      const fn = vi.fn().mockRejectedValue(new Error("no backend"));
+      // 生成的绑定支持 `.with({ signal })`；替身里选项被忽略，调用落到同一个 mock。
+      return [m, Object.assign(fn, { with: () => fn })];
+    }),
+  );
 }
 
 function event() {

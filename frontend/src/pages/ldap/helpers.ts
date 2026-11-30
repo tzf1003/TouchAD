@@ -1,4 +1,4 @@
-import type { AttrDTO, DirEntryDTO } from "@/mygo";
+import type { AttrDTO, DirConnectionDTO, DirEntryDTO } from "@/mygo";
 
 /** 取 DN 的第一段（RDN）值作为显示名：`CN=Alice\, A,OU=x` → `Alice, A`。 */
 export function rdnName(dn: string): string {
@@ -61,4 +61,15 @@ export function parseAttrList(s: string): string[] {
     .split(/[,\s]+/)
     .map((x) => x.trim())
     .filter(Boolean);
+}
+
+/**
+ * 合并 connect 调用的结果与 `domain:connection` 事件。事件只带状态字段（state/reason/code/generation/at），
+ * 不含服务器与命名上下文，所以只覆盖状态字段、保留其余；事件的代际比 connect 结果旧时（重连之前的残留）忽略事件。
+ */
+export function mergeConn(base: DirConnectionDTO | undefined, live: DirConnectionDTO | undefined): DirConnectionDTO | undefined {
+  if (!live) return base;
+  if (!base) return live;
+  if (live.generation < base.generation) return base;
+  return { ...base, state: live.state, reason: live.reason, code: live.code, generation: live.generation, at: live.at };
 }

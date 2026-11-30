@@ -7,13 +7,13 @@ import { VirtualList } from "@/components/VirtualList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, TextInput } from "@/components/ui/field";
-import { useI18n, type MessageKey } from "@/i18n";
+import { useI18n, type MessageKey, type Translate } from "@/i18n";
 import { toAppError, type AppError } from "@/lib/errors";
 import { download, entryValues, toCsv, toLdif } from "@/lib/export";
 import { DirectoryService, DomainService, events, type DirEntryDTO, type DomainDTO, type DirConnectionDTO, type FilterCheckDTO } from "@/mygo";
 import { EntryPanel } from "./ldap/EntryPanel";
 import { DirTree } from "./ldap/Tree";
-import { className, entryName, parseAttrList, TEMPLATES } from "./ldap/helpers";
+import { className, entryName, mergeConn, parseAttrList, TEMPLATES } from "./ldap/helpers";
 
 const PAGE = 500;
 const MAX_RESULTS = 10000;
@@ -21,6 +21,18 @@ const ROW = 30;
 const SCOPES = ["base", "one", "sub"] as const;
 
 /** 过滤器编辑与校验：每次输入后短延迟调用后端校验（语法错误带位置，且不发目录请求）。 */
+const FILTER_ERR_CODES = new Set([
+  "empty", "too_long", "bad_attr", "bad_extensible", "bad_op", "empty_set", "missing_close", "missing_open",
+  "no_attr", "not_single", "too_deep", "trailing", "unexpected_end", "bad_escape", "bad_wildcard", "unescaped",
+]);
+
+/** 过滤器错误的界面文案：按错误码本地化；未知码在中文界面回退到服务端给的说明，英文界面给通用说明。 */
+function filterIssueText(issue: { code: string; message: string }, lang: string, t: Translate): string {
+  const code = issue.code.replace(/^ldap\.filter\./, "");
+  if (FILTER_ERR_CODES.has(code)) return t(`ldap.filter.err.${code}` as MessageKey);
+  return lang === "zh-CN" && issue.message ? issue.message : t("ldap.filter.err.unknown");
+}
+
 function useFilterCheck(domainId: string, filter: string): FilterCheckDTO | undefined {
   const [res, setRes] = useState<FilterCheckDTO>();
   useEffect(() => {
@@ -52,7 +64,7 @@ export function LdapExplorer() {
 }
 
 function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: DomainDTO[]; onDomain: (id: string) => void }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const qc = useQueryClient();
   const [err, setErr] = useState<AppError | null>(null);
   const onError = useCallback((e: AppError) => setErr(e), []);
@@ -64,9 +76,11 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
     gcTime: 0,
     retry: false,
   });
+  // 连接事件只带状态字段（不含命名上下文与服务器）：与 connect 的结果合并，事件只更新状态、不丢目录树与服务器名。
   const [live, setLive] = useState<DirConnectionDTO>();
   useEffect(() => events.domainConnection.on((c) => c.domainId === domainId && setLive(c)), [domainId]);
-  const conn = live ?? connect.data;
+  const conn = useMemo(() => mergeConn(connect.data, live), [connect.data, live]);
+  const disconnected = !!conn && !["connected", "connecting", "idle"].includes(conn.state);
   const dom = domains.find((d) => d.id === domainId);
 
   const [baseDn, setBaseDn] = useState("");
@@ -82,7 +96,14 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
   const [page, setPage] = useState<{ cursor: string; done: boolean; truncated: boolean; ms: number; pages: number } | null>(null);
   const [running, setRunning] = useState(false);
   const cursorRef = useRef("");
-  useEffect(() => () => void (cursorRef.current && DirectoryService.closeCursor(cursorRef.current).catch(() => undefined)), []);
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      abortRef.current?.abort(); // 卸载时取消进行中的搜索，避免返回后留下没人关闭的游标
+      if (cursorRef.current) void DirectoryService.closeCursor(cursorRef.current).catch(() => undefined);
+    },
+    [],
+  );
 
   const attrs = useMemo(() => parseAttrList(attrTxt), [attrTxt]);
   const run = async (more: boolean) => {
@@ -92,7 +113,9 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
     try {
       const cursor = more ? (page?.cursor ?? "") : "";
       if (!more && cursorRef.current) void DirectoryService.closeCursor(cursorRef.current).catch(() => undefined);
-      const p = await DirectoryService.search({ domainId, baseDn: base, scope, filter, attributes: attrs, pageSize: PAGE, maxResults: MAX_RESULTS, cursor });
+      const ac = new AbortController();
+      abortRef.current = ac;
+      const p = await DirectoryService.search.with({ signal: ac.signal })({ domainId, baseDn: base, scope, filter, attributes: attrs, pageSize: PAGE, maxResults: MAX_RESULTS, cursor });
       cursorRef.current = p.done ? "" : (p.cursor ?? "");
       setRows((r) => (more ? [...r, ...p.entries] : p.entries));
       setPage((s) => ({ cursor: p.cursor ?? "", done: p.done, truncated: !!p.truncated, ms: (more ? (s?.ms ?? 0) : 0) + p.elapsedMs, pages: (more ? (s?.pages ?? 0) : 0) + 1 }));
@@ -152,6 +175,11 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
         </Select>
         {stateKey ? <Badge variant={conn?.state === "connected" ? "success" : "warning"}>{t(stateKey)}</Badge> : connect.isFetching ? <Badge variant="outline">{t("ldap.connecting")}</Badge> : null}
         {conn?.server ? <span className="text-xs text-muted-foreground">{conn.server}</span> : null}
+        {disconnected || connect.error ? (
+          <Button size="sm" variant="outline" disabled={connect.isFetching} onClick={() => void connect.refetch()}>
+            {t("ldap.reconnect")}
+          </Button>
+        ) : null}
         <Badge variant="outline">{t("ldap.readOnlySearch")}</Badge>
       </div>
 
@@ -192,10 +220,10 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
             {t("ldap.run")}
           </Button>
         </div>
-        {check?.ok && check.reads ? <div className="text-xs text-muted-foreground">{t("ldap.filter.reads", { text: check.reads })}</div> : null}
+        {check?.ok && check.reads && lang === "zh-CN" ? <div className="text-xs text-muted-foreground">{t("ldap.filter.reads", { text: check.reads })}</div> : null}
         {filterBad && check?.issue ? (
           <div role="alert" className="text-xs text-destructive">
-            {t("ldap.filter.at", { pos: check.issue.pos + 1, message: check.issue.message })}
+            {t("ldap.filter.at", { pos: check.issue.pos + 1, message: filterIssueText(check.issue, lang, t) })}
           </div>
         ) : null}
         {check?.sensitive?.length ? <Notice tone="warning">{t("ldap.filter.sensitive", { names: check.sensitive.join(", ") })}</Notice> : null}
@@ -254,7 +282,7 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
               </Button>
             </div>
           </div>
-          {page?.truncated ? <div className="border-b bg-yellow-500/10 px-3 py-1.5 text-xs">{t("ldap.results.truncated", { n: MAX_RESULTS })}</div> : null}
+          {page?.truncated ? <div className="border-b border-warning-border bg-warning-subtle px-3 py-1.5 text-xs">{t("ldap.results.truncated", { n: MAX_RESULTS })}</div> : null}
           {!page ? (
             <div className="p-4 text-sm text-muted-foreground">{t("ldap.results.idle")}</div>
           ) : rows.length === 0 ? (

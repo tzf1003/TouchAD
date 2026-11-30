@@ -86,6 +86,24 @@ function TreeInner({
   const rootDn = root || ctxs[0]?.dn || "";
 
   const inflight = useRef(new Set<string>());
+  const aborter = useRef(new AbortController());
+  // 未读完的节点游标：卸载/刷新/切换上下文时通知服务器释放（服务器对单连接的并发分页数有限）。
+  const nodesRef = useRef(nodes);
+  useEffect(() => {
+    nodesRef.current = nodes;
+  }, [nodes]);
+  const releaseCursors = useCallback(() => {
+    for (const st of Object.values(nodesRef.current)) {
+      if (st.cursor) void DirectoryService.closeCursor(st.cursor).catch(() => undefined);
+    }
+  }, []);
+  useEffect(() => {
+    const ac = aborter;
+    return () => {
+      ac.current.abort(); // 进行中的请求：Go 侧的 ctx 随之取消，游标不会留在服务器上
+      releaseCursors();
+    };
+  }, [releaseCursors]);
 
   // 先发请求、收到结果后才写状态（同步阶段不 setState）；inflight 防止重复点击「加载更多」
   const load = useCallback(
@@ -94,11 +112,11 @@ function TreeInner({
       inflight.current.add(dn);
       const g = gen.current;
       try {
-        const p = await DirectoryService.children(domainId, dn, prev?.cursor ?? "", PAGE);
+        const p = await DirectoryService.children.with({ signal: aborter.current.signal })(domainId, dn, prev?.cursor ?? "", PAGE);
         if (g !== gen.current) return;
         setNodes((s) => ({ ...s, [dn]: { entries: [...(prev?.entries ?? []), ...p.entries], cursor: p.cursor ?? "", done: p.done } }));
       } catch (e) {
-        if (g !== gen.current) return;
+        if (g !== gen.current || aborter.current.signal.aborted) return;
         setNodes((s) => ({ ...s, [dn]: { entries: s[dn]?.entries ?? [], cursor: "", done: true } }));
         onError(toAppError(e));
       } finally {
@@ -149,7 +167,15 @@ function TreeInner({
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between border-b px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
         <span>{t("ldap.tree")}</span>
-        <Button variant="ghost" size="icon" className="size-6" aria-label={t("common.refresh")} onClick={() => rootDn && void load(rootDn)}>
+        <Button variant="ghost" size="icon" className="size-6" aria-label={t("common.refresh")} onClick={() => {
+          if (!rootDn) return;
+          releaseCursors();
+          gen.current++;
+          inflight.current.clear();
+          setNodes({});
+          setOpen(new Set());
+          void load(rootDn);
+        }}>
           <RefreshCw />
         </Button>
       </div>
@@ -191,7 +217,9 @@ function TreeInner({
         <div className="flex items-center gap-2">
           <span className="shrink-0">{t("ldap.tree.context")}</span>
           <Select aria-label={t("ldap.tree.context")} value={rootDn} onChange={(e) => {
+              releaseCursors();
               gen.current++;
+              inflight.current.clear();
               setRoot(e.target.value);
               setNodes({});
               setOpen(new Set());
