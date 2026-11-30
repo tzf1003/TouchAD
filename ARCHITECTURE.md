@@ -18,7 +18,7 @@ TouchAD 是一个开源、现代化、面向**授权网络安全演练及企业�
 非目标：
 
 - 不提供 Linux 桌面版、网页版（B/S）或 Docker 部署形态（Docker 仅用于隔离 AD 实验环境跑集成测试）。
-- 不提供任何漏洞利用、认证绕过、横向移动、持久化类能力。
+- 不提供任何漏洞利用、认证绕过、横向移动、持久化类能力；不接受 NT 哈希、导出的票据等「非本人口令/密钥原文」形式的凭据做认证（不做 pass-the-hash / pass-the-ticket）。
 - 不在被管设备上安装 Agent。
 
 ## 2. 技术栈与选型
@@ -30,7 +30,7 @@ TouchAD 是一个开源、现代化、面向**授权网络安全演练及企业�
 | 前端 | React + TypeScript + Vite + Tailwind CSS v4 + shadcn/ui；终端 xterm.js | MIT | 包管理与脚本用 Bun（与 MyGo 工具链一致） |
 | 数据库 | SQLite（`modernc.org/sqlite`，纯 Go） | BSD-3 | 仓储接口抽象，预留 PostgreSQL（`jackc/pgx`，P5） |
 | LDAP | `go-ldap/ldap/v3` | MIT | 含 GSSAPI 客户端接口；能力边界见 §6.2 |
-| Kerberos | `jcmturner/gokrb5/v8` | Apache-2.0 | Windows 域成员机 SSPI 单点登录为后续可选增强 |
+| Kerberos | `jcmturner/gokrb5/v8` | Apache-2.0 | 密码/keytab 路径，全平台；Windows 加域机的 SSPI 路径（当前登录用户、带 channel binding）为后续可选，见 §6.2 |
 | WinRM/PSRP | `masterzen/winrm` 起步；PSRP 方案由 P3 spike（#23）决定 | Apache-2.0 | 见 §6.3 |
 | SSH | `golang.org/x/crypto/ssh` | BSD-3 | |
 | SMB | `hirochachacha/go-smb2` | BSD-2 | |
@@ -58,18 +58,30 @@ MyGo 每个窗口可以显示 **web 页面**或**原生 UI（Go 的 `ui` 包，G
 - web 页面是「应用自己的页面」，MyGo 允许其调用全部绑定方法，因此必须遵守 §2.2 的信任边界约束。
 - 原生 `ui` 包启动更快、内存更小；若后续出现性能瓶颈（超大目录树/日志），可对单个窗口或面板改用 `ui` 包（MyGo 支持混用），不需要推倒重来。
 
-### 2.2 MyGo 带来的硬约束（已对照 v0.10.0 文档与本地 spike 验证）
+### 2.2 MyGo 带来的硬约束（已对照 v0.10.0 文档、源码与本地 spike 验证）
 
 | 事实 | 对设计的约束 |
 |---|---|
-| 可信页面（应用自己的前端、开发构建中的 localhost 页面）可以调用**全部**绑定方法；iframe 不能调用 Go | 来自目标环境的字符串一律按纯文本渲染，禁止 `dangerouslySetInnerHTML`；窗口不加载第三方/用户提供的 HTML；`index.html` 用 `<meta http-equiv>` 设置 CSP（MyGo 自身不设 CSP）：禁止内联脚本与远程脚本 |
-| 页面默认可以导航到任意地址；`window.open`/`target=_blank` 的 http(s) 链接默认交给系统浏览器 | 主窗口用 `OnWillNavigate` 取消一切离开应用自身来源的导航；外链只允许经显式的「在浏览器打开」动作 |
+| 可信页面可以调用**全部**绑定方法。按源码（`Window.isTrusted`），可信的有：应用自己的前端来源、`file:`、`about:`、任何经 `mygo.Protocol` 注册的自定义协议、`PageOptions.TrustedOrigins` 列出的来源；开发构建（`IsDev()`）还信任 `localhost`/`127.0.0.1`/`::1` 上**任意端口**的 http(s) 页面。跨源 iframe 不能调用 Go，但同源子框架（如 `srcdoc`）可以经 `parent` 触达桥接对象 | ① 来自目标环境的字符串一律按纯文本渲染，禁止 `dangerouslySetInnerHTML`；窗口不加载第三方/用户提供的 HTML。② 不设置 `TrustedOrigins`；**不注册任何用于预览目标数据（LDIF、GPO、导出文件、日志）的自定义协议**，需要查看文件内容时由 Go 读取后作为文本数据经 IPC 返回。③ 发布产物必须是非开发构建；开发构建只用于连接实验环境。④ 生产构建的 `index.html` 用 `<meta http-equiv>` 设置 CSP（MyGo 自身不设 CSP），禁止子框架，基线见表后 |
+| 页面默认可以导航到任意地址，导航到可信 URL 的页面即获得信任；`window.open`/`target=_blank` 的 http(s) 链接默认交给系统浏览器 | 主窗口用 `OnWillNavigate` 做**允许清单**：只放行应用前端自身来源（macOS `mygo://localhost`、Windows `http://mygo.localhost`；开发构建另加 `devUrl`），其余一律取消——显式包括 `file:`、`about:`、`data:`、`javascript:` 与任何自定义协议；`SetWindowOpenHandler` 拒绝新窗口。外链只允许经显式的「在浏览器打开」动作：Go 校验为 http(s) 后用 `mygo.Shell.OpenExternal` 交给系统浏览器 |
+| `mygo.Dialog.Message` 由 Go 弹出系统原生消息框，内容与结果都不经过页面 | 高风险确认与审批用原生确认框完成（§3.1），页面脚本无法替操作员点击 |
 | `mygo generate` 会**构建并运行应用**直到 `App.Run`（设置了 `MYGO_GENERATE`），写出客户端后返回 | `main` 在 `App.Run` 之前**只做绑定与装配，不得有副作用**；打开数据库、迁移、访问钥匙串全部放在 `App.WhenReady` 之后 |
 | 绑定方法的错误到达页面时只有 `message` 与 `method`（`CallError`） | 结构化错误需要自定义线格式，见 §7.2 |
 | `*mygo.Channel[T]` 只能作为参数，只能 Go → 页面，一个 Channel 只服务一次调用；页面离开后 `Send` 返回 `mygo.ErrChannelClosed` | 双向交互（终端）用「输出走 Channel + 输入走普通方法」，见 §7 |
 | `mygo.Secrets` 单条 ≤ 2560 字节；服务名为应用 identifier；`mygo dev` 运行的应用 identifier 带 `.dev` 后缀；不支持的平台返回 `errors.ErrUnsupported`；未用同一身份签名的重建应用在 macOS 上会被再次询问钥匙串授权 | 钥匙串只存 32 字节主密钥（§8.2）；开发版与正式版的数据与密钥天然隔离；未签名产物（P1–P5）在 macOS 每次更新后可能重复弹出钥匙串授权，属已知现象，签名后消失（#49） |
 | `mygo build` 默认 `CGO_ENABLED=0`，任何机器可编译所有平台；macOS 签名/公证/dmg 需要 macOS，Windows NSIS 安装包需要 NSIS（Ubuntu 可 `apt-get install nsis`） | CI 矩阵见 §12 |
 | 前端来源：macOS 为 `mygo://localhost`，Windows 为 `http://mygo.localhost` | 前端路由用 Hash Router；不依赖具体 origin |
+
+CSP 基线（生产构建的 `frontend/index.html`，CI 对 `frontend/dist/index.html` 断言，#3 #12）：
+
+```
+default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self';
+connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'
+```
+
+- 脚本指令不得出现 `'unsafe-inline'`、`'unsafe-eval'` 或任何远程来源。若 xterm.js 等组件确需内联样式，只允许给 `style-src` 加 `'unsafe-inline'` 并在 PR 里说明。
+- `frame-ancestors` 不能经 `<meta>` 设置，不依赖它；`frame-src 'none'` 使页面内不存在任何子框架。
+- 开发模式（Vite 热重载需要内联脚本与 WebSocket）由开发服务器使用放宽的策略，不影响生产构建。若 MyGo 的桥接在某个平台需要额外的 `connect-src` 来源，以 #2 的实测为准并更新本节。
 
 工程布局（`cmd/touchad` + `frontend/` 工作区 + 根目录 `mygo.config.ts`）已用 spike 验证：`mygo generate` 写出 `frontend/src/mygo.ts`，在 Linux 上 `mygo build -platform windows/amd64,darwin/arm64 -skip-installer` 产出 `.exe` 与 `.app`。
 
@@ -109,25 +121,38 @@ MyGo 每个窗口可以显示 **web 页面**或**原生 UI（Go 的 `ui` 包，G
 
 ### 3.1 Guard：统一的授权入口
 
-所有会改变目录、改变远程设备、连接远程设备或读取敏感数据的操作都经过 `access.Guard.Check(ctx, Request)`：
+所有会改变目录、改变远程设备、连接远程设备、读取敏感数据或放宽安全开关的操作都经过 `access.Guard.Check(ctx, Request)`：
 
 ```
-Request{ Actor, Action, ProjectID, DomainID, TargetHost?, TargetDN?, Risk, Confirmation? }
-  1. 只读模式     全局只读 / 域级只读 → 拒绝写类 Action
+Request{ Actor, Action, ProjectID, DomainID, TargetHost?, TargetDN?, Risk, Summary }
+  1. 只读模式     全局只读 / 域级只读 → 拒绝写类 Action（「关闭只读」这个 Action 本身除外，它走第 4 步）
   2. 授权范围     域与设备必须在当前项目的授权白名单内（默认拒绝）
   3. RBAC         Actor 的角色是否具备 Action
-  4. 风险         Risk=high → 需要一次性确认凭证（Confirmation，绑定到 Action+目标的摘要，短时有效）
-                  多设备任务、MCP 发起的写/执行 → 只能进入审批流程（提案/待审批任务）
-  5. 审计         无论允许/拒绝都写审计，含原因
+  4. 风险         Risk=high → Guard 经 Confirmer 弹出系统原生确认框，操作员确认后才放行；
+                  调用者不是本机操作者（mcp:*、system）时没有确认框，直接拒绝
+                  多设备任务、MCP 发起的写/执行 → 只能进入审批流程（提案/待审批任务），批准同样经原生确认框
+  5. 审计（判定） 无论允许/拒绝都写一条判定记录，含原因与 request_id
+返回 Grant；动作结束后调用方必须调用 Grant.Done(结果)，追加一条结果记录（同一 request_id，§8.3）
 ```
+
+**高风险确认与审批不经过页面。** 页面是可信但可能被注入的一方（§2.2、§8.1）：如果确认凭证由页面经 IPC 申请再回传，注入的脚本可以自己申请、自己批准。因此：
+
+- `access.Confirmer` 是 Go 接口，`internal/platform` 用 `mygo.Dialog.Message` 实现：父窗口为发起调用的窗口，默认按钮与 Esc 都是「取消」，破坏性按钮单独标记。对话框文字由 Go 根据 `Request` 生成（动作、目标数量与前若干项、内容摘要的 SHA-256 前缀），目标环境字符串去除控制字符并截断后显示。
+- 确认结果只在 Go 内部传递，不签发任何可由页面持有的凭证；IPC 没有「确认」「签发凭证」类方法。`TaskService.Approve`、`McpService.Approve` 的含义是「请求批准」，是否批准取决于随后弹出的原生确认框。
+- 完整的目标清单与内容仍在页面里审阅；原生确认框显示的摘要与页面显示的摘要一致，供操作员核对。
+- 局限：这防的是页面脚本冒充操作员，不防本机同一用户下能操纵窗口的其他程序（§8.1 最后一行）。
+- 单元测试使用 `_test.go` 里的 fake `Confirmer`。
+
+**安全开关不走通用设置接口。** 关闭全局只读/域级只读、开启跳过 TLS 校验、开启明文 LDAP 绑定（§6.2）、启动 MCP Server 都是高风险 Action，各有专门的方法（`AccessService.SetReadOnly`、`DomainService.Update` 中的安全降级字段、`McpService.Start`），经 Guard、原生确认框并写审计。`SettingsService.Set` 只接受键白名单（主题、语言、表格密度等界面偏好），改不了任何安全开关。收紧类变更（开启只读、恢复 TLS 校验）不需要确认，但同样写审计。
 
 分期落地（**接口从 Phase 1 起就是最终形态**，业务代码不得绕过）：
 
 | Phase | Guard 能力 |
 |---|---|
-| P1（#6） | 只读模式（全局/域级）+ 审计 + 单操作者；范围与 RBAC 步骤为「默认项目内全部允许」的显式策略实现 |
-| P2（#17） | 高风险二次确认（一次性确认凭证） |
+| P1（#6 #9） | 只读模式（全局/域级）+ 两段式审计 + 单操作者 + `Confirmer`（原生确认框），覆盖 P1 已有的高风险动作：关闭只读、开启跳过 TLS 校验、开启明文 LDAP 绑定；范围与 RBAC 步骤为「默认项目内全部允许」的显式策略实现 |
+| P2（#17） | 目录高风险写操作（删除/移动、重置密码、批量修改）的确认；读取敏感属性（§8.3） |
 | P3（#26） | 域/设备授权白名单（远程操作默认拒绝未授权设备） |
+| P4（#31 #32） | 远程高风险动作（终止进程、停止/禁用服务、删除或覆盖文件）的确认 |
 | P5（#37 #39 #40） | RBAC、项目范围隔离、审批流 |
 | P6（#44 #46） | MCP 调用者（只读 + 提案） |
 
@@ -221,10 +246,10 @@ TouchAD/
 | `settings` | 应用设置（KV） | key, value(json), updated_at |
 | `projects` | 项目/演练范围（隔离单元；P1 仅有默认项目，P5 完整启用） | id, name, description, created_at |
 | `credentials` | 凭据（仅密文） | id, project_id, name, kind(`password`/`kerberos_keytab`/`ssh_key`…), username, realm, ciphertext, nonce, key_version, created_at, updated_at |
-| `domains` | 域连接 | id, project_id, name, dns_name, base_dn, netbios_name, servers(json：`[{host, addr?}]`), port, transport(`ldap`/`ldaps`/`starttls`), use_gc, auth_type(`simple`/`kerberos`), credential_id, realm, kdcs(json), tls_ca_pem, tls_skip_verify, read_only, timeout_sec, naming_contexts(json), last_test_at, last_test_status, last_test_error, created_at, updated_at |
-| `audit_logs` | 审计日志（只追加） | id, ts, actor, project_id, action, target_type, target_id, domain_id, result(`ok`/`denied`/`error`), risk, detail(json，已脱敏), prev_hash, hash |
+| `domains` | 域连接 | id, project_id, name, dns_name, base_dn, netbios_name, servers(json：`[{host, addr?}]`), port, transport(`ldap`/`ldaps`/`starttls`), use_gc, auth_type(`simple`/`kerberos`), credential_id, realm, kdcs(json), tls_ca_pem, tls_skip_verify, allow_plaintext_bind, read_only, timeout_sec, naming_contexts(json), last_test_at, last_test_status, last_test_error, created_at, updated_at |
+| `audit_logs` | 审计日志（只追加） | id, ts, request_id, phase(`decision`/`outcome`), actor, project_id, action, target_type, target_id, domain_id, result(判定：`allowed`/`denied`；结果：`ok`/`error`/`cancelled`), risk, detail(json，已脱敏), prev_hash, hash |
 
-`credentials.ciphertext` 只存信封加密后的密文；`audit_logs` 以哈希链（`hash = SHA256(prev_hash ‖ 规范化记录)`）使篡改可被发现（本机只能做到「可检测」，不能「不可篡改」，见 §8.1）。
+`credentials.ciphertext` 只存信封加密后的密文；`domains.transport=ldap`（明文）只有在 `allow_plaintext_bind` 为真时才能用于带凭据的绑定（§6.2）；`audit_logs` 每个受 Guard 保护的动作有判定与结果两条记录，以 `request_id` 关联（§8.3）；`audit_logs` 以哈希链（`hash = SHA256(prev_hash ‖ 规范化记录)`）使篡改可被发现（本机只能做到「可检测」，不能「不可篡改」，见 §8.1）。
 
 ### 5.2 后续 Phase 新增的表（预留设计，以各 issue 的迁移为准）
 
@@ -258,11 +283,12 @@ type Endpoint struct {
     Port      int           // 389/636；全局编录 3268/3269
     Transport Transport
     TLS       TLSOptions    // CA PEM、是否跳过校验（高风险，写审计）
+    AllowPlaintextBind bool // 仅 Transport=ldap 有意义；默认 false：拒绝在明文连接上发送任何凭据（§6.2）
     Timeout   time.Duration
 }
 
 type Auth struct {           // 凭据明文只在内存、用完清零
-    Kind     AuthKind       // Simple | Kerberos
+    Kind     AuthKind       // Anonymous（仅读 RootDSE）| Simple | Kerberos；没有 NTLM，没有「哈希」类凭据
     Username string         // DN / UPN / sAMAccountName
     Password secret.Bytes
     Realm    string         // Kerberos
@@ -285,28 +311,42 @@ type Dialer interface {
 - RootDSE 自动识别：`defaultNamingContext`（Base DN）、`rootDomainNamingContext`、`configurationNamingContext`、`schemaNamingContext`、`namingContexts`、`dnsHostName`、`ldapServiceName`、`domainFunctionality`/`forestFunctionality`/`domainControllerFunctionality`、`supportedLDAPVersion`、`supportedControl`、`supportedSASLMechanisms`、`isGlobalCatalogReady`；由 `defaultNamingContext` 推导域 DNS 名（`DC=a,DC=b` → `a.b`）。
 - 「目录结构」识别：P1 记录全部命名上下文，并对默认命名上下文做一层 `one-level` 搜索列出顶层容器/OU（需已认证；失败不影响连接结论）；NetBIOS 名通过 Configuration 分区的 `CN=Partitions` 查询。完整目录树在 P2。
 - 全局编录（GC）：端口 3268（LDAP）/3269（LDAPS），`use_gc=true` 时默认端口切换；GC 为只读的林级部分副本，界面上标明。
+- 修改密码（P2，#18）：AD 只接受在加密连接上写 `unicodePwd`（值是带双引号的口令的 UTF-16LE 编码），不支持 RFC 3062 `PasswordModify` 扩展操作。因此重置/修改密码**只在 LDAPS/StartTLS 连接上允许**：`ldapx` 在非 TLS 连接上拒绝任何涉及 `unicodePwd` 的修改，Guard 同样拒绝并提示改用 LDAPS/StartTLS；即使该域开启了「允许明文绑定」也不例外。管理员重置用 `Replace`；用户改自己的密码用同一请求内的 `Delete`（旧值）+ `Add`（新值）。口令只以 `secret.Bytes` 传递，不进审计与日志。
 
 ### 6.2 Kerberos 与「传输 × 认证」支持矩阵
 
 - KDC 发现：优先用户填写的 KDC；否则 DNS SRV `_kerberos._tcp.<realm>`（`_kerberos._udp` 兜底）。
-- 认证：gokrb5 以密码（后续 keytab）取得 TGT，再经 SASL `GSSAPI` 绑定 LDAP；SPN 为 `ldap/<Endpoint.Host>`，因此 **Kerberos 要求 `Host` 是域控的 FQDN**（只填 IP 时诊断会说明原因）。krb5 配置在内存中构造，不读写系统 `krb5.conf`。
+- 认证：gokrb5 以操作员输入的口令（后续 keytab）取得 TGT，再经 SASL `GSSAPI` 绑定 LDAP；SPN 为 `ldap/<Endpoint.Host>`，因此 **Kerberos 要求 `Host` 是域控的 FQDN**（只填 IP 时诊断会说明原因）。krb5 配置在内存中构造，不读写系统 `krb5.conf`。
 - 时钟偏差、`KDC_ERR_PREAUTH_FAILED`、`KDC_ERR_C_PRINCIPAL_UNKNOWN`、`KDC_ERR_S_PRINCIPAL_UNKNOWN`、`KRB_AP_ERR_SKEW` 等映射为可读诊断。
-- 不读取、不导出系统已有的 Kerberos 票据缓存（不触碰用户其他会话的凭据）。Windows 域成员机 SSPI 单点登录作为后续可选增强，同样只使用当前用户自己的身份。
+- 不读取、不导出系统已有的 Kerberos 票据缓存（不触碰用户其他会话的凭据）。
 
-go-ldap v3 的 GSSAPI 绑定**不支持 SASL 安全层（签名/封装），也不发送 TLS channel binding**（源码注释：`SASL security layers are not supported currently`）。由此得到支持矩阵：
+go-ldap v3 的能力边界（对照 v3 源码）：
 
-| 传输 | 简单绑定 | Kerberos（GSSAPI） |
-|---|---|---|
-| LDAPS（636/3269） | ✅ 推荐默认 | ✅（域控强制 channel binding 时失败，错误 `80090346`，诊断明确提示） |
-| StartTLS（389/3268） | ✅ | ✅（同上） |
-| 明文 LDAP（389/3268） | ⚠️ 域控要求 LDAP 签名时被拒（`strongAuthRequired`，结果码 8）；Samba AD 默认如此，Windows Server 2025 新部署默认如此 | ⚠️ 需要 SASL 签名/封装，当前不支持 → 在要求签名的域控上失败 |
+- **没有 SASL 安全层。** `NegotiateSaslAuth` 固定协商「无安全层」，绑定之后也没有替换底层连接读写的扩展点（`bind.go` 注释：`SASL security layers are not supported currently`）。明文 389 上的 GSSAPI 绑定因此既不签名也不加密；要支持签名/封装必须改 go-ldap 的连接层，实际意味着维护 fork 或推动上游合并。
+- **channel binding 取决于路径。** gokrb5 路径（口令/keytab，全平台）构造的 AP-REQ 不带 channel binding。Windows SSPI 路径（`gssapi.NewSSPIClientWithChannelBinding`）支持 RFC 5929 的 TLS channel binding，但只能使用**当前登录用户**的凭据，不能用操作员在 TouchAD 里保存的其他账号。
+- **NTLM。** `NTLMBind` 没有 channel binding，也没有签名/封装；另有以 NT 哈希认证的 `NTLMBindWithHash`。
 
-处理：Phase 1 把 LDAPS 作为默认与推荐传输，Kerberos 支持范围限定为 LDAPS/StartTLS；明文 389 的失败给出「域控要求签名，请改用 LDAPS/StartTLS」的诊断，而不是含糊的绑定失败。SASL 签名/封装与 channel binding 作为 P2-7（#21）单独评估实现（上游贡献或自实现 GSSAPI wrap）。实验环境提供「严格（Samba 默认）」与「宽松（`ldap server require strong auth = no`）」两种配置以覆盖两类域控行为（#11）。
+支持矩阵：
+
+| 传输 | 简单绑定 | Kerberos（gokrb5：输入的账号口令） | Kerberos（Windows SSPI：当前登录用户） | NTLM |
+|---|---|---|---|---|
+| LDAPS（636/3269） | ✅ 推荐默认 | ✅ P1。域控强制 channel binding（`LdapEnforceChannelBinding=2`）时失败，错误 `80090346`，诊断提示改用简单绑定 | 后续可选（#21）：带 channel binding；仅限加域的 Windows 上的当前用户 | ❌ 不支持 |
+| StartTLS（389/3268） | ✅ | ✅ 同上 | 同上 | ❌ 不支持 |
+| 明文 LDAP（389/3268） | ⛔ 默认拒绝；仅在该域显式开启「允许明文绑定」后可用（高风险） | ⛔ 默认拒绝；显式开启后可用，但没有签名/封装，域控要求 LDAP 签名时失败（`strongAuthRequired`，结果码 8；Samba AD 与 Windows Server 2025 新部署默认如此） | 同左 | ❌ 不支持 |
+
+规则：
+
+1. **明文连接上默认不发送任何凭据。** `transport=ldap` 且未开启 `allow_plaintext_bind` 时，`ldapx` 在发出绑定请求之前就返回 `ldap.bind.plaintext_refused`（`bind` 阶段失败），服务层在 Guard 也拒绝，诊断提示改用 LDAPS/StartTLS。原因：简单绑定会把域口令原文发到网络上；Kerberos 不泄露口令，但会话没有完整性与机密性保护，目录读写内容可被窃听或篡改。两层都拒绝，是为了让绕过服务层直接使用 `ldapx` 的代码同样安全。匿名读取 RootDSE（`Discover`）不携带凭据，不受此限制。
+2. **StartTLS 失败不回退。** StartTLS 升级失败时连接终止，绝不在未加密的连接上继续绑定。
+3. **「允许明文绑定」是显式的高风险开关，与 `tls_skip_verify` 同级。** 按域连接设置（`domains.allow_plaintext_bind`），开启需经 Guard 与原生确认框并写审计（§3.1），界面在该域的所有页面持续警示，每次明文绑定的审计记录标记 `risk=high`。保留它的理由：没有部署证书的域控不提供 LDAPS/StartTLS，在 #21 有结论之前这是连接这类域的唯一办法。开启后界面建议优先选 Kerberos（口令不上网）。
+4. **不支持用 NTLM 绑定 LDAP。** go-ldap 的 NTLM 没有 channel binding 与签名/封装，在 TLS 上不比简单绑定多任何能力，且微软正在逐步停用 NTLM。**禁止调用 `NTLMBindWithHash`**，也禁止任何以 NT 哈希或票据代替口令的认证方式：那是 pass-the-hash，属于 §1 的非目标。凭据类型里没有「哈希」；CI 的禁用符号检查包含 `NTLMBindWithHash`（#12）。
+
+处理：Phase 1 把 LDAPS 作为默认与推荐传输，Kerberos（gokrb5）支持范围为 LDAPS/StartTLS。P2-7（#21）评估三件事，各自给出「做 / 不做」的结论：Windows 加域机上的 SSPI + channel binding；gokrb5 路径自行构造带 channel binding 的 AP-REQ 校验和（覆盖非加域 Windows 与 macOS）；明文 389 的 SASL 签名/封装（需要 fork go-ldap——上游不接受且 fork 的维护成本不可接受时明确不做，继续靠规则 3 的显式开关）。实验环境提供「严格（Samba 默认）」与「宽松（`ldap server require strong auth = no`）」两种配置以覆盖两类域控行为（#11）。
 
 ### 6.3 WinRM/PSRP、SSH、SMB（Phase 3/4）
 
 - `remote.Session` 统一接口：`Exec`（一次性命令/脚本，结构化结果）、`Shell`（交互式，对接 xterm.js）、`Upload/Download`。
-- WinRM：HTTP 5985 / HTTPS 5986；认证 Negotiate/Kerberos/NTLM、Basic（仅 HTTPS），**使用该设备原有的认证与权限**。
+- WinRM：HTTP 5985 / HTTPS 5986；认证 Negotiate/Kerberos/NTLM、Basic（仅 HTTPS），**使用该设备原有的认证与权限**；一律以口令原文或票据交换认证，不接受哈希。
 - PSRP：交互式 PowerShell 与结构化对象输出。Go 生态没有成熟完整的 PSRP 库，P3-1（#23）先做 spike，在三个方案中取舍：接入现有开源实现；自研最小 PSRP 子集；不实现 PSRP，以 WinRS + `powershell -EncodedCommand` 输出 JSON 满足「执行与结构化查询」，交互式终端用 WinRS shell。进程/服务/事件日志等一律取回 JSON，不解析文本。
 - SSH：`x/crypto/ssh`；主机密钥 TOFU + 指纹固定（存 `ssh_known_hosts`），变更时阻断并告警。
 - SMB：`go-smb2`，用于文件浏览/传输（含只读浏览 SYSVOL 中的 GPO 内容）；传输需操作员确认并审计。
@@ -344,17 +384,17 @@ type StageResult struct {
 | 服务 | 阶段 | 方法（节选） | 说明 |
 |---|---|---|---|
 | `SystemService` | P1 | `Info()`、`Health()` | 版本、平台、数据目录、数据库驱动、钥匙串可用性、当前操作者 |
-| `SettingsService` | P1 | `Get(key)`、`Set(key, value)`、`List()` | 主题、全局只读模式、会话超时等 |
-| `DomainService` | P1 | `List()`、`Get(id)`、`Create(input)`、`Update(id, input)`、`Delete(id)`、`Discover(input, diag)`、`Test(id, diag)`、`TestDraft(input, diag)` | 域连接 CRUD、RootDSE 自动识别、分阶段连接测试（`diag` 为 `*Channel[StageResult]`） |
+| `SettingsService` | P1 | `Get(key)`、`Set(key, value)`、`List()` | 界面偏好（主题、语言、表格密度等）；`Set` 只接受键白名单，安全开关不在其中（§3.1） |
+| `DomainService` | P1 | `List()`、`Get(id)`、`Create(input)`、`Update(id, input)`、`Delete(id)`、`Discover(input, diag)`、`Test(id, diag)`、`TestDraft(input, diag)` | 域连接 CRUD、RootDSE 自动识别、分阶段连接测试（`diag` 为 `*Channel[StageResult]`）；`Create`/`Update` 中的安全降级字段（关闭域只读、`tls_skip_verify`、`allow_plaintext_bind`）按高风险处理 |
 | `CredentialService` | P1 基础 / P5 完整 | `List()`、`Create(input)`、`Update(id, input)`、`Delete(id)`；P5：`Rotate`、范围与过期 | 永不返回明文 |
 | `AuditService` | P1 查询 / P5 导出 | `List(filter, page)`、`Verify()`（校验哈希链）、`Export(filter)` | |
-| `DirectoryService` | P2 | `Children`、`Entry`、`Search(…, out)`、`AddEntry`、`ModifyEntry`、`DeleteEntry`、`MoveEntry`、`ExportLDIF`、`ImportLDIF`、`Trusts`、`ACL(dn)`、`GPOs()`、`SavedQueries` | 写操作必经 Guard 与审计 |
-| `UserService` / `ComputerService` / `GroupService` / `OUService` | P2 | `List`、`Get`、`Create`、`Update`、`Delete`、启停、重置密码、成员管理、移动 | 基于目录服务的类型化视图 |
+| `DirectoryService` | P2 | `Children`、`Entry`、`Search(…, out)`、`AddEntry`、`ModifyEntry`、`DeleteEntry`、`MoveEntry`、`ExportLDIF`、`ImportLDIF`、`Trusts`、`ACL(dn)`、`GPOs()`、`SavedQueries`、`RevealSecret(dn, attr)` | 写操作必经 Guard 与审计；敏感属性默认遮蔽，查看经 Guard（§8.3） |
+| `UserService` / `ComputerService` / `GroupService` / `OUService` | P2 | `List`、`Get`、`Create`、`Update`、`Delete`、启停、重置密码、成员管理、移动 | 基于目录服务的类型化视图；重置/修改密码仅限加密连接（§6.1） |
 | `AssetService` | P3 | `List(filter)`、`Get`、`Sync(domainId, progress)`、`Import/Export`、`SetAuthorized`、`SetTags`、`SetNote`、`SetFavorite`、`Probe(ids, out)` | 区分 LDAP 计算机对象与实测在线设备 |
 | `RemoteService` | P3/P4 | `Connect`、`Disconnect`、`Exec(…, out)`、`OpenTerminal(sessionId, opts, out)`、`TerminalWrite(termId, data)`、`TerminalResize(termId, cols, rows)`、`CloseTerminal(termId)`、`SystemInfo`、`Processes`、`Services`、`EventLogs`、`Files.*`、`Network`、`Disks` | 仅授权清单内设备 |
-| `TaskService` | P5 | `Create`、`Submit`、`Approve`、`Reject`、`Cancel`、`List`、`Get`、`StreamOutput(taskId, out)` | 队列、并发、超时、审批、目标清单确认 |
-| `AccessService` | P2 起 | `Confirm(action, target)`（签发高风险一次性确认凭证，P2）；P3：授权清单；P5：操作者、角色、项目、范围 | |
-| `McpService` | P6 | `Status`、`Start`、`Stop`、`Tokens`、`Tools()`、`Proposals`、`Approve/Reject` | |
+| `TaskService` | P5 | `Create`、`Submit`、`Approve`、`Reject`、`Cancel`、`List`、`Get`、`StreamOutput(taskId, out)` | 队列、并发、超时、审批、目标清单确认；`Approve` 由原生确认框完成（§3.1） |
+| `AccessService` | P1 起 | `ReadOnly()`、`SetReadOnly(scope, on)`（P1；关闭只读为高风险）；P3：授权清单；P5：操作者、角色、项目、范围 | 不提供「确认」「签发凭证」类方法：高风险确认由 Go 侧原生确认框完成（§3.1） |
+| `McpService` | P6 | `Status`、`Start`、`Stop`、`Tokens`、`Tools()`、`Proposals`、`Approve/Reject` | `Start` 为高风险；`Approve` 由原生确认框完成 |
 
 事件：`domain:status`、`remote:status`、`audit:appended`、`asset:probed`、`task:updated`、`task:output`、`mcp:proposal`。
 
@@ -380,11 +420,14 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 |---|---|---|
 | 域凭据 | 数据库文件被拷走 | 凭据信封加密；主密钥在系统钥匙串，不落盘 |
 | 域凭据 | 日志/崩溃信息泄露 | `redact` 统一脱敏；凭据使用 `secret.Bytes`（`String()`/`MarshalJSON` 返回 `***`） |
-| 本机 Go 服务 | 目标环境数据（属性、日志、命令输出）注入脚本后调用全部绑定 | 纯文本渲染；禁用 `dangerouslySetInnerHTML`（ESLint 强制）；CSP；导航锁；不加载第三方页面（§2.2） |
-| 被管目标 | AI/MCP 越权执行 | MCP 默认只读；写/执行只生成提案，须人工审批；令牌 + 回环绑定 + `Origin`/`Host` 校验 |
+| 本机 Go 服务 | 目标环境数据（属性、日志、命令输出）注入脚本后调用全部绑定 | 纯文本渲染；禁用 `dangerouslySetInnerHTML`（ESLint 强制）；CSP（含禁止子框架）；导航允许清单；不加载第三方页面、不注册预览用自定义协议（§2.2）；终端转义序列过滤（§10） |
+| 本机 Go 服务 | 被注入的页面脚本自己发起并「确认」高风险动作，或关掉只读模式 | 高风险确认与审批由 Go 弹原生确认框，页面拿不到也不需要确认凭证；安全开关不走通用设置接口（§3.1） |
+| 域凭据 | 在明文 LDAP 上绑定，口令被窃听 | 明文连接默认不发送凭据；显式开启属高风险并持续警示；StartTLS 失败不回退；改密码只走加密连接（§6.1、§6.2） |
+| 目录里的秘密（LAPS 口令、BitLocker 恢复密钥、gMSA 口令等） | 经界面、导出、日志、审计、MCP 外泄 | 敏感属性清单：MCP 一律剔除；界面默认遮蔽，查看需确认并审计；导出默认排除；日志与审计不含值（§8.3） |
+| 被管目标 | AI/MCP 越权执行 | MCP 工具分级（§8.4）：会登录设备的查询只跑内置固定查询且按令牌默认关闭；写/执行只生成提案，须人工审批；令牌 + 回环绑定 + `Origin`/`Host` 校验 |
 | 被管目标 | 误操作、批量破坏 | 授权白名单（默认拒绝）；批量前目标清单确认；高风险二次确认；并发限制；只读模式 |
-| 审计 | 事后篡改 | 哈希链，`Verify()` 可检测；P5 支持导出/外发到外部日志 |
-| 传输 | 中间人 | 默认校验 TLS；跳过校验需显式开启、界面持续警示并写审计；SSH 主机密钥固定 |
+| 审计 | 事后篡改 | 哈希链，`Verify()` 可检测；判定与结果两段记录；P5 支持导出/外发到外部日志 |
+| 传输 | 中间人 | 默认校验 TLS；跳过校验需显式开启（高风险、原生确认）、界面持续警示并写审计；明文 LDAP 见上；SSH 主机密钥固定 |
 | 本机 | 同一用户下的其他程序 | 不在防护范围内（系统钥匙串同样不防同用户进程）；文档明示 |
 
 ### 8.2 凭据加密
@@ -401,27 +444,44 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 
 - RBAC（P5）：角色（`admin`/`operator`/`auditor`/`readonly`）→ 动作（`domain.read`、`directory.write`、`remote.exec`、`task.approve`…）。
 - 项目/演练范围隔离：域与设备必须属于当前项目的授权白名单，否则 Guard 拒绝（无论 UI 还是 MCP）。
-- 全局只读模式与每域只读：开启后所有写类 Action 在 Guard 层被拒绝，而非依赖 UI 隐藏按钮。
-- 高风险动作（删除/移动目录对象、重置密码、终止进程、停服务、删文件、跳过 TLS 校验等）需要二次确认；多设备任务需要审批。
-- 审计：域增删改、连接测试、目录写操作、远程连接与执行、文件传输、审批、凭据使用、设置变更、MCP 调用均记录 `actor/action/target/result/risk/detail`；详情已脱敏；哈希链。
+- 全局只读模式与每域只读：开启后所有写类 Action 在 Guard 层被拒绝，而非依赖 UI 隐藏按钮。关闭只读本身是高风险 Action，只能经 `AccessService.SetReadOnly`（§3.1），不能经通用设置接口。
+- 高风险动作（删除/移动目录对象、重置密码、终止进程、停服务、删文件、跳过 TLS 校验、允许明文绑定、关闭只读、读取敏感属性等）由原生确认框二次确认（§3.1）；多设备任务需要审批。
+- 审计（两段式）：Guard 写**判定**记录（允许/拒绝及原因）；动作结束后调用方经 `Grant.Done` 追加**结果**记录（成功/失败/取消、错误码、耗时）。两条记录以 `request_id` 关联；只有判定、没有结果的（例如应用中途退出）在界面上标为「结果未知」。覆盖范围：域增删改、连接测试、目录写操作、远程连接与执行、文件传输、审批、凭据使用、安全开关与设置变更、MCP 调用，均记录 `actor/action/target/result/risk/detail`；详情已脱敏；哈希链。
+- 敏感属性（清单由 `service/directory` 维护，P2 #15 落地，变更需评审）：
+  - 清单：口令与密钥类 `unicodePwd`、`userPassword`、`unixUserPassword`、`msSFU30Password`、`dBCSPwd`、`ntPwdHistory`、`lmPwdHistory`、`supplementalCredentials`、`trustAuthIncoming`、`trustAuthOutgoing`、`initialAuthIncoming`、`initialAuthOutgoing`、`currentValue`、`priorValue`；LAPS `ms-Mcs-AdmPwd`、`msLAPS-Password`、`msLAPS-EncryptedPassword`、`msLAPS-EncryptedPasswordHistory`、`msLAPS-EncryptedDSRMPassword`、`msLAPS-EncryptedDSRMPasswordHistory`；BitLocker `msFVE-RecoveryPassword`、`msFVE-KeyPackage`；gMSA `msDS-ManagedPassword`；以及 schema 中 `searchFlags` 带机密位（`0x80`）的属性。
+  - MCP：结果里一律剔除值（只返回属性名与「已屏蔽」标记）；过滤条件引用敏感属性的查询直接拒绝，防止用子串匹配逐位探测。
+  - 界面：默认遮蔽。查看单个值走 `DirectoryService.RevealSecret` → Guard `directory.read_secret`（高风险、原生确认）并写审计；值不进前端缓存，离开页面即清除。
+  - 导出：LDIF 等导出默认排除；要包含它们同样需要 `directory.read_secret`。
+  - 审计与日志：只记属性名与目标 DN，从不记录值；`redact` 的字段名规则包含上述属性名。
 - 会话超时与连接回收：见 §3.3；P5 的应用锁在超时/锁屏后要求重新解锁。
-- 防未授权调用：IPC 只能被应用自己的页面调用（MyGo 信任模型 + §2.2 的导航锁与 CSP）；MCP 见 §8.4。
+- 防未授权调用：IPC 只能被应用自己的页面调用（MyGo 信任模型 + §2.2 的导航允许清单与 CSP）；MCP 见 §8.4。
 - 日志：`slog` + 脱敏 Handler（字段名黑名单 + 值模式匹配，如 `password`、`secret`、`token`、`Authorization`、绑定密码、Kerberos 票据）；新增敏感字段须补规则与测试。
 
 ### 8.4 AI / MCP（Phase 6）
 
 - 传输：Streamable HTTP，仅监听 `127.0.0.1`，**默认关闭**，由操作员在 MCP Server 页面开启；是否另提供 stdio 桥接程序在 #44 评估。
 - 认证：每个客户端独立随机令牌（库中只存哈希），可绑定项目与范围，可吊销；校验 `Origin`/`Host` 防 DNS rebinding。
-- 工具分级：`read`（13 个只读工具）、`propose`（`propose_management_task`，只写入待审批提案）；不存在直接执行类工具。执行只能由操作员在界面批准后经任务中心进行。
+- 工具分级（需求里的 13 个查询工具 + 1 个提案工具）：
+
+  | 级别 | 工具 | 行为 | Guard Action |
+  |---|---|---|---|
+  | `read` | `list_domains`、`get_domain_info`、`search_ldap`、`list_domain_users`、`list_domain_computers`、`list_domain_groups`、`get_host_info`、`list_tasks`、`get_task_result` | 只读本地数据库与 LDAP；`get_host_info` 只返回台账里已有的数据，不连接设备 | `domain.read`、`directory.read`、`asset.read`、`task.read` |
+  | `probe` | `check_management_status` | 对授权清单内的设备做端口与协议握手探测；不认证、不执行 | `asset.probe` |
+  | `remote-read` | `list_host_services`、`list_host_processes`、`get_event_logs` | 用已保存的凭据经 WinRM/SSH 登录设备，运行**服务端内置的固定查询**。它们在协议层面是远程执行，不是「只读」 | `remote.read` |
+  | `propose` | `propose_management_task` | 只写入待审批提案 | `task.propose` |
+
+- `remote-read` 的约束：查询脚本是随程序发布的常量；工具参数只有带类型与范围校验的数据（主机 ID、日志名、时间范围、事件 ID、条数上限），作为参数传给脚本，绝不拼接进脚本文本，也不接受任何脚本、命令或过滤表达式。仅限授权清单内的设备；每个令牌要单独开启「允许远程只读」（默认关闭）；有并发与频率上限；返回前按 `redact` 规则处理（例如进程命令行里的口令）。
+- 所有工具的返回都剔除敏感属性（§8.3）。
+- 不存在直接执行类工具。执行只能由操作员在界面批准（原生确认框，§3.1）后经任务中心进行。
 - 所有调用写审计（`actor = mcp:<client>`），与 UI 走同一批服务与 Guard。
 
 ## 9. 任务中心与调度（Phase 5）
 
 - 任务 = 一个操作的描述（脚本/命令/内置动作）+ 目标集合 + 风险等级 + 超时 + 并发设置。
 - 状态机：`draft → pending_approval → queued → running → succeeded | failed | cancelled | timed_out`（单设备低风险任务可由发起者确认后直接 `queued`）。
-- 批量前界面展示目标清单与完整内容，由操作员确认；审批绑定到任务内容与目标的摘要，内容或目标变更后原审批失效。
+- 批量前界面展示目标清单与完整内容，由操作员确认；审批绑定到任务内容与目标的摘要，内容或目标变更后原审批失效；批准动作由原生确认框完成（§3.1）。
 - 调度器：全局并发上限 + 每设备串行；运行时输出写 `task_output_chunks` 并经 Channel/事件实时推送；失败诊断分类（连接失败/认证失败/权限不足/超时/执行错误）。
-- 取消与超时通过 `context` 传播到协议层，并确认远端执行已终止。
+- 取消与超时通过 `context` 传播到协议层，并确认远端执行已终止：任务在远端启动时记录进程标识，取消/超时后终止该进程（树），再用独立查询确认它已不存在；确认不了的标为「远端状态未知」，不标为已取消。
 - 应用重启后 `running` 任务标记为中断并可重试，不自动重跑。
 
 ## 10. 前端架构
@@ -432,6 +492,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 - 外壳：左侧导航 14 项（Overview、Domains、LDAP Explorer、Users、Computers、Groups、Organizational Units、Group Policies、Remote Management、Tasks、Credentials、Audit Logs、MCP Server、Settings）+ 顶栏（项目/域切换、主题切换、只读模式指示、连接状态）。未到期的页面显示注明所属 Phase 的空态，不放假数据。
 - 计算机详情：多 Tab——Overview、Properties、Terminal、Files、Processes、Services、Event Logs、Task History（P3 搭框架并交付前三个，P4 交付 Files/Processes/Services/Event Logs，P5 交付 Task History）。
 - 终端：xterm.js，多标签、连接状态、历史、实时输出（P3）；输出来自 Channel，输入经 `TerminalWrite`。
+- 终端输出是来自目标设备的不可信数据，xterm.js 按以下方式配置（#29）：不加载 ClipboardAddon，不处理 OSC 52（远端不能读写本机剪贴板）；OSC 8 超链接与 WebLinks 经自定义 `linkHandler`，只接受 http(s)，显示完整 URL 由操作员确认后经 Go 交给系统浏览器，从不在应用窗口内打开；不响应 OSC 0/2 的改标题请求（标签名只来自本地会话信息）；不启用图像等会解码远端二进制数据的插件。
 - 深浅色：默认跟随系统，用户可覆盖（存 `settings`，并经 `mygo.Theme.SetSource` 同步原生窗口外观）；配色克制，不使用渐变/霓虹。
 - 数据访问：TanStack Query 封装 typed IPC；流式输出把 `Channel` 当作 `AsyncIterable` 消费；错误统一经 `toAppError`。
 - **无 Mock**：在普通浏览器里打开（没有 MyGo 运行时）时，界面显示「需要在 TouchAD 桌面程序中运行」，调用直接失败，不伪造数据。
@@ -443,7 +504,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 |---|---|---|
 | 单元测试 | 针对接口：fake `ldapx.Conn`/`KeyStore`/时钟只出现在 `_test.go`；表驱动；覆盖加解密、迁移器、仓储、诊断阶段、脱敏、Guard | `go test ./...`（Windows/macOS/Linux CI） |
 | 仓储测试 | 对真实 SQLite（临时文件）跑接口一致性测试套件，P5 对 PostgreSQL 复用 | 同上 |
-| 集成测试 | **真实协议**连接隔离的 Samba AD DC（`-tags integration`）：LDAP/LDAPS/StartTLS/GC、简单绑定、Kerberos、RootDSE 识别、各阶段错误（错误密码、未知主机、端口关闭、证书不受信、KDC 不可达、要求签名） | ubuntu runner + docker compose |
+| 集成测试 | **真实协议**连接隔离的 Samba AD DC（`-tags integration`）：LDAP/LDAPS/StartTLS/GC、简单绑定、Kerberos、RootDSE 识别、各阶段错误（错误密码、未知主机、端口关闭、证书不受信、KDC 不可达、要求签名、明文绑定默认被客户端拒绝） | ubuntu runner + docker compose |
 | Windows 协议集成（非域） | **真实协议**连接 runner 本机：WinRM/PSRP、OpenSSH、SMB、进程、服务、事件日志、网络、磁盘（`-tags winhost`，§11.2） | `windows-latest` runner，每个 PR，P3 起 |
 | Windows 域端到端 | 真实 Windows 域（域控 + 成员机）：加域、Kerberos（含到 WinRM 与 LDAP channel binding）、GPO/SYSVOL、ACL（`-tags winlab`，§11.2） | 开发者本机实验环境，按需运行并在 PR 贴输出，P3 起 |
 | 前端 | `tsc --noEmit`、ESLint、Vitest（组件与纯函数）、`vite build` | CI |
@@ -522,9 +583,9 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | **任务中心** | | | |
 | 单设备任务、队列、并发限制、实时输出、超时、取消、失败诊断、历史 | `service/task` | 5 | #36 #38 |
 | 经审批的多设备任务；批量前展示目标清单和内容并确认 | `service/task`、`access` | 5 | #37 |
-| 高风险二次确认 | `access`（确认凭证） | 2（目录）；4（远程）；5（任务） | #17 #31 #32 #37 |
+| 高风险二次确认 | `access`（原生确认框，§3.1） | 1（安全开关）；2（目录）；4（远程）；5（任务） | #6 #17 #31 #32 #37 |
 | **MCP Server** | | | |
-| 13 个只读工具（`list_domains`、`get_domain_info`、`search_ldap`、`list_domain_users`、`list_domain_computers`、`list_domain_groups`、`get_host_info`、`check_management_status`、`list_host_services`、`list_host_processes`、`get_event_logs`、`list_tasks`、`get_task_result`） | `mcpserver` → `service/*` | 6 | #45 |
+| 13 个查询工具，分 `read`/`probe`/`remote-read` 三级，见 §8.4（`list_domains`、`get_domain_info`、`search_ldap`、`list_domain_users`、`list_domain_computers`、`list_domain_groups`、`get_host_info`、`check_management_status`、`list_host_services`、`list_host_processes`、`get_event_logs`、`list_tasks`、`get_task_result`） | `mcpserver` → `service/*` | 6 | #45 |
 | `propose_management_task` | `mcpserver`、`service/task` | 6 | #46 |
 | AI 默认只读；执行/改文件/改目录需人工审批 | `access`、`mcpserver` | 6 | #44 #46 |
 
@@ -548,10 +609,10 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 凭据加密 | `secret` | 1；5 | #5 #41 |
 | 完整审计 | `audit` | 1；5（查询/导出/外发） | #6 #42 |
 | 高风险审批 | `access`、`service/task` | 5 | #37 |
-| 只读模式 | `access` | 1；2 | #6 #17 |
-| TLS | `ldapx`、`winrm` | 1；3 | #7 #27 |
+| 只读模式 | `access` | 1；2 | #6 #9 #17 |
+| TLS（明文 LDAP 默认不发送凭据，§6.2） | `ldapx`、`winrm` | 1；3 | #7 #27 |
 | 会话超时与连接回收 | `session`、`access` | 2；3；5 | #15 #27 #39 |
-| 防未授权调用（含 MCP） | `cmd/touchad`（导航锁、CSP）、`mcpserver` | 1；6 | #2 #3 #44 |
+| 防未授权调用（含 MCP） | `cmd/touchad`（导航允许清单）、`frontend/index.html`（CSP）、`access`（原生确认框）、`mcpserver` | 1；6 | #2 #3 #44 |
 | 日志脱敏 | `redact` | 1 | #6 |
 
 ### 13.4 技术栈与工程要求
@@ -582,7 +643,8 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 |---|---|---|
 | Windows 域用例不在 CI 里 | 方案已定（§11.2）：非域用例在 CI `windows-latest` 本机每个 PR 跑；域用例只能在本机实验环境（#51）手动跑，存在漏跑与评估版到期的风险 | PR 必须贴 `winlab` 输出或明说未跑；每个 Phase 收口（#35 #48）在本机实验环境全量跑一遍；到期用脚本重建 |
 | PSRP 方案 | Go 生态缺乏成熟完整的 PSRP 库 | #23 spike 后给出三选一建议（§6.3），**需负责人确认**是否必须实现完整 PSRP |
-| Kerberos 明文 389 与 channel binding | go-ldap 不支持 SASL 安全层与 CBT（§6.2） | P1 限定 Kerberos 走 TLS；#21 评估补齐 |
+| Kerberos 的 channel binding 与明文 389 | go-ldap 没有 SASL 安全层，补齐需要 fork；gokrb5 路径不带 channel binding，SSPI 路径带但仅限当前登录用户（§6.2） | P1 限定 Kerberos 走 TLS，明文默认拒绝；#21 逐项给出做/不做的结论 |
+| 没有证书的域控 | 不提供 LDAPS/StartTLS，只能走明文 389 | 默认拒绝；需显式开启「允许明文绑定」（高风险，§6.2）；#21 评估签名/封装 |
 | 开源许可证 | 仓库尚无 LICENSE | **需负责人决定**（建议 Apache-2.0：含专利授权，与依赖许可证兼容） |
 | 本地多操作者 | 桌面单机程序是否需要多个本地操作者与双人审批 | **需负责人决定**；默认方案见 §3.2，在 #39 落地 |
 | PostgreSQL | 桌面程序是否真的需要 PostgreSQL 实现 | 默认按需求在 P5（#43）实现并通过一致性测试；负责人可决定延后 |
