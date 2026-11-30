@@ -5,15 +5,18 @@ import { defineConfig, type Plugin } from "vite";
 
 // index.html 的 CSP 禁止内联脚本与远程脚本（ARCHITECTURE.md §2.2）。
 // 开发服务器需要 HMR 内联脚本与 WebSocket，故仅在 serve 时放宽；构建产物保持严格。
-function devCsp(): Plugin {
+export const DEV_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://localhost:5173 http://localhost:5173; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'" />`;
+
+// index.html 的 meta 是多行写法，故用 [\s\S] 跨行匹配到自闭合的 />。
+export function replaceCsp(html: string): string {
+  return html.replace(/<meta\s+http-equiv="Content-Security-Policy"[\s\S]*?\/>/, DEV_CSP);
+}
+
+export function devCsp(): Plugin {
   return {
     name: "touchad-dev-csp",
     apply: "serve",
-    transformIndexHtml: (html) =>
-      html.replace(
-        /<meta http-equiv="Content-Security-Policy"[^>]*>/,
-        `<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws://localhost:5173 http://localhost:5173; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'" />`,
-      ),
+    transformIndexHtml: replaceCsp,
   };
 }
 

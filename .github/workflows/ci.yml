@@ -86,8 +86,9 @@ jobs:
       - name: 前端单测
         run: bun run --cwd frontend test
 
-      - name: 构建应用（mygo build）
-        run: bun run build -- -skip-installer
+      # 含安装包：Windows 的 NSIS 安装程序（mygo 在 runner 上自动获取 NSIS）、macOS 的 dmg；均为未签名构建（签名/公证见 #49）。
+      - name: 构建应用与安装包（mygo build）
+        run: bun run build
       - name: CSP 基线（frontend/dist/index.html）
         run: go test -count=1 -run 'TestCSPBaseline' ./internal/archtest/...
         env:
@@ -106,6 +107,15 @@ jobs:
           env -u MYGO_ENV "$bin" --selfcheck selfcheck.json | cat
           cat selfcheck.json
           grep -q '"dev":false' selfcheck.json || { echo "::error::发布产物是开发构建（IsDev() 为真）"; exit 1; }
+
+      - name: 断言安装包已生成（Windows setup.exe / macOS dmg）
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            ls build/windows-*/*-setup-*.exe
+          else
+            ls build/darwin-*/*.dmg
+          fi
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v7
