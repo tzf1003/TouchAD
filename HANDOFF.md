@@ -19,6 +19,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | `claude/kerberos-channel-binding` | #21 的 PR | `kerb.Initiator`：自己的 GSSAPI 发起方（mutual-required、LDAPS/StartTLS 上的 `tls-server-end-point` 通道绑定、AP-REP 的 ctime/cusec 校验），取代 #69 的 `mutualGSSClient`；`AuthKerberosSSPI` 协议层（仅 Windows）；`strong_auth_required` / `80090346` 诊断改写；明文 389 签名/封装「不做」的取舍写入 ARCHITECTURE §6.2 | 草稿；Windows 域控实测待验证（winlab 重建后跑 `-tags winlab`，`TestWinlabKerberosOverTLS` 的 strict 期望已改为成功），待决项见 ARCHITECTURE §14 |
 | `claude/phase2-ldif-import` | #19 的 PR | `protocol/ldif`（解析/写出，行号定位语法错误、拒绝 control、超限保护）、`service/directory` 的 `PreviewLDIF`/`ImportLDIF`/`ExportLDIF`（试运行、`planDigest` 核对、整批一次 Guard 高风险确认 + 逐条经 #17 写服务执行与审计、失败即停并报告、导出排除敏感属性并折叠 `;range=`）、`access` 新动作 `directory.import`/`directory.export`（批次覆盖 `Grant.Covered`）、`ipc.LdifService`（句柄式文件选择，页面拿不到路径）、LDAP Explorer 的导入/导出对话框 | 草稿；Samba 集成测试覆盖往返、只读、语法错误、口令类属性被拒绝；评审 6115822768 的修订已处理（折行线性解析 + 取消 + 总大小上限、确认框列出全部高风险记录并设单批 30 条上限、导入一律拒绝口令类属性——负责人未定，放开需单独评审）；Windows 域控上的行为未验证 |
 | `claude/typed-objects` | #18 的 PR | `service/directory` 的类型化对象（`ListObjects`/`GetObject`、编辑/启停/解锁/成员/移动/改名/删除/新建）与 `ResetPassword`/`ChangePassword`（仅 LDAPS/StartTLS，`unicodePwd`，恒高风险原生确认）、`ipc.ObjectService`、Users/Computers/Groups/Organizational Units 四个页面 | 草稿；Samba 集成测试覆盖主路径与改密（真实 LDAPS 重置/自改后用新口令绑定、明文连接拒绝）；**未跑 winlab**；Users/Groups/OU 无设计稿，按设计系统实现；移动/删除类型化入口恒为高风险（`MoveRequest.ForceHigh`），`groupType` 从「恒高风险属性」改为仅修改已有对象时高风险 |
+| `claude/phase2-range-data` | #22 的 PR | `deploy/samba-ad` 的 Phase 2 种子（`seed-phase2.sh`，仅 dc-strict：5000 对象大 OU、嵌套/成环组、1600 成员大组、9 台不同 OS 计算机、2 个 GPO、委派账号 `p2-helpdesk`/`p2-limited`、LAPS/BitLocker 带值机密数据与 `p2-secret-reader`）、`integration_phase2_test.go`（权限不足、委派范围、机密屏蔽与 RevealSecret、StartTLS 可改密/明文拒绝）、`docs/ipc.md` 错误码补全、README「目录管理使用说明」 | 草稿；LDIF 文档待 #78 合入后 rebase 补 |
 
 ## Phase 1 遗留（未完成）
 
@@ -58,3 +59,4 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 - 已关闭的 #9、#10、#13 上曾残留 `状态/待办` 标签，已清理。
 - 迁移 0002（`domains.tls_pins`，#60）**不支持回滚**：升级后数据库登记了版本 2，旧版程序启动时会因「未知迁移版本」拒绝启动（`internal/store/sqlite/migrate.go`）。要退回旧版只能还原升级前的数据库备份（升级前先复制数据目录）；`ALTER TABLE … ADD COLUMN tls_pins NOT NULL DEFAULT '[]'` 对已有行是安全的，没有数据改写。
 - 本机 Samba 靶场的 compose 项目名固定为 `touchad-samba-ad`：多个工作树/线程共用同一套容器，别人 `down -v` 或重建后端口会短暂失联（集成测试大面积 0.00s 失败即此症状），重新 `up -d --build --wait` 即可。
+- Phase 2 靶场种子（#22）只在 dc-strict 首次启动时执行（约 +40 秒）；旧卷需要 `down -v` 重建才有 `OU=P2Lab`。`seed-phase2.sh` 可对运行中的 dc-strict 重跑（幂等）。种子里的 GPO 链接不放在 `OU=Corp`（`TestLabGPOsMatchSambaTool` 会改它），禁用用户不要超过 100 个（`TestLabObjectsListAndDetail` 的上限）。

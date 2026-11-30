@@ -24,6 +24,7 @@ services:
     build: .
     environment:
       LDAP_STRONG_AUTH: "allow_sasl_over_tls"
+      SEED_PHASE2: "1"   # Phase 2 靶场数据（≥5000 对象、嵌套组、委派账号、机密属性…），见 README
     ports:
       - "127.0.0.1:10389:389"
       - "127.0.0.1:10636:636"
