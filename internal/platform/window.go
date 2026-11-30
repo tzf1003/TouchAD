@@ -6,13 +6,14 @@ import "github.com/egoist/mygo"
 // （来自目标环境的数据不得借导航获得对 Go 绑定的访问，ARCHITECTURE.md §2.2）。
 func OpenMainWindow() *mygo.Window {
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:           "TouchAD",
-		Width:           1280,
-		Height:          800,
-		MinWidth:        960,
-		MinHeight:       600,
-		StateKey:        "main",
-		BackgroundColor: "light-dark(#ffffff, #111111)",
+		Title:     "TouchAD",
+		Width:     1280,
+		Height:    800,
+		MinWidth:  960,
+		MinHeight: 600,
+		StateKey:  "main",
+		// 与设计系统 --background 的浅色/深色值一致（docs/design/DESIGN-SYSTEM.md §2）；随 Theme.SetSource 自动切换。
+		BackgroundColor: "light-dark(#f5f6f8, #0f1217)",
 		URL:             "/",
 	})
 	dev := mygo.IsDev()

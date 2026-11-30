@@ -39,9 +39,11 @@ func main() {
 	logger := setupLogging(os.Stderr)
 
 	var win atomic.Pointer[mygo.Window] // 对话框在其它 goroutine 读取父窗口
+	ui := &platform.UIPrefs{}           // 设置里的主题/语言 → 原生窗口外观与原生确认框语言
 	a := app.New(platform.Env{}, app.Deps{
 		KeyStore:  platform.KeyStore{},
-		Confirmer: platform.NativeConfirmer{Parent: win.Load},
+		Confirmer: platform.NativeConfirmer{Parent: win.Load, Lang: ui.Language},
+		UI:        ui,
 	}, logger)
 	mygo.Bind(a.Bindings()...)
 

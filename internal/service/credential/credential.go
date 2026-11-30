@@ -118,7 +118,7 @@ func (s *Service) Create(ctx context.Context, actor access.Actor, in CreateInput
 	}
 	id := store.NewID()
 	gr, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActCredentialCreate, TargetType: "credential", TargetID: id,
-		Summary: "新建凭据 " + in.Name, Detail: map[string]any{"name": in.Name, "kind": in.Kind, "username": in.Username, "realm": in.Realm}})
+		Summary: "新建凭据 " + in.Name, SummaryEN: "Create credential " + in.Name, Detail: map[string]any{"name": in.Name, "kind": in.Kind, "username": in.Username, "realm": in.Realm}})
 	if err != nil {
 		return Info{}, err
 	}
@@ -172,7 +172,7 @@ func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in 
 		return Info{}, err
 	}
 	gr, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActCredentialUpdate, TargetType: "credential", TargetID: id,
-		Summary: "修改凭据 " + cur.Name, Detail: map[string]any{"changed": changed}})
+		Summary: "修改凭据 " + cur.Name, SummaryEN: "Update credential " + cur.Name, Detail: map[string]any{"changed": changed}})
 	if err != nil {
 		return Info{}, err
 	}
@@ -211,7 +211,7 @@ func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) err
 		return err
 	}
 	gr, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActCredentialDelete, TargetType: "credential", TargetID: id,
-		Summary: "删除凭据 " + cur.Name, Detail: map[string]any{"name": cur.Name}})
+		Summary: "删除凭据 " + cur.Name, SummaryEN: "Delete credential " + cur.Name, Detail: map[string]any{"name": cur.Name}})
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/tzf1003/touchad/internal/access"
@@ -87,6 +88,17 @@ func Keys() []string {
 type Service struct {
 	st    store.Store
 	guard *access.Guard
+
+	mu     sync.RWMutex
+	notify func(key string, value json.RawMessage)
+}
+
+// SetNotify 注册写入成功后的回调（例如把主题同步到原生窗口外观）。回调在 Set 返回前同步执行，
+// 只在写入与审计都成功之后触发；不得阻塞或再回调本服务。
+func (s *Service) SetNotify(fn func(key string, value json.RawMessage)) {
+	s.mu.Lock()
+	s.notify = fn
+	s.mu.Unlock()
 }
 
 // New 构造。
@@ -142,10 +154,19 @@ func (s *Service) Set(ctx context.Context, actor access.Actor, key string, value
 		return errs.New(errs.CodeSettingInvalidValue, key+"："+err.Error())
 	}
 	gr, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActSettingsUpdate, TargetType: "setting", TargetID: key,
-		Summary: "修改设置 " + key, Detail: map[string]any{"key": key, "value": json.RawMessage(value)}})
+		Summary: "修改设置 " + key, SummaryEN: "Change setting " + key, Detail: map[string]any{"key": key, "value": json.RawMessage(value)}})
 	if err != nil {
 		return err
 	}
 	werr := s.st.Settings().Set(ctx, key, value)
-	return gr.Finish(ctx, werr, nil)
+	if err := gr.Finish(ctx, werr, nil); err != nil {
+		return err
+	}
+	s.mu.RLock()
+	fn := s.notify
+	s.mu.RUnlock()
+	if fn != nil {
+		fn(key, value)
+	}
+	return nil
 }

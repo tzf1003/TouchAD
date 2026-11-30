@@ -582,3 +582,17 @@ func TestRegistryDecidesLoosenRisk(t *testing.T) {
 		}
 	}
 }
+
+// 确认框的英文摘要原样传给 Confirmer（原生确认框按界面语言选择）。
+func TestConfirmRequestCarriesSummaryEN(t *testing.T) {
+	g, _, _ := setup(t)
+	c := &fakeConfirmer{answer: true}
+	g.SetConfirmer(c)
+	req := Request{Actor: Local("a"), Action: ActDomainUpdate, Risk: RiskHigh, Summary: "启用跳过 TLS 校验", SummaryEN: "Skip TLS verification"}
+	if _, err := g.Check(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.calls) != 1 || c.calls[0].Summary != req.Summary || c.calls[0].SummaryEN != req.SummaryEN {
+		t.Fatalf("calls = %+v", c.calls)
+	}
+}

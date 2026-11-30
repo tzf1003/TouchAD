@@ -18,11 +18,10 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
    - Windows 10 上没有 WebView2 Runtime 时的行为。MyGo 的 NSIS 安装包不引导安装运行时，缺失时首个窗口报错；`windows-latest` 预装了运行时，CI 复现不了，需要一台没有运行时的 Win10 出截图或日志。
    - 窗口与导航锁定（§2.2）、钥匙串读写、MyGo 桥接在生产 CSP（`connect-src 'self'`）下是否正常。
    - 安装包未签名时的系统提示（签名/公证本身在 #49）。
-2. **#17 要补的三处差距**（Phase 1 实现与负责人决定之间，见 ARCHITECTURE §13.5）：
+2. **#17 要补的两处差距**（Phase 1 实现与负责人决定之间，见 ARCHITECTURE §13.5）：
    - 风险等级仍是 `low`/`medium`/`high` 三值，`medium` 没有独立行为；要收敛为两级。
    - 设计稿 Settings 里的「以只读启动」没有实现。
-   - 原生确认框的文案只有中文，没有跟随界面语言。
-3. **#62 界面收尾**：`frontend/src/styles/theme.css` 还是 shadcn 默认主题，要换成设计系统（`docs/design/DESIGN-SYSTEM.md`）的 token；主题切换没有同步原生窗口外观。Phase 2 的页面开工前做完。
+3. **#62 界面收尾**（PR 评审中）：token、原生外观同步、原生确认框 zh-CN/en 已实现；待负责人决定是否做设计稿 §7 的 hiddenInset 自绘标题栏（需 Windows/macOS 实机验证），原生外观与英文确认框的实机行为未验证。
 4. 钥匙串不可用时只拒绝保存凭据，没有「本次会话内存凭据」；要不要做在 #41 决定（ARCHITECTURE §8.2）。
 
 ## 下一步

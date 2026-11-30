@@ -228,7 +228,7 @@ TouchAD/
 │   │   ├── sshx/                # P3
 │   │   └── smbx/                # P4
 │   ├── archtest/                # 以测试形式强制 §3 的依赖规则、导入约束、禁用符号与 CSP 基线
-│   └── platform/                # 数据目录、钥匙串适配（mygo.Secrets）、原生确认框、导航锁、窗口；主题同步与锁屏事件（后续）
+│   └── platform/                # 数据目录、钥匙串适配（mygo.Secrets）、原生确认框、导航锁、窗口；主题/语言同步（`UIPrefs`）；锁屏事件（后续）
 ├── frontend/                    # React + TS 前端工程（Bun workspace 成员）
 │   └── src/mygo.ts              # mygo generate 生成并提交
 ├── resources/                   # 图标等打包资源（尚未建立，随 #49 发布打包添加）
@@ -529,7 +529,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 - 计算机详情：多 Tab——Overview、Properties、Terminal、Files、Processes、Services、Event Logs、Task History（P3 搭框架并交付前三个，P4 交付 Files/Processes/Services/Event Logs，P5 交付 Task History）。
 - 终端：xterm.js，多标签、连接状态、历史、实时输出（P3）；输出来自 Channel，输入经 `TerminalWrite`。
 - 终端输出是来自目标设备的不可信数据，xterm.js 按以下方式配置（#29）：不加载 ClipboardAddon，不处理 OSC 52（远端不能读写本机剪贴板）；OSC 8 超链接与 WebLinks 经自定义 `linkHandler`，只接受 http(s)，显示完整 URL 由操作员确认后经 Go 交给系统浏览器，从不在应用窗口内打开；不响应 OSC 0/2 的改标题请求（标签名只来自本地会话信息）；不启用图像等会解码远端二进制数据的插件。
-- 深浅色：默认跟随系统，用户可覆盖（存 `settings` 的 `ui.theme`）；配色克制，不使用渐变/霓虹。Phase 1 只切换页面配色，主题取值还是 shadcn 默认值；换成设计系统的 token、经 `mygo.Theme.SetSource` 同步原生窗口外观在 #62。
+- 深浅色：默认跟随系统，用户可覆盖（存 `settings` 的 `ui.theme`）；配色克制，不使用渐变/霓虹。设计系统 token（`frontend/src/styles/tokens.css`，深浅色）已落到 Tailwind v4 `@theme`；`html` 的 `.dark` 类由 `public/boot.js`（外部脚本，不放宽 CSP）在首屏前设置。主题变更经设置服务的写入回调交给 `internal/platform.UIPrefs`，调用 `mygo.Theme.SetSource` 同步原生窗口外观（标题栏、窗口背景色 `light-dark(...)`、原生对话框），启动时在窗口创建之前按已保存的 `ui.theme` 应用。窗口保持系统原生标题栏（设计稿 §7 的 hiddenInset 自绘标题栏未做，见 §13）。原生确认框语言随 `ui.language`（zh-CN/en）：固定文案在 `internal/platform/confirm_i18n.go`，主文案取 `ConfirmRequest.SummaryEN`（服务提供，缺省回退中文）；审计里记录的 Summary 始终是中文。
 - 界面语言（负责人已决定）：简体中文与 English，默认简体中文；用户可在 Settings 切换（存 `settings`，在 `SettingsService.Set` 的键白名单内）。文案集中在 `frontend/src/i18n`，两种语言的键集合一致并有测试保证，组件里不写死文案。后端不把成品句子交给界面拼接：错误按 `AppError.code` 在前端本地化，`message` 只作兜底。原生确认框的文案由 Go 生成，应跟随当前界面语言（Phase 1 的实现只有中文，随 #17 补齐）。来自目标环境的原始数据（DN、属性名与值、事件日志、命令输出）不翻译。设计稿的界面文案是英文，中文文案在实现时确定，版面不能依赖固定的文字宽度。
 - 数据访问：TanStack Query 封装 typed IPC；流式输出把 `Channel` 当作 `AsyncIterable` 消费；错误统一经 `toAppError`。
 - **无 Mock**：在普通浏览器里打开（没有 MyGo 运行时）时，界面显示「需要在 TouchAD 桌面程序中运行」，调用直接失败，不伪造数据。
@@ -697,8 +697,8 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 凭据指纹 | 不存储、不返回口令的 SHA-256 之类指纹 | `internal/service/credential` |
 | 结果记录的写入 | 写操作经 `Grant.Finish` 写结果记录，写入失败时调用返回错误（动作已生效，但审计不完整要让操作员知道）；连接测试的结果照常返回 | `internal/access/guard.go`，`docs/ipc.md` |
 | 钥匙串不可用 | 只拒绝保存凭据，没有「本次会话内存凭据」形态（§8.2） | `internal/service/credential` |
-| 留给 #17 的三处差距 | 风险枚举仍是 `low`/`medium`/`high` 三值（`medium` 没有独立行为）；设计稿 Settings 的「以只读启动」未实现；原生确认框文案只有中文 | `internal/access/actions.go`，`internal/platform/confirm.go` |
-| 主题 token 与原生窗口外观 | `frontend/src/styles/theme.css` 仍是 shadcn 默认 neutral 取值，设计系统（PR #52）尚未落地；主题切换只作用于页面，没有经 `mygo.Theme.SetSource` 同步原生窗口外观（§10）；在 #62 处理 | `frontend/src/styles/theme.css`，`frontend/src/lib/theme.tsx` |
+| 留给 #17 的两处差距 | 风险枚举仍是 `low`/`medium`/`high` 三值（`medium` 没有独立行为）；设计稿 Settings 的「以只读启动」未实现 | `internal/access/actions.go`，`internal/platform/confirm.go` |
+| 主题 token 与原生窗口外观（#62） | 设计系统 token 已落地，主题切换经 `mygo.Theme.SetSource` 同步原生窗口外观；窗口仍用系统原生标题栏，未实现设计稿 §7 的 hiddenInset 自绘标题栏（Windows/macOS 实机无法在 CI 验证，留待负责人决定）；原生外观同步与原生确认框英文文案未在 Windows/macOS 实机验证 | `frontend/src/styles/`，`internal/platform/uiprefs.go`，`internal/platform/confirm_i18n.go` |
 
 ## 14. 风险与待决事项
 
