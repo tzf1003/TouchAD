@@ -24,6 +24,7 @@ func TestClassify(t *testing.T) {
 	cases := map[string]string{
 		"KDC_ERR_PREAUTH_FAILED":      "ldap.kerberos.bad_credentials",
 		"KDC_ERR_C_PRINCIPAL_UNKNOWN": "ldap.kerberos.principal_unknown",
+		"KDC_ERR_S_PRINCIPAL_UNKNOWN": "ldap.kerberos.service_principal_unknown",
 		"KRB_AP_ERR_SKEW":             "ldap.kerberos.clock_skew",
 		"KDC_ERR_CLIENT_REVOKED":      "ldap.kerberos.account_disabled",
 		"KDC_ERR_KEY_EXPIRED":         "ldap.kerberos.password_expired",

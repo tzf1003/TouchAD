@@ -307,3 +307,91 @@ func TestLabKerberosPlaintextRefusedByDefault(t *testing.T) {
 		t.Fatal("拒绝前不应有网络连接")
 	}
 }
+
+// Host 是 IP（证书带 IP SAN）：开启校验的 LDAPS 与 StartTLS 都应通过（评审 #56：ServerName 不得置空）。
+func TestLabTLSWithIPHost(t *testing.T) {
+	d := strictDC
+	requireLab(t, d)
+	ca := labCA(t, d)
+	for _, tc := range []struct {
+		name string
+		ep   Endpoint
+	}{
+		{"ldaps", Endpoint{Host: "127.0.0.1", Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}},
+		{"starttls", Endpoint{Host: "127.0.0.1", Addr: d.addr(d.ldap), Port: d.ldap, Transport: TransportStartTLS, TLS: TLSOptions{CAPEM: ca}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, stages, err := dial(t, tc.ep, simpleAuth("alice"))
+			if err != nil {
+				t.Fatalf("按 IP 连接并校验证书失败：%v（阶段 %+v）", err, stages)
+			}
+			if !c.Secure() {
+				t.Fatal("应已加密")
+			}
+		})
+	}
+}
+
+// SPN 错误（Host 不是域控 FQDN）：KDC 返回 KDC_ERR_S_PRINCIPAL_UNKNOWN，应是 kerberos 阶段的专用错误码，而不是 bind.failed。
+func TestLabKerberosUnknownSPN(t *testing.T) {
+	d := strictDC
+	requireLab(t, d)
+	ca := labCA(t, d)
+	ep := Endpoint{Host: "nosuch.lab.touchad.test", Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca, SkipVerify: true}}
+	_, stages, err := dial(t, ep, krbAuth("alice", d))
+	if got := code(err); got != "ldap.kerberos.service_principal_unknown" {
+		t.Fatalf("得到 %s（阶段 %+v）", got, stages)
+	}
+}
+
+// KDC 不可达、域名写错：Kerberos 阶段错误码，且不泄露口令。
+func TestLabKerberosKDCUnreachable(t *testing.T) {
+	d := strictDC
+	requireLab(t, d)
+	ca := labCA(t, d)
+	a := krbAuth("alice", d)
+	a.KDCs = []string{"127.0.0.1:1"}
+	_, _, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, a)
+	if got := code(err); got != "ldap.kerberos.kdc_unreachable" {
+		t.Fatalf("得到 %s", got)
+	}
+}
+
+// 验收：Kerberos 在明文连接上、即便显式允许明文绑定，严格 DC 仍拒绝未签名的 GSSAPI 绑定。
+func TestLabKerberosPlaintextToStrictDC(t *testing.T) {
+	d := strictDC
+	requireLab(t, d)
+	_, _, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldap), Transport: TransportLDAP, AllowPlaintextBind: true}, krbAuth("alice", d))
+	if err == nil {
+		t.Fatal("严格 DC 不应接受明文上的 GSSAPI 绑定")
+	}
+	t.Logf("明文 Kerberos 连严格 DC：%s", code(err))
+	if got := code(err); got != "ldap.bind.strong_auth_required" {
+		t.Fatalf("期望 ldap.bind.strong_auth_required，得到 %s", got)
+	}
+}
+
+// 验收：全局编录端口（LDAPS 3269 / StartTLS 3268）可连接并读取 RootDSE。
+func TestLabGlobalCatalog(t *testing.T) {
+	d := strictDC
+	requireLab(t, d)
+	ca := labCA(t, d)
+	for _, tc := range []struct {
+		name string
+		ep   Endpoint
+	}{
+		{"ldaps-3269", Endpoint{Host: labHost, Addr: d.addr(d.gcs), Port: d.gcs, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}},
+		{"starttls-3268", Endpoint{Host: labHost, Addr: d.addr(d.gc), Port: d.gc, Transport: TransportStartTLS, TLS: TLSOptions{CAPEM: ca}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, stages, err := dial(t, tc.ep, simpleAuth("alice"))
+			if err != nil {
+				t.Fatalf("全局编录连接失败：%v（阶段 %+v）", err, stages)
+			}
+			rd, err := c.RootDSE(context.Background())
+			if err != nil || rd.DefaultNamingContext == "" {
+				t.Fatalf("RootDSE：%v %+v", err, rd)
+			}
+		})
+	}
+}

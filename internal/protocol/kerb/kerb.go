@@ -142,6 +142,9 @@ func Classify(err error, realm string) *diag.Error {
 	case has("KRB_AP_ERR_SKEW"), has("KDC_ERR_CLOCK_SKEW"), has("Clock skew"):
 		return diag.New(diag.StageKerberos, "ldap.kerberos.clock_skew", "本机与域控的时间相差过大（Kerberos 允许约 5 分钟）",
 			"同步本机时间（NTP）后重试", false, err)
+	case has("KDC_ERR_S_PRINCIPAL_UNKNOWN"):
+		return diag.New(diag.StageKerberos, "ldap.kerberos.service_principal_unknown", "KDC 不认识该服务主体（SPN ldap/<服务器地址> 不存在）",
+			"用域控的真实 FQDN 连接；通过别名、CNAME、负载均衡名或 IP 连接时，在域设置里用「服务器地址」覆盖为域控的 FQDN", false, err)
 	case has("KDC_ERR_CLIENT_REVOKED"):
 		return diag.New(diag.StageKerberos, "ldap.kerberos.account_disabled", "账户已被锁定或禁用", "联系域管理员解锁或启用该账户", false, err)
 	case has("KDC_ERR_KEY_EXPIRED"), has("KDC_ERR_KEY_EXP"):

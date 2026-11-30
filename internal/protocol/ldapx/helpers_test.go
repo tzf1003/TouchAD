@@ -111,6 +111,9 @@ func selfSignedCert(t *testing.T, host string) (tls.Certificate, string) {
 		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true, IsCA: true, DNSNames: []string{host},
 	}
+	if ip := net.ParseIP(host); ip != nil { // Host 为 IP 时证书用 IP SAN
+		tpl.DNSNames, tpl.IPAddresses = nil, []net.IP{ip}
+	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)

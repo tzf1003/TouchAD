@@ -117,8 +117,8 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 		gc := &gssapi.Client{Client: sess.Client}
 		if berr := lc.GSSAPIBind(gc, "ldap/"+ep.Host, ""); berr != nil {
 			c.Close()
-			e := classifyBind(berr)
-			report.Report(diag.Fail(diag.StageBind, time.Since(start), e))
+			e := classifyGSSAPI(berr, auth.Realm)
+			report.Report(diag.Fail(e.Stage, time.Since(start), e))
 			return nil, e
 		}
 		report.Report(diag.OK(diag.StageBind, time.Since(start), "已用 Kerberos（GSSAPI）绑定"))
@@ -180,6 +180,16 @@ func validate(ep Endpoint, auth Auth) *diag.Error {
 	return nil
 }
 
+// classifyGSSAPI 区分 GSSAPI 绑定失败的来源：取服务票据时 KDC 的错误（如 SPN 未知）属于 kerberos 阶段，
+// 要走 kerb.Classify；其余（服务器对 SASL 绑定的 LDAP 结果码）仍按 bind 阶段分类。
+func classifyGSSAPI(err error, realm string) *diag.Error {
+	var le *goldap.Error
+	if !errors.As(err, &le) && strings.Contains(err.Error(), "KDC_ERR_S_PRINCIPAL_UNKNOWN") {
+		return kerb.Classify(err, realm)
+	}
+	return classifyBind(err)
+}
+
 func asDiag(err error, stage diag.Stage) *diag.Error {
 	if e, ok := diag.As(err); ok {
 		return e
@@ -189,9 +199,8 @@ func asDiag(err error, stage diag.Stage) *diag.Error {
 
 func tlsConfig(ep Endpoint) (*tls.Config, *diag.Error) {
 	cfg := &tls.Config{ServerName: ep.Host, MinVersion: tls.VersionTLS12}
-	if ip := net.ParseIP(ep.Host); ip != nil {
-		cfg.ServerName = ""
-	}
+	// Host 是 IP 时也保持 ServerName=Host：Go 不会把 IP 放进 SNI，并按证书的 IP SAN 校验；
+	// 置空会让开启校验的握手直接失败（且被误诊为服务器不支持 StartTLS）。
 	if ep.TLS.SkipVerify {
 		cfg.InsecureSkipVerify = true // 高风险开关：由 Guard 把关并写审计
 	}

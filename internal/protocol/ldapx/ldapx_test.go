@@ -167,6 +167,27 @@ func TestTLSVerificationDiagnostics(t *testing.T) {
 	}
 }
 
+// Host 是 IP、证书有该 IP 的 SAN：开启校验的 LDAPS 应通过 TLS 阶段；不能把 ServerName 置空（评审 #56）。
+func TestTLSVerificationWithIPHost(t *testing.T) {
+	addr, caPEM := tlsServer(t, "127.0.0.1")
+	h, p := hostPort(t, addr)
+	if cfg, e := tlsConfig(Endpoint{Host: "127.0.0.1"}); e != nil || cfg.ServerName != "127.0.0.1" {
+		t.Fatalf("ServerName = %q, %v", cfg.ServerName, e)
+	}
+	report, got := collect()
+	_, err := NetDialer{}.Dial(context.Background(), Endpoint{Host: h, Addr: h, Port: p, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: caPEM}, Timeout: 2 * time.Second}, Auth{Kind: AuthAnonymous}, report)
+	if code(err) != "ldap.rootdse.failed" { // 过了 TLS，之后服务器不说 LDAP
+		t.Fatalf("IP 主机名校验应通过 TLS 阶段: %v", err)
+	}
+	var tlsOK bool
+	for _, s := range *got {
+		tlsOK = tlsOK || (s.Stage == diag.StageTLS && s.Status == diag.StatusOK)
+	}
+	if !tlsOK {
+		t.Fatalf("TLS 阶段应成功: %+v", *got)
+	}
+}
+
 // 假 LDAP 服务器：对 StartTLS 扩展请求回 protocolError(2)，之后记录是否又收到任何数据（绑定）。
 func fakeStartTLSRefuser(t *testing.T) (addr string, afterBytes func() int64, bindSeen func() bool) {
 	t.Helper()
