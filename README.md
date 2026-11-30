@@ -88,4 +88,4 @@ docker compose -f deploy/samba-ad/compose.yaml down -v
 
 ## 许可证
 
-尚未确定（待项目负责人决定，见 ARCHITECTURE.md §14）。在许可证文件加入仓库之前，默认保留所有权利。
+本项目以 [Apache License 2.0](LICENSE) 授权（版权所有 © 2026 tzf1003）。源文件不逐个添加许可证头注释。第三方依赖各自的许可证见 ARCHITECTURE.md §2。

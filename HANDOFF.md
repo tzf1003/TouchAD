@@ -35,7 +35,6 @@ Phase 0（立项）。仓库只有文档，尚无代码。
 
 ## 需要负责人决定（详见 ARCHITECTURE §14、ROADMAP 末尾）
 
-- 开源许可证（建议 Apache-2.0）——Phase 1 首个代码 PR 合并前。
 - PSRP 是否必须完整实现——#23 spike 之后。
 - 是否需要本地多操作者与双人审批——Phase 5 开始前。
 - PostgreSQL 是否实际实现——Phase 5。
