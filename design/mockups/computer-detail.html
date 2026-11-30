@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FIN-WS-0142 · Computers · TouchAD</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-nav="computers" data-default-view="overview">
+<main id="page" class="flex min-h-0 flex-1 flex-col">
+
+  <!-- object header -->
+  <div class="flex shrink-0 items-center gap-3 border-b bg-card px-4 py-2.5">
+    <a class="btn btn-ghost btn-icon" href="computers.html" title="Back to Computers"><i data-icon="arrow-left"></i></a>
+    <div class="flex size-9 shrink-0 items-center justify-center rounded-md border bg-sunken text-muted-foreground"><i data-icon="monitor" class="size-[18px]!"></i></div>
+    <div class="min-w-0">
+      <div class="flex items-center gap-2">
+        <h1 class="mono text-lg font-semibold" data-host-name>FIN-WS-0142</h1>
+        <i data-icon="star" class="size-3.5! fill-warning text-warning"></i>
+        <span class="badge badge-success" data-when="online"><span class="dot dot-success"></span>Online · 3 ms</span>
+        <span class="badge" data-when="offline"><span class="dot"></span>Offline · last seen 2 d ago</span>
+        <span class="badge badge-outline" data-when="online"><span class="dot dot-success"></span>WinRM ready</span>
+        <span class="badge badge-outline" data-when="offline"><span class="dot dot-hollow"></span>WinRM unknown</span>
+        <span class="badge badge-outline"><i data-icon="shield-check" class="text-success"></i>In scope</span>
+        <span class="tag">finance</span><span class="tag">pilot</span>
+      </div>
+      <div class="flex items-center gap-2 text-xs whitespace-nowrap text-muted-foreground">
+        <span class="mono selectable"><span data-host-fqdn>fin-ws-0142</span>.corp.example</span><span>·</span>
+        <span class="mono" data-host-ip>10.20.41.142</span><span>·</span>
+        <span>Workstations / Finance</span><span>·</span>
+        <span>Windows 11 Enterprise 24H2</span><span>·</span>
+        <span>Last logon <span data-when="online">2 h ago</span><span data-when="offline">9 d ago</span></span>
+      </div>
+    </div>
+    <span class="flex-1"></span>
+    <button class="btn btn-outline"><i data-icon="radar"></i>Probe</button>
+    <button class="btn btn-outline" data-set-view="terminal"><i data-icon="square-terminal"></i>Open terminal</button>
+    <a class="btn btn-outline" data-write href="tasks.html?view=batch"><i data-icon="play"></i>Run task…</a>
+    <button class="btn btn-outline btn-icon"><i data-icon="ellipsis"></i></button>
+  </div>
+
+  <div class="tabs shrink-0 bg-card">
+    <span class="tab" data-set-view="overview">Overview</span>
+    <span class="tab" data-set-view="properties">Properties</span>
+    <span class="tab" data-set-view="terminal"><i data-icon="square-terminal"></i>Terminal<span class="count count-info">2</span></span>
+    <span class="tab" data-set-view="files">Files</span>
+    <span class="tab" data-set-view="processes">Processes</span>
+    <span class="tab" data-set-view="services">Services</span>
+    <span class="tab" data-set-view="events">Event Logs</span>
+    <span class="tab" data-set-view="history">Task History<span class="count">14</span></span>
+    <span class="flex-1"></span>
+    <span class="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground" data-when="online"><i data-icon="plug-zap" class="size-3.5!"></i>Live data over WinRM · HTTPS 5986 · Kerberos as <span class="mono text-foreground">CORP\t0-a.morgan</span></span>
+    <span class="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground" data-when="offline"><i data-icon="unplug" class="size-3.5!"></i>No live channel · showing directory data and the last collected snapshot</span>
+  </div>
+
+  <!-- offline banner (all tabs) -->
+  <div class="callout callout-warning mx-4 mt-3 shrink-0 items-center" data-when="offline">
+    <i data-icon="wifi-off"></i>
+    <div class="flex-1"><b class="font-medium">This computer exists in the directory but is not answering.</b> Last probe 40 s ago: no ICMP reply, TCP 5985/5986 timed out. Live tabs show the snapshot from 28 Nov 2026 08:14.</div>
+    <button class="btn btn-outline btn-sm"><i data-icon="refresh-cw"></i>Probe again</button>
+    <button class="btn btn-outline btn-sm"><i data-icon="bell"></i>Notify me when it is back</button>
+  </div>
+
+  <!-- ============================ OVERVIEW ============================ -->
+  <div class="min-h-0 flex-1 overflow-auto p-4" data-show="overview" data-scroll>
+    <div class="grid grid-cols-3 gap-3">
+      <div class="card">
+        <div class="card-header"><i data-icon="database" class="size-3.5! text-muted-foreground"></i><span class="card-title">Directory</span><span class="text-xs text-muted-foreground">from AD · synced 2 min ago</span></div>
+        <dl class="dl p-3">
+          <dt>Account</dt><dd>Enabled · <span class="mono">FIN-WS-0142$</span></dd>
+          <dt>Distinguished name</dt><dd class="mono selectable">CN=FIN-WS-0142,OU=Finance,OU=Workstations,DC=corp,DC=example</dd>
+          <dt>Operating system</dt><dd>Windows 11 Enterprise · 10.0 (26100)</dd>
+          <dt>Last logon</dt><dd>28 Nov 2026 08:14 <span class="text-muted-foreground">· replicated, ±14 d</span></dd>
+          <dt>Password last set</dt><dd>12 Nov 2026 <span class="text-muted-foreground">· 18 d ago</span></dd>
+          <dt>Managed by</dt><dd>Dana Whitfield</dd>
+          <dt>Member of</dt><dd>FIN-WS-LocalAdmins, Wks-Patch-Ring2</dd>
+          <dt>Created</dt><dd>11 Mar 2024</dd>
+        </dl>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><i data-icon="radio" class="size-3.5! text-muted-foreground"></i><span class="card-title">Observed</span><span class="text-xs text-muted-foreground">probed 40 s ago from this workstation</span></div>
+        <div class="p-3">
+          <div class="flex items-center gap-2"><span class="dot dot-success"></span><span class="font-medium">Online</span><span class="text-muted-foreground">answering for 6 h 12 min</span><span class="flex-1"></span><span class="text-xs text-subtle-foreground">last 24 h</span></div>
+          <div id="uptime" class="mt-2 flex h-4 gap-px" role="img" aria-label="Reachability over the last 24 hours"></div>
+          <div class="mt-1 flex justify-between text-2xs text-subtle-foreground"><span>−24 h</span><span>−12 h</span><span>now</span></div>
+          <table class="tbl tbl-compact mt-2">
+            <tbody>
+              <tr><td class="pl-0!">ICMP echo</td><td><span class="flex items-center gap-1.5"><span class="dot dot-success"></span>Reply</span></td><td class="num text-right text-muted-foreground">3 ms</td></tr>
+              <tr><td class="pl-0!">WinRM HTTPS <span class="mono text-muted-foreground">5986</span></td><td><span class="flex items-center gap-1.5"><span class="dot dot-success"></span>Ready · Kerberos</span></td><td class="num text-right text-muted-foreground">11 ms</td></tr>
+              <tr><td class="pl-0!">WinRM HTTP <span class="mono text-muted-foreground">5985</span></td><td><span class="flex items-center gap-1.5 text-muted-foreground"><span class="dot"></span>Closed</span></td><td></td></tr>
+              <tr><td class="pl-0!">SMB <span class="mono text-muted-foreground">445</span></td><td><span class="flex items-center gap-1.5"><span class="dot dot-success"></span>Open · signing required</span></td><td class="num text-right text-muted-foreground">4 ms</td></tr>
+              <tr><td class="pl-0!">SSH <span class="mono text-muted-foreground">22</span></td><td><span class="flex items-center gap-1.5 text-muted-foreground"><span class="dot"></span>Closed</span></td><td></td></tr>
+              <tr><td class="border-b-0! pl-0!">DNS A record</td><td class="border-b-0!"><span class="mono">10.20.41.142</span></td><td class="border-b-0! text-right text-muted-foreground">matches</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><i data-icon="shield-check" class="size-3.5! text-muted-foreground"></i><span class="card-title">Authorisation</span><span class="text-xs text-muted-foreground">Q4 Red Team Exercise</span></div>
+        <div class="p-3">
+          <div class="flex items-center gap-2 whitespace-nowrap"><i data-icon="shield-check" class="text-success"></i><span class="font-medium">In scope</span><span class="text-muted-foreground">by rule</span><span class="mono tag min-w-0 truncate">OU=Workstations,DC=corp,DC=example</span></div>
+          <div class="mt-1 text-xs text-muted-foreground">ROE-2026-041 · signed by j.alvarez · window ends 15 Dec 2026</div>
+          <div class="mt-3 flex flex-col gap-1.5 whitespace-nowrap">
+            <div class="flex items-center gap-2"><i data-icon="check" class="size-3.5! text-success"></i>Read directory and live inventory<span class="ml-auto text-xs text-muted-foreground">Allowed</span></div>
+            <div class="flex items-center gap-2"><i data-icon="check" class="size-3.5! text-success"></i>Terminal and file transfer<span class="ml-auto text-xs text-muted-foreground">Allowed · recorded</span></div>
+            <div class="flex items-center gap-2"><i data-icon="check" class="size-3.5! text-success"></i>Start or restart a service<span class="ml-auto text-xs text-muted-foreground">Allowed · recorded</span></div>
+            <div class="flex items-center gap-2"><i data-icon="shield-alert" class="size-3.5! text-warning"></i>Stop a service, end a process, reboot<span class="ml-auto text-xs text-muted-foreground">High risk · system dialog</span></div>
+            <div class="flex items-center gap-2 text-muted-foreground"><i data-icon="ban" class="size-3.5!"></i>Disk wipe, firmware, BitLocker<span class="ml-auto text-xs">Not permitted</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card col-span-2">
+        <div class="card-header"><i data-icon="activity" class="size-3.5! text-muted-foreground"></i><span class="card-title">Live inventory</span><span class="text-xs text-muted-foreground">collected over WinRM 40 s ago</span><span class="flex-1"></span><button class="btn btn-ghost btn-sm"><i data-icon="refresh-cw"></i>Collect again</button></div>
+        <div class="grid grid-cols-4 divide-x">
+          <div class="p-3"><div class="text-xs text-muted-foreground">CPU</div><div class="mt-0.5 flex items-baseline gap-1.5"><span class="text-xl font-semibold">23%</span><span class="text-xs text-muted-foreground">8 cores</span></div><div class="mt-1.5 h-1 rounded-full bg-info-subtle"><div class="h-1 rounded-full bg-info" style="width:23%"></div></div></div>
+          <div class="p-3"><div class="text-xs text-muted-foreground">Memory</div><div class="mt-0.5 flex items-baseline gap-1.5"><span class="text-xl font-semibold">9.8</span><span class="text-xs text-muted-foreground">of 16 GB</span></div><div class="mt-1.5 h-1 rounded-full bg-info-subtle"><div class="h-1 rounded-full bg-info" style="width:61%"></div></div></div>
+          <div class="p-3"><div class="text-xs text-muted-foreground">Disk C:</div><div class="mt-0.5 flex items-baseline gap-1.5"><span class="text-xl font-semibold">212</span><span class="text-xs text-muted-foreground">of 237 GB</span></div><div class="mt-1.5 h-1 rounded-full bg-warning-subtle"><div class="h-1 rounded-full bg-warning" style="width:89%"></div></div><div class="mt-1 flex items-center gap-1 text-2xs text-warning"><i data-icon="triangle-alert" class="size-3!"></i>11% free</div></div>
+          <div class="p-3"><div class="text-xs text-muted-foreground">Uptime</div><div class="mt-0.5 text-xl font-semibold">6 h 12 min</div><div class="mt-1 text-xs text-muted-foreground">Booted 28 Nov 02:02</div></div>
+        </div>
+        <dl class="dl grid-cols-[auto_1fr_auto_1fr]! border-t p-3">
+          <dt>Signed-in users</dt><dd><span class="mono">CORP\d.whitfield</span> <span class="text-muted-foreground">· console, active</span></dd>
+          <dt>Pending reboot</dt><dd class="flex items-center gap-1.5"><i data-icon="triangle-alert" class="size-3.5! text-warning"></i>Yes · Windows Update</dd>
+          <dt>Last hotfix</dt><dd><span class="mono">KB5046617</span> <span class="text-muted-foreground">· 14 Nov 2026</span></dd>
+          <dt>Defender</dt><dd>Real-time on · definitions 1 d old</dd>
+          <dt>Local administrators</dt><dd><span class="mono">CORP\FIN-WS-LocalAdmins</span>, <span class="mono">Administrator</span></dd>
+          <dt>BitLocker</dt><dd>C: fully encrypted · TPM</dd>
+        </dl>
+      </div>
+
+      <div class="card overflow-hidden">
+        <div class="card-header"><i data-icon="list-checks" class="size-3.5! text-muted-foreground"></i><span class="card-title">Recent activity on this host</span><span class="flex-1"></span><button class="btn btn-ghost btn-sm" data-set-view="history">All<i data-icon="arrow-right"></i></button></div>
+        <div class="divide-y text-sm">
+          <div class="flex items-center gap-2 px-3 py-2"><span class="badge badge-info"><i data-icon="loader"></i>Running</span><span class="min-w-0 flex-1 truncate">Restart service <span class="mono">Spooler</span></span><span class="text-xs text-muted-foreground">T-2291 · 2 min ago</span></div>
+          <div class="flex items-center gap-2 px-3 py-2"><span class="badge badge-success"><i data-icon="check"></i>Done</span><span class="min-w-0 flex-1 truncate">Collect installed hotfixes</span><span class="text-xs text-muted-foreground">T-2290 · 9 min ago</span></div>
+          <div class="flex items-center gap-2 px-3 py-2"><span class="badge"><i data-icon="square-terminal"></i>Session</span><span class="min-w-0 flex-1 truncate">Terminal session, 14 commands</span><span class="text-xs text-muted-foreground">a.morgan · 13:31</span></div>
+          <div class="flex items-center gap-2 px-3 py-2"><span class="badge badge-success"><i data-icon="check"></i>Done</span><span class="min-w-0 flex-1 truncate">Query local administrators</span><span class="text-xs text-muted-foreground">T-2288 · 31 min ago</span></div>
+          <div class="flex items-center gap-2 px-3 py-2"><span class="badge badge-agent"><i data-icon="bot"></i>Read</span><span class="min-w-0 flex-1 truncate"><span class="mono">computer.get_inventory</span> via MCP</span><span class="text-xs text-muted-foreground">claude-desktop · 12:40</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ PROPERTIES ============================ -->
+  <div class="flex min-h-0 flex-1" data-show="properties">
+    <div class="w-[200px] shrink-0 border-r bg-card p-2">
+      <div class="nav-item bg-accent font-medium text-foreground">General</div>
+      <div class="nav-item">Operating system</div>
+      <div class="nav-item">Account control</div>
+      <div class="nav-item">Member of<span class="count ml-auto">2</span></div>
+      <div class="nav-item">Delegation</div>
+      <div class="nav-item">LAPS</div>
+      <div class="nav-item">BitLocker recovery</div>
+      <div class="nav-item">Security descriptor</div>
+      <div class="mt-3 border-t pt-3"><a class="nav-item" href="ldap-explorer.html"><i data-icon="folder-tree"></i>All attributes<i data-icon="arrow-up-right" class="ml-auto size-3!"></i></a></div>
+    </div>
+    <div class="min-h-0 min-w-0 flex-1 overflow-auto p-4" data-scroll>
+      <div class="grid max-w-[980px] grid-cols-2 gap-3">
+        <div class="card">
+          <div class="card-header"><span class="card-title">General</span><span class="flex-1"></span><button class="btn btn-ghost btn-sm" data-write><i data-icon="pencil"></i>Edit</button></div>
+          <div class="grid grid-cols-2 gap-3 p-3">
+            <div><div class="field-label">Computer name</div><div class="input mono flex items-center bg-muted text-muted-foreground">FIN-WS-0142<i data-icon="lock" class="ml-auto size-3!"></i></div></div>
+            <div><div class="field-label">DNS host name</div><div class="input mono flex items-center">fin-ws-0142.corp.example</div></div>
+            <div class="col-span-2"><div class="field-label">Description</div><div class="input flex items-center">Finance, desk 4F-112</div></div>
+            <div><div class="field-label">Location</div><div class="input flex items-center">HQ-Frankfurt / 4F</div></div>
+            <div><div class="field-label">Managed by</div><div class="input flex items-center gap-1.5"><i data-icon="user-round" class="size-3.5! text-muted-foreground"></i>Dana Whitfield<i data-icon="x" class="ml-auto size-3! text-muted-foreground"></i></div></div>
+            <div class="col-span-2"><div class="field-label">Organizational unit</div><div class="input mono flex items-center">OU=Finance,OU=Workstations,DC=corp,DC=example<span class="ml-auto font-sans text-xs text-link">Move…</span></div></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><span class="card-title">Account control</span><span class="mono text-xs text-muted-foreground">userAccountControl = 4096</span></div>
+          <div class="flex flex-col gap-2.5 p-3">
+            <label class="flex items-center gap-2"><span class="switch is-on" data-write></span>Account enabled<span class="ml-auto text-xs text-muted-foreground">Disabling is a high-risk change</span></label>
+            <label class="flex items-center gap-2"><span class="checkbox is-checked"><i data-icon="check"></i></span>Workstation trust account<span class="mono ml-auto text-xs text-subtle-foreground">0x1000</span></label>
+            <label class="flex items-center gap-2"><span class="checkbox"></span>Trusted for unconstrained delegation<span class="mono ml-auto text-xs text-subtle-foreground">0x80000</span></label>
+            <label class="flex items-center gap-2"><span class="checkbox"></span>Password not required<span class="mono ml-auto text-xs text-subtle-foreground">0x20</span></label>
+            <div class="mt-1 flex items-center gap-2 border-t pt-2.5"><span class="text-muted-foreground">Machine password</span><span>last set 18 d ago</span><button class="btn btn-danger-outline btn-sm ml-auto" data-write>Reset account…</button></div>
+          </div>
+        </div>
+        <div class="card overflow-hidden">
+          <div class="card-header"><span class="card-title">Member of</span><span class="count">2</span><span class="flex-1"></span><button class="btn btn-ghost btn-sm" data-write><i data-icon="plus"></i>Add to group</button></div>
+          <table class="tbl"><thead><tr><th>Group</th><th>Scope</th><th>Via</th><th class="w-8"></th></tr></thead><tbody>
+            <tr><td><span class="flex items-center gap-1.5"><i data-icon="users-round" class="size-3.5! text-muted-foreground"></i>FIN-WS-LocalAdmins</span></td><td class="text-muted-foreground">Domain local</td><td class="text-muted-foreground">Direct</td><td><i data-icon="x" class="size-3.5! text-muted-foreground"></i></td></tr>
+            <tr><td><span class="flex items-center gap-1.5"><i data-icon="users-round" class="size-3.5! text-muted-foreground"></i>Wks-Patch-Ring2</span></td><td class="text-muted-foreground">Global</td><td class="text-muted-foreground">Direct</td><td><i data-icon="x" class="size-3.5! text-muted-foreground"></i></td></tr>
+            <tr><td><span class="flex items-center gap-1.5 text-muted-foreground"><i data-icon="users-round" class="size-3.5!"></i>Domain Computers</span></td><td class="text-muted-foreground">Global</td><td class="text-muted-foreground">Primary group</td><td><i data-icon="lock" class="size-3! text-subtle-foreground"></i></td></tr>
+          </tbody></table>
+        </div>
+        <div class="card">
+          <div class="card-header"><span class="card-title">LAPS</span><span class="badge badge-outline">Windows LAPS</span></div>
+          <dl class="dl p-3">
+            <dt>Managed account</dt><dd class="mono">Administrator</dd>
+            <dt>Password</dt><dd class="flex items-center gap-2"><span class="mono tracking-widest text-muted-foreground">••••••••••••••</span><button class="btn btn-outline btn-sm"><i data-icon="eye"></i>Reveal…</button><span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="app-window" class="size-3!"></i>System dialog</span></dd>
+            <dt>Expires</dt><dd>12 Dec 2026 08:20</dd>
+            <dt>Last read by</dt><dd>m.chen · 21 Nov 2026</dd>
+          </dl>
+          <div class="border-t px-3 py-2 text-xs text-muted-foreground">Revealing asks in a system dialog and is written to the audit log. The value shows for 30 seconds, is not kept by the window and is cleared when you leave this page. It is left out of exports and MCP results.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ TERMINAL ============================ -->
+  <div class="flex min-h-0 flex-1 flex-col bg-term" data-show="terminal">
+    <!-- session tabs -->
+    <div class="flex h-9 shrink-0 items-stretch border-b border-term-border bg-term text-xs whitespace-nowrap text-term-muted">
+      <div class="flex items-center gap-2 border-r border-term-border bg-white/[0.06] px-3 text-term-foreground" data-when="online"><span class="dot dot-success"></span><span class="font-medium">PowerShell</span><span class="mono text-term-muted">t0-a.morgan</span><i data-icon="x" class="size-3! text-term-muted"></i></div>
+      <div class="flex items-center gap-2 border-r border-term-border bg-white/[0.06] px-3 text-term-foreground" data-when="offline"><span class="dot dot-danger"></span><span class="font-medium">PowerShell</span><span class="mono text-term-muted">t0-a.morgan</span><i data-icon="x" class="size-3! text-term-muted"></i></div>
+      <div class="flex items-center gap-2 border-r border-term-border px-3"><span class="dot dot-success" data-when="online"></span><span class="dot dot-danger" data-when="offline"></span><span>cmd</span><span class="mono">t0-a.morgan</span><span class="size-1.5 rounded-full bg-term-blue" title="New output"></span><i data-icon="x" class="size-3!"></i></div>
+      <div class="flex items-center gap-2 border-r border-term-border px-3"><span class="dot dot-hollow"></span><span>PowerShell</span><span class="mono">svc-touchad-ro</span><span class="text-term-muted">ended 13:02</span><i data-icon="x" class="size-3!"></i></div>
+      <button class="flex items-center gap-1 px-2.5 hover:text-term-foreground" title="New session"><i data-icon="plus" class="size-3.5!"></i><i data-icon="chevron-down" class="size-3!"></i></button>
+      <span class="flex-1"></span>
+      <div class="flex items-center gap-3 px-3">
+        <span class="flex items-center gap-1.5 text-term-foreground" data-when="online"><span class="dot dot-success dot-pulse"></span>Connected<span class="text-term-muted">· WinRM 5986 · Kerberos · 3 ms · 00:14:32</span></span>
+        <span class="flex items-center gap-1.5 text-term-red" data-when="offline"><span class="dot dot-danger"></span>Disconnected<span class="text-term-muted">· host unreachable · retry 3 of 5 in 8 s</span></span>
+        <span class="flex items-center gap-1.5 text-term-muted" title="Every command and its output is written to the audit log"><span class="size-1.5 rounded-full bg-term-red"></span>Recording</span>
+        <span class="flex items-center gap-0.5">
+          <button class="rounded p-1 hover:bg-white/10" title="Reconnect"><i data-icon="refresh-cw" class="size-3.5!"></i></button>
+          <button class="rounded p-1 hover:bg-white/10" title="Find"><i data-icon="search" class="size-3.5!"></i></button>
+          <button class="rounded p-1 hover:bg-white/10" title="Save transcript"><i data-icon="download" class="size-3.5!"></i></button>
+          <button class="rounded p-1 hover:bg-white/10" title="Split"><i data-icon="columns-2" class="size-3.5!"></i></button>
+          <button class="rounded bg-white/10 p-1 text-term-foreground" title="History panel"><i data-icon="panel-right" class="size-3.5!"></i></button>
+        </span>
+      </div>
+    </div>
+
+    <div class="flex min-h-0 flex-1">
+      <!-- screen -->
+      <div class="relative min-w-0 flex-1">
+        <pre class="term absolute inset-0 overflow-auto px-3 py-2" id="screen"></pre>
+        <!-- hold overlay: drawn by the application above the terminal, never inside the xterm buffer.
+             It uses the application surface (not terminal colours) so host output cannot imitate it. -->
+        <div class="absolute inset-x-3 bottom-3 rounded-lg border border-warning-border bg-popover text-popover-foreground shadow-popover" data-when="online" role="alertdialog" aria-labelledby="hold-title">
+          <div class="flex items-start gap-2.5 px-3 py-2.5">
+            <div class="flex size-7 shrink-0 items-center justify-center rounded-md bg-warning-subtle text-warning"><i data-icon="hand"></i></div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2"><span class="font-semibold" id="hold-title">Held before sending</span><span class="badge badge-danger">High risk</span><span class="text-xs text-muted-foreground">Nothing was sent to FIN-WS-0142</span></div>
+              <div class="mono mt-1 truncate rounded-sm border bg-sunken px-2 py-1">Restart-Computer -Force</div>
+              <div class="mt-1 text-xs text-muted-foreground">Restarting a computer is high risk. Sending it asks in a system dialog. The terminal takes no input while this is open.</div>
+            </div>
+            <div class="flex shrink-0 flex-col items-stretch gap-1.5">
+              <button class="btn btn-danger btn-sm">Confirm in system dialog…</button>
+              <div class="flex gap-1.5"><button class="btn btn-outline btn-sm flex-1">Edit</button><button class="btn btn-outline btn-sm flex-1" data-autofocus>Drop<span class="kbd">Esc</span></button></div>
+            </div>
+          </div>
+        </div>
+        <!-- offline overlay -->
+        <div class="absolute inset-x-0 bottom-0 border-t border-term-border bg-term/95 px-4 py-3 text-term-foreground" data-when="offline">
+          <div class="flex items-center gap-3">
+            <i data-icon="unplug" class="text-term-red"></i>
+            <div class="flex-1">
+              <div class="font-medium">Connection to FIN-WS-0143 lost at 14:06:41</div>
+              <div class="text-xs text-term-muted">The session is kept for 10 minutes. Scrollback above is preserved and already saved to the audit log. Nothing you type is sent while disconnected.</div>
+            </div>
+            <button class="btn btn-sm border-white/15 bg-white/10 text-term-foreground">Reconnect now</button>
+            <button class="btn btn-sm text-term-muted">Close session</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- history panel -->
+      <div class="flex w-[300px] shrink-0 flex-col border-l border-term-border text-xs text-term-muted">
+        <div class="flex h-8 shrink-0 items-center gap-3 border-b border-term-border px-3">
+          <span class="font-medium text-term-foreground">History</span><span>Snippets</span><span>Variables</span><span class="flex-1"></span><span class="num">14 commands</span>
+        </div>
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b border-term-border px-3"><i data-icon="search" class="size-3.5!"></i><span>Search this session and past sessions</span></div>
+        <div id="history" class="min-h-0 flex-1 overflow-auto"></div>
+        <div class="flex shrink-0 items-center gap-2 border-t border-term-border px-3 py-2"><i data-icon="corner-down-left" class="size-3!"></i>Enter inserts at the prompt<span class="flex-1"></span><span>⌥↵ runs</span></div>
+      </div>
+    </div>
+
+    <div class="flex h-6 shrink-0 items-center gap-3 border-t border-term-border px-3 text-2xs text-term-muted">
+      <span>PowerShell 5.1.26100</span><span>ConstrainedLanguage: off</span><span>120 × 34</span><span>UTF-8</span>
+      <span class="flex-1"></span>
+      <span class="flex items-center gap-1"><i data-icon="shield-alert" class="size-3!"></i>High-risk commands ask before they run</span>
+      <span>Scrollback 2,140 lines</span>
+    </div>
+  </div>
+
+  <!-- ============================ FILES ============================ -->
+  <div class="flex min-h-0 flex-1 flex-col" data-show="files">
+    <div class="toolbar">
+      <button class="btn btn-ghost btn-icon"><i data-icon="arrow-left"></i></button>
+      <button class="btn btn-ghost btn-icon"><i data-icon="arrow-up"></i></button>
+      <div class="input mono flex min-w-0 flex-1 items-center gap-1"><i data-icon="hard-drive" class="size-3.5! text-muted-foreground"></i>C:<span class="text-subtle-foreground">\</span>ProgramData<span class="text-subtle-foreground">\</span>FinanceApp<span class="text-subtle-foreground">\</span>logs</div>
+      <button class="btn btn-ghost btn-icon"><i data-icon="refresh-cw"></i></button>
+      <span class="vsep"></span>
+      <button class="btn btn-outline" data-write><i data-icon="upload"></i>Upload</button>
+      <button class="btn btn-outline"><i data-icon="download"></i>Download</button>
+      <button class="btn btn-outline" data-write><i data-icon="folder-plus"></i>New folder</button>
+      <button class="btn btn-danger-outline" data-write><i data-icon="trash-2"></i>Delete</button>
+    </div>
+    <div class="flex min-h-0 flex-1">
+      <div class="w-[220px] shrink-0 overflow-auto border-r bg-card p-1.5" id="filetree"></div>
+      <div class="flex min-w-0 flex-1 flex-col bg-card">
+        <div class="min-h-0 flex-1 overflow-auto" data-scroll>
+          <table class="tbl">
+            <thead><tr><th class="w-8"><span class="checkbox"></span></th><th><span class="th-sort">Name<i data-icon="arrow-up" class="size-3!"></i></span></th><th class="text-right!">Size</th><th>Modified</th><th>Type</th><th>Owner</th><th>Attr</th></tr></thead>
+            <tbody id="files"></tbody>
+          </table>
+        </div>
+        <div class="shrink-0 border-t">
+          <div class="flex h-8 items-center gap-2 border-b bg-sunken px-3 text-xs"><span class="font-medium">Transfers</span><span class="count count-info">1</span><span class="text-muted-foreground">via SMB <span class="mono">\\fin-ws-0142\C$</span> · signed · 4.2 MB/s</span><span class="flex-1"></span><span class="text-muted-foreground">Downloads go to <span class="mono">~/TouchAD/Q4-Red-Team/fin-ws-0142/</span></span></div>
+          <div class="flex items-center gap-3 px-3 py-1.5"><i data-icon="download" class="size-3.5! text-info"></i><span class="mono w-64 truncate">financeapp-2026-11-28.log</span><div class="h-1 flex-1 rounded-full bg-info-subtle"><div class="h-1 rounded-full bg-info" style="width:62%"></div></div><span class="num w-44 text-right text-xs whitespace-nowrap text-muted-foreground">26.1 of 42.0 MB · 4 s left</span><button class="btn btn-ghost btn-icon btn-sm"><i data-icon="x"></i></button></div>
+          <div class="flex items-center gap-3 border-t px-3 py-1.5"><i data-icon="check" class="size-3.5! text-success"></i><span class="mono w-64 truncate">appsettings.json</span><span class="flex-1 text-xs text-muted-foreground">Downloaded · SHA-256 <span class="mono">9f2c…a41e</span></span><span class="num w-44 text-right text-xs whitespace-nowrap text-muted-foreground">2.1 KB · 13:58</span><button class="btn btn-ghost btn-icon btn-sm"><i data-icon="folder-open"></i></button></div>
+          <div class="flex items-center gap-3 border-t px-3 py-1.5"><i data-icon="circle-x" class="size-3.5! text-danger"></i><span class="mono w-64 truncate">hotfix-rollup.msu</span><span class="flex-1 text-xs text-danger">Held: overwrites a file in <span class="mono">C:\Windows\Temp</span> · high risk, waiting as A-0411</span><span class="num w-44 text-right text-xs whitespace-nowrap text-muted-foreground">318 MB · 13:51</span><button class="btn btn-ghost btn-sm">Request</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ PROCESSES ============================ -->
+  <div class="flex min-h-0 flex-1 flex-col" data-show="processes">
+    <div class="toolbar">
+      <div class="input-group w-56"><i data-icon="search"></i><span class="truncate text-subtle-foreground">Name, PID or user</span></div>
+      <span class="select"><span>User <b class="font-medium">All</b></span><i data-icon="chevron-down"></i></span>
+      <div class="segmented"><span class="is-active">List</span><span>Tree</span></div>
+      <span class="vsep"></span>
+      <span class="flex items-center gap-4 text-xs text-muted-foreground"><span>Processes <b class="num font-medium text-foreground">187</b></span><span>CPU <b class="num font-medium text-foreground">23%</b></span><span>Memory <b class="num font-medium text-foreground">9.8 / 16 GB</b></span></span>
+      <span class="flex-1"></span>
+      <span class="text-xs text-muted-foreground" data-when="online">Collected 3 s ago</span>
+      <span class="text-xs text-warning" data-when="offline">Snapshot from 28 Nov 08:14</span>
+      <label class="flex items-center gap-1.5 text-xs text-muted-foreground"><span class="switch is-on"></span>Refresh every 5 s</label>
+      <span class="vsep"></span>
+      <button class="btn btn-danger-outline" data-write data-open="kill"><i data-icon="circle-stop"></i>End process</button>
+    </div>
+    <div class="min-h-0 flex-1 overflow-auto bg-card" data-scroll>
+      <table class="tbl tbl-compact">
+        <thead><tr><th>Name</th><th class="text-right!">PID</th><th>User</th><th class="text-right!">Session</th><th class="w-[120px]"><span class="th-sort">CPU<i data-icon="arrow-down" class="size-3!"></i></span></th><th class="text-right!">Memory</th><th class="text-right!">Threads</th><th>Started</th><th>Signature</th><th>Image path</th></tr></thead>
+        <tbody id="procs"></tbody>
+      </table>
+    </div>
+    <div class="flex h-8 shrink-0 items-center gap-3 border-t bg-card px-3 text-xs text-muted-foreground">
+      <span class="font-medium text-foreground">1 selected</span><span class="mono">FinanceSync.exe · PID 9412</span>
+      <span class="flex items-center gap-1 text-warning"><i data-icon="triangle-alert" class="size-3!"></i>Unsigned image, high CPU for 14 min</span>
+      <span class="flex-1"></span>
+      <button class="btn btn-ghost btn-sm"><i data-icon="folder-open"></i>Open file location</button>
+      <button class="btn btn-ghost btn-sm"><i data-icon="list-tree"></i>Show children</button>
+      <button class="btn btn-ghost btn-sm"><i data-icon="copy"></i>Copy command line</button>
+    </div>
+  </div>
+
+  <!-- ============================ SERVICES ============================ -->
+  <div class="flex min-h-0 flex-1 flex-col" data-show="services">
+    <div class="toolbar">
+      <div class="input-group w-56"><i data-icon="search"></i><span class="text-subtle-foreground">Filter services</span></div>
+      <div class="segmented"><span class="is-active">All <b class="num font-medium">264</b></span><span>Running <b class="num font-medium">98</b></span><span>Stopped <b class="num font-medium">166</b></span><span>Automatic but stopped <b class="num font-medium">3</b></span></div>
+      <span class="flex-1"></span>
+      <span class="text-xs text-muted-foreground">Collected 12 s ago</span>
+      <button class="btn btn-ghost btn-icon"><i data-icon="refresh-cw"></i></button>
+    </div>
+    <div class="flex min-h-0 flex-1">
+      <div class="min-w-0 flex-1 overflow-auto bg-card" data-scroll>
+        <table class="tbl tbl-compact">
+          <thead><tr><th><span class="th-sort">Display name<i data-icon="arrow-up" class="size-3!"></i></span></th><th>Service name</th><th>Status</th><th>Startup type</th><th class="text-right!">PID</th></tr></thead>
+          <tbody id="svcs"></tbody>
+        </table>
+      </div>
+      <div class="flex w-[340px] shrink-0 flex-col border-l bg-card">
+        <div class="border-b px-3 py-2.5">
+          <div class="flex items-center gap-2"><span class="font-semibold">Print Spooler</span><span class="badge badge-success"><span class="dot dot-success"></span>Running</span></div>
+          <div class="mono text-muted-foreground">Spooler · PID 3044</div>
+          <div class="mt-2.5 flex gap-1.5">
+            <button class="btn btn-outline btn-sm is-disabled"><i data-icon="play"></i>Start</button>
+            <button class="btn btn-outline btn-sm" data-write><i data-icon="square"></i>Stop</button>
+            <button class="btn btn-outline btn-sm" data-write><i data-icon="rotate-cw"></i>Restart</button>
+            <a class="btn btn-ghost btn-sm ml-auto" data-write href="tasks.html?view=batch" title="Run the same change on 37 hosts with this service">Batch…</a>
+          </div>
+        </div>
+        <div class="min-h-0 flex-1 overflow-auto p-3">
+          <div class="text-muted-foreground">Spools print jobs and handles interaction with the printer. If you turn off this service, you will not be able to print or see your printers.</div>
+          <dl class="dl mt-3">
+            <dt>Startup type</dt><dd><span class="select h-6 w-full" data-write><span>Automatic</span><i data-icon="chevron-down"></i></span></dd>
+            <dt>Log on as</dt><dd class="mono">LocalSystem</dd>
+            <dt>Executable</dt><dd class="mono selectable" title="C:\Windows\System32\spoolsv.exe">C:\Windows\System32\spoolsv.exe</dd>
+            <dt>Signature</dt><dd class="flex items-center gap-1.5"><i data-icon="badge-check" class="size-3.5! text-success"></i>Microsoft Windows</dd>
+            <dt>Started</dt><dd>28 Nov 2026 02:02 · 6 h 12 min</dd>
+            <dt>Depends on</dt><dd><span class="tag mono">RPCSS</span> <span class="tag mono">http</span></dd>
+            <dt>Dependents</dt><dd><span class="tag mono">Fax</span></dd>
+            <dt>On failure</dt><dd>Restart · Restart · Take no action</dd>
+          </dl>
+          <div class="callout callout-info mt-3"><i data-icon="info"></i><div>Stopping or disabling a service is high risk and asks in a system dialog. Running the same change on several hosts opens the batch task flow instead.</div></div>
+          <div class="overline mt-4 mb-1.5">Recent changes</div>
+          <div class="flex flex-col gap-1.5 text-xs text-muted-foreground">
+            <div class="flex gap-2"><span class="num w-12 shrink-0 whitespace-nowrap">14:04</span><span><span class="text-foreground">Restart queued</span> by a.morgan in T-2291</span></div>
+            <div class="flex gap-2"><span class="num w-12 shrink-0 whitespace-nowrap">21 Nov</span><span><span class="text-foreground">Restarted</span> by m.chen · exit 0</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ EVENT LOGS ============================ -->
+  <div class="flex min-h-0 flex-1" data-show="events">
+    <div class="w-[200px] shrink-0 overflow-auto border-r bg-card p-1.5">
+      <div class="overline px-2 py-1.5">Windows logs</div>
+      <div class="tree-row">Application<span class="num ml-auto text-2xs text-subtle-foreground">18,402</span></div>
+      <div class="tree-row is-selected font-medium">Security<span class="num ml-auto text-2xs">96,117</span></div>
+      <div class="tree-row">Setup<span class="num ml-auto text-2xs text-subtle-foreground">214</span></div>
+      <div class="tree-row">System<span class="num ml-auto text-2xs text-subtle-foreground">22,930</span></div>
+      <div class="overline px-2 pt-3 pb-1.5">Applications and services</div>
+      <div class="tree-row">PowerShell / Operational</div>
+      <div class="tree-row">Sysmon / Operational</div>
+      <div class="tree-row">TaskScheduler / Operational</div>
+      <div class="tree-row">TerminalServices-LSM</div>
+      <div class="tree-row">Windows Defender</div>
+      <div class="tree-row">WinRM / Operational</div>
+    </div>
+    <div class="flex min-w-0 flex-1 flex-col bg-card">
+      <div class="toolbar">
+        <div class="segmented"><span class="is-active">All</span><span><i data-icon="circle-x" class="size-3! text-danger"></i>Error</span><span><i data-icon="triangle-alert" class="size-3! text-warning"></i>Warning</span><span>Audit failure</span></div>
+        <div class="input mono flex w-44 shrink-0 items-center gap-1.5 whitespace-nowrap"><span class="font-sans text-xs text-muted-foreground">Event ID</span>4625, 4740</div>
+        <span class="select"><span>Last 24 hours</span><i data-icon="chevron-down"></i></span>
+        <div class="input-group min-w-0 flex-1"><i data-icon="search"></i><span class="truncate text-subtle-foreground">Search message text</span></div>
+        <span class="num text-xs whitespace-nowrap text-muted-foreground">27 of 96,117 · 310 ms</span>
+        <button class="btn btn-outline"><i data-icon="file-down"></i>Export</button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto" data-scroll>
+        <table class="tbl tbl-compact">
+          <thead><tr><th class="w-[124px]">Level</th><th class="w-[150px]">Time</th><th class="w-16 text-right!">Event ID</th><th class="w-[150px]">Task category</th><th>Message</th></tr></thead>
+          <tbody id="events"></tbody>
+        </table>
+      </div>
+      <div class="h-[212px] shrink-0 overflow-auto border-t">
+        <div class="flex h-8 items-center gap-2 border-b bg-sunken px-3 text-xs"><span class="font-medium">Event 4625 · An account failed to log on</span><span class="text-muted-foreground">Microsoft-Windows-Security-Auditing · 28 Nov 2026 13:52:07</span><span class="flex-1"></span><div class="segmented h-6"><span class="is-active">General</span><span>XML</span></div><button class="btn btn-ghost btn-icon btn-sm"><i data-icon="copy"></i></button></div>
+        <div class="grid grid-cols-2 gap-x-8 p-3">
+          <dl class="dl">
+            <dt>Account name</dt><dd class="mono">svc-fin-ws-deploy</dd>
+            <dt>Account domain</dt><dd class="mono">CORP</dd>
+            <dt>Failure reason</dt><dd>Unknown user name or bad password</dd>
+            <dt>Status / Sub status</dt><dd class="mono">0xC000006D / 0xC000006A</dd>
+            <dt>Logon type</dt><dd>3 · Network</dd>
+          </dl>
+          <dl class="dl">
+            <dt>Source address</dt><dd class="mono">10.20.10.47 <a class="font-sans text-link" href="computer-detail.html">SRV-APP-07</a></dd>
+            <dt>Source port</dt><dd class="mono">51844</dd>
+            <dt>Logon process</dt><dd class="mono">NtLmSsp</dd>
+            <dt>Authentication package</dt><dd class="mono">NTLM</dd>
+            <dt>Repeated</dt><dd>12 times in 4 min from the same source</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ TASK HISTORY ============================ -->
+  <div class="flex min-h-0 flex-1 flex-col" data-show="history">
+    <div class="toolbar">
+      <div class="input-group w-56"><i data-icon="search"></i><span class="text-subtle-foreground">Filter tasks on this host</span></div>
+      <div class="segmented"><span class="is-active">All <b class="num font-medium">14</b></span><span>Tasks</span><span>Terminal sessions</span><span>AI agent</span><span>Failed or blocked</span></div>
+      <span class="select"><span>Last 7 days</span><i data-icon="chevron-down"></i></span>
+      <span class="flex-1"></span>
+      <a class="btn btn-ghost btn-sm" href="audit-logs.html">Open in Audit Logs<i data-icon="arrow-up-right"></i></a>
+    </div>
+    <div class="min-h-0 flex-1 overflow-auto bg-card" data-scroll>
+      <table class="tbl">
+        <thead><tr><th class="w-[150px]">When</th><th class="w-16">ID</th><th>Action</th><th class="w-[190px]">Result on this host</th><th>Initiator</th><th>Channel</th><th class="text-right!">Duration</th><th class="w-8"></th></tr></thead>
+        <tbody id="tasklog"></tbody>
+      </table>
+    </div>
+  </div>
+</main>
+
+<!-- end-process confirmation -->
+<div data-dialog="kill" hidden>
+  <div class="scrim" data-close></div>
+  <div class="dialog">
+    <div class="dialog-header"><div class="flex size-8 shrink-0 items-center justify-center rounded-md bg-danger-subtle text-danger"><i data-icon="circle-stop"></i></div><div class="flex-1"><div class="dialog-title">End FinanceSync.exe on FIN-WS-0142?</div><div class="text-muted-foreground">PID 9412 · running as CORP\d.whitfield · 2 child processes</div></div></div>
+    <div class="dialog-body">
+      <div class="well mono px-3 py-2 text-xs">Stop-Process -Id 9412 -Force</div>
+      <div class="mt-3 text-muted-foreground">Unsaved work in this process is lost. The signed-in user is not warned. The action and its result are written to the audit log.</div>
+      <label class="mt-3 flex items-center gap-2"><span class="checkbox"></span>Also end the 2 child processes</label>
+    </div>
+    <div class="dialog-footer"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-danger">End process</button></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var ic = function (name, cls) { return '<i data-icon="' + name + '"' + (cls ? ' class="' + cls + '"' : "") + "></i>"; };
+  var $ = function (id) { return document.getElementById(id); };
+  var offline = new URLSearchParams(location.search).get("state") === "offline";
+  document.querySelectorAll("[data-when]").forEach(function (el) { el.hidden = (el.dataset.when === "offline") !== offline; });
+  if (offline) {
+    document.querySelectorAll("[data-host-name]").forEach(function (el) { el.textContent = "FIN-WS-0143"; });
+    document.querySelectorAll("[data-host-fqdn]").forEach(function (el) { el.textContent = "fin-ws-0143"; });
+    document.querySelectorAll("[data-host-ip]").forEach(function (el) { el.textContent = "10.20.41.143"; });
+    document.title = "FIN-WS-0143 · Computers · TouchAD";
+  }
+  var host = offline ? "FIN-WS-0143" : "FIN-WS-0142";
+
+  /* reachability strip: 48 half-hour slots */
+  var slots = "";
+  for (var i = 0; i < 48; i++) {
+    var up = i >= 36 || (i > 3 && i < 21);
+    slots += '<span class="flex-1 rounded-[1px] ' + (up ? "bg-success" : "bg-neutral/35") + '" title="' + (up ? "Online" : "No reply") + '"></span>';
+  }
+  $("uptime").innerHTML = slots;
+
+  /* ---- terminal ---- */
+  var c = function (cls, t) { return '<span class="text-term-' + cls + '">' + t + "</span>"; };
+  var prompt = c("muted", "[" + host.toLowerCase() + "]") + " " + c("green", "PS") + " " + c("blue", "C:\\Users\\t0-a.morgan&gt;") + " ";
+  var lines = [
+    c("muted", "TouchAD session 3f9a-21c7 · " + host + ".corp.example · WinRM HTTPS 5986 · Kerberos · recording since 13:52:09 UTC"),
+    "",
+    prompt + c("yellow", "Get-Service") + " Spooler, BITS, wuauserv | " + c("yellow", "Format-Table") + " -AutoSize",
+    "",
+    "Status   Name      DisplayName",
+    "------   ----      -----------",
+    c("green", "Running") + "  BITS      Background Intelligent Transfer Service",
+    c("green", "Running") + "  Spooler   Print Spooler",
+    c("red", "Stopped") + "  wuauserv  Windows Update",
+    "",
+    prompt + c("yellow", "Get-Process") + " | " + c("yellow", "Sort-Object") + " CPU -Descending | " + c("yellow", "Select-Object") + " -First 4 Name, Id, CPU, WS",
+    "",
+    "Name            Id      CPU        WS",
+    "----            --      ---        --",
+    "FinanceSync   9412  1284.31 412106752",
+    "MsMpEng       3312   611.02 286543872",
+    "msedge       11208   402.77 518291456",
+    "explorer      6120    98.40 164265984",
+    "",
+    prompt + c("yellow", "Get-WinEvent") + " -FilterHashtable @{LogName=" + c("cyan", "'Security'") + "; Id=4625} -MaxEvents 3 | " + c("yellow", "Select") + " TimeCreated, Message",
+    c("red", "Get-WinEvent : Attempted to perform an unauthorized operation."),
+    "",
+    prompt + c("yellow", "Restart-Service") + " Spooler -PassThru",
+    "",
+    "Status   Name      DisplayName",
+    "------   ----      -----------",
+    c("green", "Running") + "  Spooler   Print Spooler",
+    "",
+  ];
+  if (offline) {
+    lines.push(prompt + c("yellow", "Get-HotFix") + " | " + c("yellow", "Sort-Object") + " InstalledOn -Descending | " + c("yellow", "Select") + " -First 3");
+    lines.push(c("red", "[14:06:41] Connection lost: the WinRM client cannot complete the operation within the time specified."));
+    lines.push(c("muted", "[14:06:46] Reconnecting (1 of 5)… no route to host"));
+    lines.push(c("muted", "[14:06:56] Reconnecting (2 of 5)… no route to host"));
+    lines.push(c("muted", "[14:07:16] Reconnecting (3 of 5) in 8 s"));
+  } else {
+    /* typed, not sent: the hold notice is an application overlay outside this buffer */
+    lines.push(prompt + c("yellow", "Restart-Computer") + " -Force");
+    $("screen").classList.add("pb-28!");
+  }
+  $("screen").innerHTML = lines.join("\n");
+  if (offline) $("screen").classList.add("pb-24!");
+  $("screen").scrollTop = $("screen").scrollHeight;
+
+  var hist = [
+    ["14:06:58", "Restart-Computer -Force", "held", "not sent"],
+    ["14:06:21", "Restart-Service Spooler -PassThru", "ok", "1.8 s"],
+    ["14:04:40", "Get-WinEvent -FilterHashtable @{LogName='Security'; Id=4625} -MaxEvents 3", "err", "0.4 s"],
+    ["14:03:12", "Get-Process | Sort-Object CPU -Descending | Select-Object -First 5", "ok", "0.9 s"],
+    ["14:02:47", "Get-Service Spooler, BITS, wuauserv | Format-Table -AutoSize", "ok", "0.6 s"],
+    ["13:58:30", "Get-ChildItem C:\\ProgramData\\FinanceApp\\logs | Sort LastWriteTime", "ok", "0.3 s"],
+    ["13:57:02", "Get-LocalGroupMember Administrators", "ok", "0.5 s"],
+    ["13:55:44", "quser", "ok", "0.2 s"],
+    ["13:54:19", "Get-ComputerInfo | Select OsName, OsBuildNumber, CsTotalPhysicalMemory", "ok", "2.1 s"],
+    ["13:52:31", "whoami /groups | findstr /i admin", "ok", "0.2 s"],
+    ["13:52:14", "hostname", "ok", "0.1 s"],
+  ];
+  $("history").innerHTML = hist.map(function (h, i) {
+    var mark = h[2] === "ok" ? ic("check", "size-3! text-term-green") : h[2] === "err" ? ic("x", "size-3! text-term-red") : ic("shield-alert", "size-3! text-term-yellow");
+    return '<div class="border-b border-term-border px-3 py-1.5' + (i === 0 ? " bg-white/[0.05]" : "") + '"><div class="mono truncate text-term-foreground">' + h[1].replace(/</g, "&lt;") + '</div><div class="mt-0.5 flex items-center gap-1.5">' + mark + '<span class="num">' + h[0] + "</span><span>·</span><span>" + h[3] + "</span></div></div>";
+  }).join("");
+
+  /* ---- files ---- */
+  var ft = [
+    [0, "open", ic("hard-drive"), "C: · Windows", "25 GB free", 0], [1, "closed", ic("folder"), "Program Files", "", 0], [1, "open", ic("folder-open"), "ProgramData", "", 0],
+    [2, "open", ic("folder-open"), "FinanceApp", "", 0], [3, "closed", ic("folder"), "cache", "", 0], [3, "closed", ic("folder"), "config", "", 0], [3, "leaf", ic("folder-open"), "logs", "", 1],
+    [2, "closed", ic("folder"), "Microsoft", "", 0], [1, "closed", ic("folder"), "Users", "", 0], [1, "closed", ic("folder"), "Windows", "", 0],
+    [0, "closed", ic("hard-drive"), "D: · Data", "402 GB free", 0], [0, "closed", ic("folder-symlink"), "ADMIN$", "share", 0], [0, "closed", ic("folder-symlink"), "Finance$", "share", 0],
+  ];
+  $("filetree").innerHTML = ft.map(function (n) {
+    var chev = n[1] === "leaf" ? '<span class="size-3 shrink-0"></span>' : n[1] === "open" ? ic("chevron-down", "chev") : ic("chevron-right", "chev");
+    return '<div class="tree-row' + (n[5] ? " is-selected font-medium" : "") + '" style="padding-left:' + (4 + n[0] * 14) + 'px">' + chev + n[2] + '<span class="min-w-0 flex-1 truncate">' + n[3] + "</span>" + (n[4] ? '<span class="text-2xs text-subtle-foreground">' + n[4] + "</span>" : "") + "</div>";
+  }).join("");
+  var files = [
+    ["folder", "archive", "", "21 Nov 2026 02:00", "File folder", "SYSTEM", "d----"],
+    ["folder", "crash", "", "14 Nov 2026 09:12", "File folder", "SYSTEM", "d----"],
+    ["file-text", "financeapp-2026-11-26.log", "38.4 MB", "26 Nov 2026 23:59", "Log file", "svc-finapp", "-a---"],
+    ["file-text", "financeapp-2026-11-27.log", "40.9 MB", "27 Nov 2026 23:59", "Log file", "svc-finapp", "-a---"],
+    ["file-text", "financeapp-2026-11-28.log", "42.0 MB", "28 Nov 2026 14:06", "Log file", "svc-finapp", "-a---", 1],
+    ["file-text", "sync-errors.log", "1.2 MB", "28 Nov 2026 13:47", "Log file", "svc-finapp", "-a---"],
+    ["file-cog", "log4net.config", "3.1 KB", "02 Sep 2026 10:21", "Configuration", "Administrators", "-a---"],
+    ["file-lock", "license.key", "512 B", "11 Mar 2024 09:40", "Key file", "SYSTEM", "-a-h-", 0, 1],
+    ["file-archive", "financeapp-2026-10.zip", "214 MB", "01 Nov 2026 02:00", "Compressed", "SYSTEM", "-a---"],
+    ["file", "rotate.lock", "0 B", "28 Nov 2026 00:00", "LOCK file", "svc-finapp", "-a---"],
+  ];
+  var fileIcon = { "folder": ic("folder", "size-3.5! text-info"), "file-text": ic("file-text", "size-3.5! text-muted-foreground"), "file-cog": ic("file-cog", "size-3.5! text-muted-foreground"), "file-lock": ic("file-lock", "size-3.5! text-muted-foreground"), "file-archive": ic("file-archive", "size-3.5! text-muted-foreground"), "file": ic("file", "size-3.5! text-muted-foreground") };
+  $("files").innerHTML = files.map(function (f) {
+    return '<tr class="' + (f[7] ? "is-selected" : "") + '"><td><span class="checkbox' + (f[7] ? " is-checked" : "") + '">' + (f[7] ? ic("check") : "") + '</span></td><td><span class="flex items-center gap-2">' + fileIcon[f[0]] + '<span class="mono">' + f[1] + "</span>" + (f[8] ? '<span class="badge badge-warning h-4! px-1! text-2xs!">Access denied</span>' : "") + '</span></td><td class="num text-right text-muted-foreground">' + f[2] + '</td><td class="num text-muted-foreground">' + f[3] + '</td><td class="text-muted-foreground">' + f[4] + '</td><td class="mono text-muted-foreground">' + f[5] + '</td><td class="mono text-subtle-foreground">' + f[6] + "</td></tr>";
+  }).join("");
+
+  /* ---- processes ---- */
+  var procs = [
+    ["FinanceSync.exe", 9412, "CORP\\d.whitfield", 1, 14.2, "393 MB", 41, "13:50", "unsigned", "C:\\ProgramData\\FinanceApp\\FinanceSync.exe", 1],
+    ["MsMpEng.exe", 3312, "SYSTEM", 0, 3.9, "273 MB", 38, "02:02", "ms", "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\4.18.24090\\MsMpEng.exe"],
+    ["msedge.exe", 11208, "CORP\\d.whitfield", 1, 2.1, "494 MB", 52, "08:16", "ms", "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"],
+    ["EXCEL.EXE", 10440, "CORP\\d.whitfield", 1, 1.4, "318 MB", 47, "08:31", "ms", "C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE"],
+    ["dwm.exe", 1392, "Window Manager\\DWM-1", 1, 0.8, "96 MB", 19, "02:02", "ms", "C:\\Windows\\System32\\dwm.exe"],
+    ["explorer.exe", 6120, "CORP\\d.whitfield", 1, 0.4, "157 MB", 88, "08:14", "ms", "C:\\Windows\\explorer.exe"],
+    ["wsmprovhost.exe", 12044, "CORP\\t0-a.morgan", 0, 0.3, "71 MB", 21, "13:52", "ms", "C:\\Windows\\System32\\wsmprovhost.exe", 0, "This TouchAD session"],
+    ["svchost.exe", 1180, "NETWORK SERVICE", 0, 0.2, "46 MB", 24, "02:02", "ms", "C:\\Windows\\System32\\svchost.exe -k RPCSS -p"],
+    ["spoolsv.exe", 3044, "SYSTEM", 0, 0.1, "22 MB", 14, "14:06", "ms", "C:\\Windows\\System32\\spoolsv.exe"],
+    ["lsass.exe", 884, "SYSTEM", 0, 0.1, "31 MB", 11, "02:02", "ms", "C:\\Windows\\System32\\lsass.exe", 0, "Protected · cannot be ended"],
+    ["OUTLOOK.EXE", 9980, "CORP\\d.whitfield", 1, 0.1, "402 MB", 61, "08:17", "ms", "C:\\Program Files\\Microsoft Office\\root\\Office16\\OUTLOOK.EXE"],
+    ["Teams.exe", 10112, "CORP\\d.whitfield", 1, 0.0, "288 MB", 44, "08:18", "ms", "C:\\Program Files\\WindowsApps\\MSTeams_24277\\ms-teams.exe"],
+    ["SearchIndexer.exe", 5512, "SYSTEM", 0, 0.0, "64 MB", 17, "02:04", "ms", "C:\\Windows\\System32\\SearchIndexer.exe /Embedding"],
+    ["csrss.exe", 620, "SYSTEM", 1, 0.0, "6 MB", 13, "02:02", "ms", "C:\\Windows\\System32\\csrss.exe"],
+    ["winlogon.exe", 712, "SYSTEM", 1, 0.0, "11 MB", 5, "02:02", "ms", "C:\\Windows\\System32\\winlogon.exe"],
+    ["services.exe", 860, "SYSTEM", 0, 0.0, "9 MB", 7, "02:02", "ms", "C:\\Windows\\System32\\services.exe"],
+    ["System", 4, "SYSTEM", 0, 0.0, "0.2 MB", 212, "02:02", "ms", "—"],
+    ["vpnagent.exe", 4208, "SYSTEM", 0, 0.0, "18 MB", 9, "02:03", "third", "C:\\Program Files\\Corp VPN\\vpnagent.exe"],
+    ["CcmExec.exe", 4620, "SYSTEM", 0, 0.0, "58 MB", 33, "02:03", "ms", "C:\\Windows\\CCM\\CcmExec.exe"],
+  ];
+  $("procs").innerHTML = procs.map(function (p) {
+    var sig = p[8] === "ms" ? '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("badge-check", "size-3.5! text-success") + "Microsoft</span>" : p[8] === "third" ? '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("badge-check", "size-3.5! text-success") + "Corp VPN Ltd</span>" : '<span class="flex items-center gap-1.5 text-warning">' + ic("triangle-alert", "size-3.5!") + "Unsigned</span>";
+    var hot = p[4] >= 10;
+    return '<tr class="' + (p[10] ? "is-selected" : "") + '"><td><span class="flex items-center gap-2"><span class="mono font-medium">' + p[0] + "</span>" + (p[11] ? '<span class="tag">' + p[11] + "</span>" : "") + '</span></td><td class="mono num text-right text-muted-foreground">' + p[1] + '</td><td class="mono text-muted-foreground">' + p[2] + '</td><td class="num text-right text-muted-foreground">' + p[3] +
+      '</td><td><span class="flex w-[104px] items-center gap-2"><span class="num w-9 shrink-0 text-right ' + (hot ? "font-medium text-warning" : "") + '">' + p[4].toFixed(1) + '</span><span class="h-1 flex-1 rounded-full ' + (hot ? "bg-warning-subtle" : "bg-info-subtle") + '"><span class="block h-1 rounded-full ' + (hot ? "bg-warning" : "bg-info") + '" style="width:' + Math.min(100, p[4] * 6) + '%"></span></span></span></td><td class="num text-right">' + p[5] + '</td><td class="num text-right text-muted-foreground">' + p[6] + '</td><td class="num text-muted-foreground">' + p[7] + "</td><td>" + sig + '</td><td class="mono max-w-0 w-full truncate text-subtle-foreground">' + p[9] + "</td></tr>";
+  }).join("");
+
+  /* ---- services ---- */
+  var svcs = [
+    ["Background Intelligent Transfer Service", "BITS", "run", "Automatic (Delayed)", "LocalSystem", 1420],
+    ["BitLocker Drive Encryption Service", "BDESVC", "stop", "Manual (Trigger)", "LocalSystem", ""],
+    ["Corp VPN Agent", "vpnagent", "run", "Automatic", "LocalSystem", 4208],
+    ["DHCP Client", "Dhcp", "run", "Automatic", "LocalService", 1304],
+    ["DNS Client", "Dnscache", "run", "Automatic (Trigger)", "NetworkService", 1516],
+    ["FinanceApp Sync", "FinAppSync", "fail", "Automatic", "CORP\\svc-finapp", ""],
+    ["Group Policy Client", "gpsvc", "run", "Automatic (Trigger)", "LocalSystem", 1180],
+    ["Microsoft Defender Antivirus Service", "WinDefend", "run", "Automatic", "LocalSystem", 3312],
+    ["Netlogon", "Netlogon", "run", "Automatic", "LocalSystem", 884],
+    ["Print Spooler", "Spooler", "run", "Automatic", "LocalSystem", 3044, 1],
+    ["Remote Desktop Services", "TermService", "stop", "Manual", "NetworkService", ""],
+    ["Remote Registry", "RemoteRegistry", "stop", "Disabled", "LocalService", ""],
+    ["Server", "LanmanServer", "run", "Automatic (Trigger)", "LocalSystem", 2260],
+    ["SMS Agent Host", "CcmExec", "run", "Automatic (Delayed)", "LocalSystem", 4620],
+    ["Task Scheduler", "Schedule", "run", "Automatic", "LocalSystem", 1644],
+    ["Windows Event Log", "EventLog", "run", "Automatic", "LocalService", 1388],
+    ["Windows Remote Management (WS-Management)", "WinRM", "run", "Automatic", "NetworkService", 2988],
+    ["Windows Time", "W32Time", "run", "Automatic (Trigger)", "LocalService", 1712],
+    ["Windows Update", "wuauserv", "pending", "Manual (Trigger)", "LocalSystem", 7716],
+    ["Workstation", "LanmanWorkstation", "run", "Automatic", "NetworkService", 2104],
+  ];
+  $("svcs").innerHTML = svcs.map(function (s) {
+    var st = s[2] === "run" ? '<span class="flex items-center gap-1.5"><span class="dot dot-success"></span>Running</span>' : s[2] === "stop" ? '<span class="flex items-center gap-1.5 text-muted-foreground"><span class="dot"></span>Stopped</span>' : s[2] === "pending" ? '<span class="flex items-center gap-1.5 text-info">' + ic("loader", "size-3!") + "Start pending</span>" : '<span class="flex items-center gap-1.5 text-danger"><span class="dot dot-danger"></span>Stopped · exit 1067</span>';
+    return '<tr class="' + (s[6] ? "is-selected" : "") + '"><td class="font-medium">' + s[0] + (s[1] === "WinRM" ? ' <span class="tag ml-1">Used by TouchAD</span>' : "") + '</td><td class="mono text-muted-foreground">' + s[1] + "</td><td>" + st + '</td><td class="' + (s[3] === "Disabled" ? "text-subtle-foreground" : "text-muted-foreground") + '">' + s[3] + '</td><td class="mono num text-right text-muted-foreground">' + (s[5] || "—") + "</td></tr>";
+  }).join("");
+
+  /* ---- events ---- */
+  var ev = [
+    ["fail", "13:52:07", 4625, "Logon", "An account failed to log on. Account: svc-fin-ws-deploy · source 10.20.10.47 · NTLM", 1],
+    ["fail", "13:52:01", 4625, "Logon", "An account failed to log on. Account: svc-fin-ws-deploy · source 10.20.10.47 · NTLM"],
+    ["fail", "13:51:55", 4625, "Logon", "An account failed to log on. Account: svc-fin-ws-deploy · source 10.20.10.47 · NTLM"],
+    ["fail", "13:51:49", 4625, "Logon", "An account failed to log on. Account: svc-fin-ws-deploy · source 10.20.10.47 · NTLM"],
+    ["ok", "13:52:09", 4624, "Logon", "An account was successfully logged on. Account: t0-a.morgan · type 3 · Kerberos"],
+    ["fail", "13:48:10", 4625, "Logon", "An account failed to log on. Account: svc-fin-ws-deploy · source 10.20.10.47 · NTLM"],
+    ["warn", "13:48:12", 4740, "User Account Management", "A user account was locked out. Account: svc-fin-ws-deploy · caller FIN-WS-0142"],
+    ["fail", "11:20:44", 4625, "Logon", "An account failed to log on. Account: d.whitfield · type 2 · bad password"],
+    ["ok", "08:14:02", 4624, "Logon", "An account was successfully logged on. Account: d.whitfield · type 2 · console"],
+    ["fail", "08:13:51", 4625, "Logon", "An account failed to log on. Account: d.whitfield · type 2 · bad password"],
+    ["fail", "02:02:40", 4625, "Logon", "An account failed to log on. Account: FIN-WS-0142$ · type 3 · time skew"],
+  ];
+  var lvl = { fail: '<span class="flex items-center gap-1.5">' + ic("key-round", "size-3.5! text-danger") + "Audit failure</span>", ok: '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("key-round", "size-3.5!") + "Audit success</span>", warn: '<span class="flex items-center gap-1.5">' + ic("triangle-alert", "size-3.5! text-warning") + "Warning</span>" };
+  $("events").innerHTML = ev.map(function (e) {
+    return '<tr class="' + (e[5] ? "is-selected" : "") + '"><td>' + lvl[e[0]] + '</td><td class="num text-muted-foreground">28 Nov ' + e[1] + '</td><td class="mono num text-right">' + e[2] + '</td><td class="text-muted-foreground">' + e[3] + '</td><td class="max-w-0 w-full truncate">' + e[4] + "</td></tr>";
+  }).join("");
+
+  /* ---- task history ---- */
+  var who = function (n) { return n === "claude-desktop" ? '<span class="badge badge-agent">' + ic("bot") + "claude-desktop</span>" : n; };
+  var res = { run: '<span class="badge badge-info">' + ic("loader") + "Running</span>", ok: '<span class="badge badge-success">' + ic("check") + "Succeeded</span>", fail: '<span class="badge badge-danger">' + ic("x") + "Failed</span>", held: '<span class="badge badge-warning">' + ic("hourglass") + "Awaiting approval</span>", block: '<span class="badge badge-danger">' + ic("shield-x") + "Blocked</span>", skip: '<span class="badge">' + ic("skip-forward") + "Skipped · offline</span>" };
+  var log = [
+    ["28 Nov 14:06:21", "T-2291", "Restart service <span class='mono'>Spooler</span>", "run", "a.morgan", "WinRM", "—"],
+    ["28 Nov 14:05:58", "—", "Terminal: <span class='mono'>Restart-Computer -Force</span>", "held", "a.morgan", "Terminal", "—"],
+    ["28 Nov 13:57:40", "T-2290", "Collect installed hotfixes", "ok", "a.morgan", "WinRM", "3.2 s"],
+    ["28 Nov 13:52:09", "S-0418", "Terminal session opened · 14 commands", "ok", "a.morgan", "Terminal", "14 min"],
+    ["28 Nov 13:35:12", "T-2288", "Query local administrators", "ok", "m.chen", "WinRM", "1.1 s"],
+    ["28 Nov 12:40:03", "M-1193", "<span class='mono'>computer.get_inventory</span>", "ok", "claude-desktop", "MCP", "0.9 s"],
+    ["28 Nov 12:39:51", "M-1192", "<span class='mono'>service.stop</span> WinDefend", "block", "claude-desktop", "MCP", "—"],
+    ["27 Nov 17:20:44", "T-2241", "Download <span class='mono'>C:\\ProgramData\\FinanceApp\\config\\appsettings.json</span>", "ok", "a.morgan", "SMB", "0.4 s"],
+    ["27 Nov 09:02:10", "T-2203", "Collect event log <span class='mono'>Security</span> (4625)", "fail", "m.chen", "WinRM", "30 s"],
+    ["26 Nov 23:00:00", "T-2188", "Scheduled: inventory refresh", "skip", "Scheduled", "WinRM", "—"],
+    ["26 Nov 15:41:27", "T-2170", "Set tag <span class='mono'>pilot</span>", "ok", "a.morgan", "Local", "—"],
+    ["25 Nov 10:12:55", "T-2114", "Restart service <span class='mono'>FinAppSync</span>", "fail", "m.chen", "WinRM", "12 s"],
+  ];
+  $("tasklog").innerHTML = log.map(function (l) {
+    return '<tr><td class="num text-muted-foreground">' + l[0] + '</td><td class="mono text-muted-foreground">' + l[1] + '</td><td class="max-w-0 w-full truncate font-medium">' + l[2] + "</td><td>" + res[l[3]] + "</td><td>" + who(l[4]) + '</td><td class="text-muted-foreground">' + l[5] + '</td><td class="num text-right text-muted-foreground">' + l[6] + "</td><td>" + ic("chevron-right", "size-3.5! text-subtle-foreground") + "</td></tr>";
+  }).join("");
+})();
+</script>
+<script src="assets/icons.js"></script>
+<script src="assets/shell.js"></script>
+</body>
+</html>

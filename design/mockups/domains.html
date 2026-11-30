@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Domains · TouchAD</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-nav="domains" data-default-view="ok">
+<main id="page" class="flex min-h-0 flex-1 flex-col">
+
+  <div class="page-header">
+    <h1 class="page-title">Domains</h1>
+    <span class="text-sm text-muted-foreground" data-show="ok failed refused">4 connections · 3 domains · 1 forest</span><span class="text-sm text-muted-foreground" data-show="allowed">5 connections · 3 domains · 1 forest</span>
+    <span class="flex-1"></span>
+    <button class="btn btn-outline"><i data-icon="activity"></i>Test all</button>
+    <button class="btn btn-primary" data-open="connection"><i data-icon="plus"></i>New connection</button>
+  </div>
+
+  <div class="flex min-h-0 flex-1">
+    <!-- connection list -->
+    <div class="flex min-w-0 flex-1 flex-col">
+      <div class="toolbar">
+        <div class="input-group w-64"><i data-icon="search"></i><span class="text-subtle-foreground">Filter connections</span></div>
+        <div class="segmented" data-show="ok failed refused"><span class="is-active">All <b class="num font-medium">4</b></span><span>Connected <b class="num font-medium">3</b></span><span>Failing <b class="num font-medium">1</b></span></div><div class="segmented" data-show="allowed"><span class="is-active">All <b class="num font-medium">5</b></span><span>Connected <b class="num font-medium">5</b></span><span>Failing <b class="num font-medium">0</b></span><span>Exceptions <b class="num font-medium">2</b></span></div>
+        <span class="flex-1"></span>
+        <span class="truncate text-xs text-subtle-foreground">Agentless · nothing is installed on domain controllers</span>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto bg-card" data-scroll>
+        <table class="tbl">
+          <thead><tr>
+            <th>Connection</th><th>Protocol</th><th>Bind</th><th>Status</th><th>Last sync</th><th class="w-8"></th>
+          </tr></thead>
+          <tbody>
+            <tr data-select="ok failed refused">
+              <td class="h-11!"><div class="flex items-center gap-2"><span class="dot dot-success"></span><span class="font-medium">corp.example</span><span class="tag">Primary</span></div><div class="mono pl-4 text-muted-foreground">dc01.corp.example:636</div></td>
+              <td><span class="badge badge-outline"><i data-icon="lock"></i>LDAPS</span></td>
+              <td><span class="text-muted-foreground">Kerberos ·</span> <span class="mono">t0-a.morgan</span></td>
+              <td><span class="badge badge-success"><i data-icon="check"></i>Connected</span><span class="num ml-2 text-xs text-muted-foreground">12 ms</span></td>
+              <td class="text-muted-foreground">2 min ago</td>
+              <td><button class="btn btn-ghost btn-icon btn-sm"><i data-icon="ellipsis"></i></button></td>
+            </tr>
+            <tr>
+              <td class="h-11!"><div class="flex items-center gap-2"><span class="dot dot-success"></span><span class="font-medium">corp.example</span><span class="tag">Global Catalog</span></div><div class="mono pl-4 text-muted-foreground">dc01.corp.example:3269</div></td>
+              <td><span class="badge badge-outline"><i data-icon="lock"></i>GC over TLS</span></td>
+              <td><span class="text-muted-foreground">Kerberos ·</span> <span class="mono">t0-a.morgan</span></td>
+              <td><span class="badge badge-success"><i data-icon="check"></i>Connected</span><span class="num ml-2 text-xs text-muted-foreground">14 ms</span></td>
+              <td class="text-subtle-foreground">Not cached</td>
+              <td><button class="btn btn-ghost btn-icon btn-sm"><i data-icon="ellipsis"></i></button></td>
+            </tr>
+            <tr>
+              <td class="h-11!"><div class="flex items-center gap-2"><span class="dot dot-success"></span><span class="font-medium">emea.corp.example</span></div><div class="mono pl-4 text-muted-foreground">dc03.emea.corp.example:389</div></td>
+              <td><span class="badge badge-outline"><i data-icon="lock"></i>StartTLS</span></td>
+              <td><span class="text-muted-foreground">Simple ·</span> <span class="mono">svc-touchad-ro</span></td>
+              <td><span class="badge badge-success"><i data-icon="check"></i>Connected</span><span class="num ml-2 text-xs text-muted-foreground">48 ms</span></td>
+              <td class="text-muted-foreground">2 min ago</td>
+              <td><button class="btn btn-ghost btn-icon btn-sm"><i data-icon="ellipsis"></i></button></td>
+            </tr>
+            <tr data-show="ok failed refused">
+              <td class="h-11!"><div class="flex items-center gap-2"><span class="dot dot-danger"></span><span class="font-medium">lab.example</span></div><div class="mono pl-4 text-muted-foreground">dc01.lab.example:389</div></td>
+              <td><span class="badge badge-warning"><i data-icon="lock-open"></i>LDAP · no TLS</span></td>
+              <td><span class="text-muted-foreground">Simple ·</span> <span class="mono">svc-touchad-lab</span></td>
+              <td><span class="badge badge-danger"><i data-icon="shield-x"></i>Bind refused</span><span class="ml-2 text-xs text-muted-foreground">nothing sent</span></td>
+              <td class="text-danger">3 d ago</td>
+              <td><button class="btn btn-ghost btn-icon btn-sm" aria-label="Connection actions"><i data-icon="ellipsis"></i></button></td>
+            </tr>
+            <tr class="is-selected" data-show="allowed">
+              <td class="h-11!"><div class="flex items-center gap-2"><span class="dot dot-success"></span><span class="font-medium">lab.example</span></div><div class="mono pl-4 text-muted-foreground">dc01.lab.example:389</div></td>
+              <td><span class="badge badge-danger"><i data-icon="lock-open"></i>LDAP · plaintext allowed</span></td>
+              <td><span class="text-muted-foreground">Kerberos ·</span> <span class="mono">svc-touchad-lab</span></td>
+              <td><span class="badge badge-success"><i data-icon="check"></i>Connected</span><span class="num ml-2 text-xs text-muted-foreground">38 ms</span></td>
+              <td class="text-muted-foreground">2 min ago</td>
+              <td><button class="btn btn-ghost btn-icon btn-sm" aria-label="Connection actions"><i data-icon="ellipsis"></i></button></td>
+            </tr>
+            <tr data-show="allowed">
+              <td class="h-11!"><div class="flex items-center gap-2"><span class="dot dot-success"></span><span class="font-medium">lab.example</span><span class="tag">Secondary</span></div><div class="mono pl-4 text-muted-foreground">dc02.lab.example:636</div></td>
+              <td><span class="badge badge-danger"><i data-icon="shield-off"></i>LDAPS · certificate not verified</span></td>
+              <td><span class="text-muted-foreground">Simple ·</span> <span class="mono">svc-touchad-lab</span></td>
+              <td><span class="badge badge-success"><i data-icon="check"></i>Connected</span><span class="num ml-2 text-xs text-muted-foreground">41 ms</span></td>
+              <td class="text-subtle-foreground">Not cached</td>
+              <td><button class="btn btn-ghost btn-icon btn-sm" aria-label="Connection actions"><i data-icon="ellipsis"></i></button></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="mx-3 mt-3 callout callout-danger" data-show="ok failed refused">
+          <i data-icon="shield-x"></i>
+          <div class="min-w-0 flex-1">
+            <div class="font-medium">lab.example: TouchAD refused to bind over unencrypted LDAP</div>
+            <div class="text-muted-foreground">DNS and TCP checks pass; this connection has no TLS stage. The credential for <span class="mono">svc-touchad-lab</span> was not sent, because binding over plain LDAP is off for this connection (<span class="mono selectable">ldap.bind.plaintext_refused</span>). Switch it to LDAPS or StartTLS. Cached objects from 3 days ago stay visible and are marked stale.</div>
+          </div>
+          <button class="btn btn-outline btn-sm" data-open="connection" data-set-view="refused">Edit connection</button>
+          <button class="btn btn-outline btn-sm">Retest</button>
+        </div>
+        <div class="mx-3 mt-3 callout callout-danger" data-show="allowed">
+          <i data-icon="triangle-alert"></i>
+          <div class="min-w-0 flex-1">
+            <div class="font-medium">2 connections run with a transport security exception</div>
+            <div class="text-muted-foreground"><span class="mono">dc01.lab.example</span> allows plaintext bind and <span class="mono">dc02.lab.example</span> skips certificate verification. Both were confirmed in a system dialog and are in the audit log. The warning stays on every page of <span class="mono">lab.example</span> until the exceptions are turned off.</div>
+          </div>
+          <a class="btn btn-outline btn-sm" href="audit-logs.html">Audit entries</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- selected connection -->
+    <aside class="flex w-[348px] shrink-0 flex-col border-l bg-card" data-show="ok failed refused" aria-label="Connection details">
+      <div class="flex h-10 shrink-0 items-center gap-2 border-b px-3">
+        <span class="dot dot-success"></span><span class="font-semibold">corp.example</span><span class="tag">Primary</span>
+        <span class="flex-1"></span>
+        <button class="btn btn-outline btn-sm" data-open="connection"><i data-icon="pencil"></i>Edit</button>
+        <button class="btn btn-outline btn-sm"><i data-icon="activity"></i>Test</button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto p-3">
+        <div class="overline mb-2">Last connection test · 2 min ago</div>
+        <div class="well divide-y">
+          <div class="flex items-center gap-2 px-2.5 py-1.5"><i data-icon="circle-check" class="size-3.5! text-success"></i><span class="w-10 font-medium">DNS</span><span class="mono min-w-0 flex-1 truncate text-muted-foreground">10.20.0.11 · 3 DCs via SRV</span><span class="num text-xs text-subtle-foreground">4 ms</span></div>
+          <div class="flex items-center gap-2 px-2.5 py-1.5"><i data-icon="circle-check" class="size-3.5! text-success"></i><span class="w-10 font-medium">TCP</span><span class="mono min-w-0 flex-1 truncate text-muted-foreground">10.20.0.11:636 open</span><span class="num text-xs text-subtle-foreground">3 ms</span></div>
+          <div class="flex items-center gap-2 px-2.5 py-1.5"><i data-icon="circle-check" class="size-3.5! text-success"></i><span class="w-10 font-medium">TLS</span><span class="mono min-w-0 flex-1 truncate text-muted-foreground">TLS 1.3 · chain trusted</span><span class="num text-xs text-subtle-foreground">9 ms</span></div>
+          <div class="flex items-center gap-2 px-2.5 py-1.5"><i data-icon="circle-check" class="size-3.5! text-success"></i><span class="w-10 font-medium">Bind</span><span class="mono min-w-0 flex-1 truncate text-muted-foreground">GSSAPI · inside TLS</span><span class="num text-xs text-subtle-foreground">31 ms</span></div>
+        </div>
+
+        <div class="overline mt-4 mb-2">Directory</div>
+        <dl class="dl">
+          <dt>Base DN</dt><dd class="mono selectable">DC=corp,DC=example</dd>
+          <dt>Forest</dt><dd class="mono">corp.example</dd>
+          <dt>NetBIOS name</dt><dd class="mono">CORP</dd>
+          <dt>Functional level</dt><dd>Windows Server 2016</dd>
+          <dt>Domain controllers</dt><dd>3 found · <span class="mono">dc01</span> in use</dd>
+          <dt>Site</dt><dd>HQ-Frankfurt</dd>
+          <dt>Objects cached</dt><dd class="num">18,942</dd>
+        </dl>
+
+        <div class="overline mt-4 mb-2">Transport</div>
+        <dl class="dl">
+          <dt>Protocol</dt><dd>LDAPS, port 636</dd>
+          <dt>Certificate</dt><dd class="mono">CN=dc01.corp.example</dd>
+          <dt>Issuer</dt><dd class="mono">CN=Corp Issuing CA 01</dd>
+          <dt>Valid until</dt><dd>14 Mar 2027 <span class="text-muted-foreground">· 104 days left</span></dd>
+          <dt>SHA-256</dt><dd class="mono text-muted-foreground">5F:2A:9C:…:E1:0B:74</dd>
+          <dt>Channel binding</dt><dd>Not sent · this DC does not enforce it</dd>
+        </dl>
+
+        <div class="overline mt-4 mb-2">Authentication</div>
+        <dl class="dl">
+          <dt>Method</dt><dd>Kerberos (GSSAPI)</dd>
+          <dt>Principal</dt><dd class="mono">t0-a.morgan@CORP.EXAMPLE</dd>
+          <dt>Credential</dt><dd><a class="text-link" href="credentials.html">Tier 0 · a.morgan</a> <span class="text-muted-foreground">· OS keychain</span></dd>
+          <dt>Ticket expires</dt><dd>in 7 h 42 min</dd>
+          <dt>Effective rights</dt><dd>Read · write where delegated</dd>
+        </dl>
+
+        <div class="overline mt-4 mb-2">Used by</div>
+        <div class="flex flex-wrap gap-1.5">
+          <span class="badge badge-outline">Q4 Red Team Exercise</span><span class="badge badge-outline">Corp IT Operations</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- selected connection: plaintext bind explicitly allowed -->
+    <aside class="flex w-[348px] shrink-0 flex-col border-l bg-card" data-show="allowed" aria-label="Connection details">
+      <div class="flex h-10 shrink-0 items-center gap-2 border-b px-3">
+        <span class="dot dot-success"></span><span class="font-semibold">lab.example</span>
+        <span class="flex-1"></span>
+        <button class="btn btn-outline btn-sm" data-open="connection"><i data-icon="pencil"></i>Edit</button>
+        <button class="btn btn-outline btn-sm"><i data-icon="activity"></i>Test</button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto p-3">
+        <div class="callout callout-danger" role="alert">
+          <i data-icon="lock-open"></i>
+          <div class="min-w-0 flex-1">
+            <div class="font-medium">Plaintext bind is allowed</div>
+            <div class="text-muted-foreground">Nothing sent to this domain controller is encrypted or signed. Directory reads and writes can be read or changed on the network.</div>
+            <div class="mt-1 text-xs text-muted-foreground">Allowed by <span class="mono">a.morgan</span> · 28 Nov 2026 14:12 · <a class="text-link" href="audit-logs.html">audit entry</a></div>
+            <div class="mt-2 flex items-center gap-2"><button class="btn btn-outline btn-sm"><i data-icon="lock"></i>Turn off</button><span class="text-xs text-muted-foreground">Takes effect at once · audited</span></div>
+          </div>
+        </div>
+
+        <div class="overline mt-4 mb-2">Last connection test · 2 min ago</div>
+        <div class="well divide-y">
+          <div class="flex items-center gap-2 px-2.5 py-1.5"><i data-icon="circle-check" class="size-3.5! text-success"></i><span class="w-[68px] shrink-0 font-medium">DNS</span><span class="mono min-w-0 flex-1 truncate text-muted-foreground">10.30.0.11</span><span class="num text-xs text-subtle-foreground">5 ms</span></div>
+          <div class="flex items-center gap-2 px-2.5 py-1.5"><i data-icon="circle-check" class="size-3.5! text-success"></i><span class="w-[68px] shrink-0 font-medium">TCP</span><span class="mono min-w-0 flex-1 truncate text-muted-foreground">10.30.0.11:389 open</span><span class="num text-xs text-subtle-foreground">3 ms</span></div>
+          <div class="flex items-center gap-2 px-2.5 py-1.5"><i data-icon="triangle-alert" class="size-3.5! text-danger"></i><span class="w-[68px] shrink-0 font-medium">TLS</span><span class="min-w-0 flex-1 truncate text-danger">Skipped · connection is not encrypted</span></div>
+          <div class="flex items-center gap-2 px-2.5 py-1.5"><i data-icon="circle-check" class="size-3.5! text-success"></i><span class="w-[68px] shrink-0 font-medium">Kerberos</span><span class="mono min-w-0 flex-1 truncate text-muted-foreground">TGT from dc01.lab.example</span><span class="num text-xs text-subtle-foreground">18 ms</span></div>
+          <div class="flex items-center gap-2 px-2.5 py-1.5"><i data-icon="triangle-alert" class="size-3.5! text-warning"></i><span class="w-[68px] shrink-0 font-medium">Bind</span><span class="mono min-w-0 flex-1 truncate text-muted-foreground">GSSAPI · not signed</span><span class="num text-xs text-subtle-foreground">12 ms</span></div>
+        </div>
+
+        <div class="overline mt-4 mb-2">Transport</div>
+        <dl class="dl">
+          <dt>Protocol</dt><dd>LDAP, port 389 · no TLS</dd>
+          <dt>Plaintext bind</dt><dd><span class="badge badge-danger">Allowed · high risk</span></dd>
+          <dt>Certificate check</dt><dd class="text-muted-foreground">Not applicable without TLS</dd>
+          <dt>LDAP signing</dt><dd>Not required by this DC</dd>
+          <dt>Audit</dt><dd><span class="mono">risk=high</span> on every bind</dd>
+        </dl>
+
+        <div class="overline mt-4 mb-2">Authentication</div>
+        <dl class="dl">
+          <dt>Method</dt><dd>Kerberos <span class="text-muted-foreground">· password not sent</span></dd>
+          <dt>Principal</dt><dd class="mono">svc-touchad-lab@LAB.EXAMPLE</dd>
+          <dt>Credential</dt><dd><a class="text-link" href="credentials.html">Lab bind account</a> <span class="text-muted-foreground">· OS keychain</span></dd>
+        </dl>
+
+        <div class="overline mt-4 mb-2">Directory</div>
+        <dl class="dl">
+          <dt>Base DN</dt><dd class="mono selectable">DC=lab,DC=example</dd>
+          <dt>Domain controllers</dt><dd>2 found · <span class="mono">dc01</span> in use</dd>
+          <dt>Objects cached</dt><dd class="num">1,206</dd>
+        </dl>
+      </div>
+    </aside>
+  </div>
+</main>
+
+<!-- New / edit connection ------------------------------------------------ -->
+<div data-dialog="connection" hidden>
+  <div class="scrim" data-close></div>
+  <div class="dialog w-[960px]!" role="dialog" aria-modal="true" aria-labelledby="connection-title">
+    <div class="dialog-header border-b pb-3!">
+      <div class="flex-1">
+        <div class="dialog-title" id="connection-title"><span data-show="ok failed">New domain connection</span><span data-show="refused allowed">Edit connection · lab.example</span></div>
+        <div class="text-muted-foreground">Connect to a domain controller over LDAP. Nothing is written until the connection is saved.</div>
+      </div>
+      <button class="btn btn-ghost btn-icon" data-close aria-label="Close"><i data-icon="x"></i></button>
+    </div>
+    <div class="flex min-h-0 flex-1">
+      <!-- form -->
+      <div class="min-h-0 flex-1 overflow-auto px-5 py-4">
+        <div class="grid grid-cols-6 gap-x-3 gap-y-3">
+          <div class="col-span-6"><label class="field-label">Display name</label><div class="input flex items-center"><span data-show="ok failed">corp.example</span><span data-show="refused allowed">lab.example</span></div></div>
+
+          <div class="col-span-4"><label class="field-label">Server</label>
+            <div class="input flex items-center gap-2"><span class="mono flex-1"><span data-show="ok failed">dc01.corp.example</span><span data-show="refused allowed">dc01.lab.example</span></span><span class="text-xs text-link">Discover via DNS SRV</span></div></div>
+          <div class="col-span-2"><label class="field-label">Port</label><div class="input mono flex items-center"><span data-show="ok failed">636</span><span data-show="refused allowed">389</span> <span class="ml-auto font-sans text-xs text-subtle-foreground">default</span></div></div>
+
+          <div class="col-span-6"><label class="field-label">Protocol</label>
+            <div class="grid grid-cols-4 gap-2" role="radiogroup" aria-label="Protocol">
+              <div class="rounded-md border px-2.5 py-1.5" data-show="ok failed"><div class="flex items-center gap-1.5 font-medium"><span class="radio"></span>LDAP</div><div class="text-xs text-muted-foreground">389 · no encryption</div></div>
+              <div class="rounded-md border border-primary bg-selection px-2.5 py-1.5" data-show="refused allowed"><div class="flex items-center gap-1.5 font-medium"><span class="radio is-checked"></span>LDAP</div><div class="text-xs text-muted-foreground">389 · no encryption</div></div>
+              <div class="rounded-md border border-primary bg-selection px-2.5 py-1.5" data-show="ok failed"><div class="flex items-center gap-1.5 font-medium"><span class="radio is-checked"></span>LDAPS</div><div class="text-xs text-muted-foreground">636 · implicit TLS</div></div>
+              <div class="rounded-md border px-2.5 py-1.5" data-show="refused allowed"><div class="flex items-center gap-1.5 font-medium"><span class="radio"></span>LDAPS</div><div class="text-xs text-muted-foreground">636 · implicit TLS</div></div>
+              <div class="rounded-md border px-2.5 py-1.5" data-show="ok failed refused allowed"><div class="flex items-center gap-1.5 font-medium"><span class="radio"></span>StartTLS</div><div class="text-xs text-muted-foreground">389 · TLS upgrade</div></div>
+              <div class="rounded-md border px-2.5 py-1.5" data-show="ok failed refused allowed"><div class="flex items-center gap-1.5 font-medium"><span class="radio"></span>Global Catalog</div><div class="text-xs text-muted-foreground">3268 / 3269</div></div>
+            </div>
+          </div>
+
+          <!-- transport security: both switches are downgrades handled by DomainService.Update behind Guard + the native dialog -->
+          <div class="col-span-6 overflow-hidden rounded-md border">
+            <div class="flex h-9 items-center gap-2 px-2.5" data-show="ok failed">
+              <span class="switch is-on" role="switch" aria-checked="true" tabindex="0"></span><span>Verify server certificate</span>
+              <span class="badge badge-outline">Turning off is high risk</span>
+              <span class="flex-1"></span>
+              <span class="text-xs text-muted-foreground">Trust store</span>
+              <span class="select w-48">System trust store<i data-icon="chevrons-up-down"></i></span>
+            </div>
+            <div class="flex h-9 items-center gap-2 px-2.5 text-subtle-foreground" data-show="refused allowed">
+              <span class="switch opacity-50" role="switch" aria-checked="false" aria-disabled="true"></span><span>Verify server certificate</span>
+              <span class="flex-1"></span>
+              <span class="text-xs">Not used: plain LDAP has no TLS handshake</span>
+            </div>
+            <div class="flex h-9 items-center gap-2 border-t px-2.5 text-subtle-foreground" data-show="ok failed">
+              <span class="switch opacity-50" role="switch" aria-checked="false" aria-disabled="true"></span><span>Allow plaintext bind</span>
+              <span class="flex-1"></span>
+              <span class="text-xs">Only applies to plain LDAP</span>
+            </div>
+            <div class="flex h-9 items-center gap-2 border-t px-2.5" data-show="refused">
+              <span class="switch" role="switch" aria-checked="false" tabindex="0"></span><span>Allow plaintext bind</span>
+              <span class="badge badge-danger"><i data-icon="triangle-alert"></i>High risk</span>
+              <span class="flex-1"></span>
+              <span class="text-xs text-muted-foreground">Off · binds on this connection are refused</span>
+            </div>
+            <div class="flex h-9 items-center gap-2 border-t bg-danger-subtle px-2.5" data-show="allowed">
+              <span class="switch is-on bg-danger!" role="switch" aria-checked="true" tabindex="0"></span><span class="font-medium">Allow plaintext bind</span>
+              <span class="badge badge-danger"><i data-icon="triangle-alert"></i>High risk</span>
+              <span class="flex-1"></span>
+              <span class="text-xs text-muted-foreground">Allowed by a.morgan · 28 Nov 2026 14:12</span>
+            </div>
+            <div class="flex items-start gap-1.5 border-t bg-sunken px-2.5 py-1.5 text-xs text-muted-foreground">
+              <i data-icon="shield-alert" class="mt-px size-3.5! shrink-0 text-warning"></i>
+              <span>Turning certificate verification off or allowing plaintext bind is confirmed in a system dialog and written to the audit log. The connection then shows a warning on every page of this domain. Turning either back is immediate.</span>
+            </div>
+          </div>
+
+          <div class="col-span-6 border-t pt-3"><label class="field-label">Authentication</label>
+            <div class="flex items-center gap-2"><div class="segmented shrink-0 whitespace-nowrap" data-show="ok failed allowed"><span>Simple bind</span><span class="is-active">Kerberos (GSSAPI)</span></div><div class="segmented shrink-0 whitespace-nowrap" data-show="refused"><span class="is-active">Simple bind</span><span>Kerberos (GSSAPI)</span></div><span class="text-xs text-muted-foreground" data-show="allowed">Recommended on plain LDAP: the password is not sent over the network.</span></div>
+          </div>
+          <div class="col-span-3"><label class="field-label">Credential</label>
+            <span class="select w-full"><span class="flex items-center gap-1.5"><i data-icon="key-round"></i><span data-show="ok failed">Tier 0 · a.morgan</span><span data-show="refused allowed">Lab bind account</span></span><i data-icon="chevrons-up-down"></i></span></div>
+          <div class="col-span-3"><label class="field-label">Principal</label><div class="input mono flex items-center"><span data-show="ok failed">t0-a.morgan@CORP.EXAMPLE</span><span data-show="allowed">svc-touchad-lab@LAB.EXAMPLE</span><span data-show="refused">LAB\svc-touchad-lab</span></div></div>
+          <div class="col-span-3" data-show="ok failed allowed"><label class="field-label">Realm</label><div class="input mono flex items-center"><span data-show="ok failed">CORP.EXAMPLE</span><span data-show="refused allowed">LAB.EXAMPLE</span> <span class="ml-auto font-sans text-xs text-subtle-foreground">from server name</span></div></div>
+          <div class="col-span-3" data-show="ok failed allowed"><label class="field-label">KDC</label><div class="input flex items-center text-subtle-foreground">Locate through DNS</div></div>
+          <div class="col-span-6 -mt-1 text-xs text-muted-foreground">Secrets stay in the OS keychain. The connection only stores a reference to the credential.</div>
+
+          <div class="col-span-6 border-t pt-3">
+            <label class="field-label">Base DN</label>
+            <div class="flex gap-2">
+              <div class="input is-focus mono flex flex-1 items-center gap-2"><span class="flex-1"><span data-show="ok failed">DC=corp,DC=example</span><span data-show="refused allowed">DC=lab,DC=example</span></span><span class="badge badge-success font-sans" data-show="ok refused allowed"><i data-icon="check"></i>Detected from rootDSE</span><span class="badge font-sans" data-show="failed">Guessed from server name</span></div>
+              <button class="btn btn-outline"><i data-icon="scan-search"></i>Detect again</button>
+            </div>
+            <div class="mt-1 text-xs text-muted-foreground" data-show="refused allowed">Read from <span class="mono">defaultNamingContext</span> without signing in. The anonymous rootDSE query carries no credential.</div>
+            <div class="mt-1 text-xs text-muted-foreground" data-show="ok">Read from <span class="mono">defaultNamingContext</span>. Other naming contexts: <span class="mono">CN=Configuration,…</span> · <span class="mono">CN=Schema,…</span> · <span class="mono">DC=DomainDnsZones,…</span></div>
+            <div class="mt-1 text-xs text-warning" data-show="failed">Not confirmed for this server yet. Detection needs a completed TLS handshake.</div>
+          </div>
+
+          <div class="col-span-6 flex items-center gap-4 border-t pt-3 whitespace-nowrap">
+            <label class="flex items-center gap-2"><span class="checkbox is-checked"><i data-icon="check"></i></span>Open read-only</label>
+            <label class="flex items-center gap-2"><span class="checkbox"></span>Follow referrals</label>
+            <span class="flex-1"></span>
+            <span class="text-xs text-muted-foreground">Page size</span><div class="input mono flex w-16 items-center">1000</div>
+            <span class="text-xs text-muted-foreground">Timeout</span><div class="input mono flex w-16 items-center">10 s</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- staged diagnostics -->
+      <div class="flex w-[356px] shrink-0 flex-col border-l bg-sunken">
+        <div class="flex h-10 shrink-0 items-center gap-2 border-b px-4">
+          <span class="font-semibold">Connection test</span>
+          <span class="badge badge-success" data-show="ok"><i data-icon="check"></i>Passed in 61 ms</span>
+          <span class="badge badge-danger" data-show="failed"><i data-icon="x"></i>Failed at TLS</span>
+          <span class="badge badge-danger" data-show="refused"><i data-icon="shield-x"></i>Refused at Bind</span>
+          <span class="badge badge-warning" data-show="allowed"><i data-icon="triangle-alert"></i>Passed · not encrypted</span>
+        </div>
+        <div class="mock-only flex shrink-0 items-center gap-1 border-b px-4 py-1 text-xs text-subtle-foreground">
+          <span class="overline mr-1">Mockup</span>
+          <button class="btn btn-ghost btn-sm" data-set-view="ok">Pass</button>
+          <button class="btn btn-ghost btn-sm" data-set-view="failed">TLS fails</button>
+          <button class="btn btn-ghost btn-sm" data-set-view="refused">Refused</button>
+          <button class="btn btn-ghost btn-sm" data-set-view="allowed">Plaintext</button>
+        </div>
+
+        <!-- passing run -->
+        <div class="min-h-0 flex-1 overflow-auto p-4" data-show="ok">
+          <ol class="space-y-0">
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">1 · DNS</span><span class="num ml-auto text-xs text-subtle-foreground">4 ms</span></div>
+                <div class="mono text-muted-foreground">dc01.corp.example → 10.20.0.11</div><div class="text-xs text-muted-foreground">SRV <span class="mono">_ldap._tcp.dc._msdcs</span> lists 3 domain controllers</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">2 · TCP</span><span class="num ml-auto text-xs text-subtle-foreground">3 ms</span></div>
+                <div class="mono text-muted-foreground">10.20.0.11:636 reachable</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">3 · TLS</span><span class="num ml-auto text-xs text-subtle-foreground">9 ms</span></div>
+                <div class="mono text-muted-foreground">TLS 1.3 · CN=dc01.corp.example</div><div class="text-xs text-muted-foreground">Issued by Corp Issuing CA 01 · chain trusted · expires 14 Mar 2027</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">4 · Bind</span><span class="num ml-auto text-xs text-subtle-foreground">31 ms</span></div>
+                <div class="mono text-muted-foreground">GSSAPI as t0-a.morgan@CORP.EXAMPLE</div><div class="text-xs text-muted-foreground">Protected by the TLS session · no channel binding sent, none enforced</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i></div>
+              <div class="min-w-0 flex-1"><div class="flex items-center"><span class="font-medium">5 · Directory</span><span class="num ml-auto text-xs text-subtle-foreground">14 ms</span></div>
+                <div class="mono text-muted-foreground">rootDSE · DC=corp,DC=example</div><div class="text-xs text-muted-foreground">Windows Server 2016 functional level · site HQ-Frankfurt</div></div></li>
+          </ol>
+          <div class="callout callout-info mt-4"><i data-icon="info"></i><div>Base DN was filled in from the server. Review it, then save.</div></div>
+        </div>
+
+        <!-- failing run -->
+        <div class="min-h-0 flex-1 overflow-auto p-4" data-show="failed">
+          <ol>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">1 · DNS</span><span class="num ml-auto text-xs text-subtle-foreground">4 ms</span></div>
+                <div class="mono text-muted-foreground">dc01.corp.example → 10.20.0.11</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">2 · TCP</span><span class="num ml-auto text-xs text-subtle-foreground">3 ms</span></div>
+                <div class="mono text-muted-foreground">10.20.0.11:636 reachable</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-x" class="text-danger"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium text-danger">3 · TLS</span><span class="num ml-auto text-xs text-subtle-foreground">8 ms</span></div>
+                <div class="mt-1 rounded-md border border-danger-border bg-danger-subtle p-2.5">
+                  <div class="font-medium">The server certificate is not trusted</div>
+                  <div class="mono selectable mt-1 break-words whitespace-normal text-muted-foreground">x509: certificate signed by unknown authority (CN=Corp Issuing CA 01)</div>
+                  <div class="mt-2 text-xs font-medium">Likely cause</div>
+                  <div class="text-xs text-muted-foreground">The issuing CA is internal and is not in this computer's trust store.</div>
+                  <div class="mt-2 text-xs font-medium">What to try</div>
+                  <ul class="mt-0.5 list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+                    <li>Import the CA certificate, then select it as the trust store for this connection.</li>
+                    <li>Pin this certificate by fingerprint <span class="mono">5F:2A:…:0B:74</span>.</li>
+                    <li>Check the server name. The certificate lists <span class="mono">dc01.corp.example</span> only.</li>
+                  </ul>
+                  <div class="mt-2.5 flex gap-1.5"><button class="btn btn-outline btn-sm"><i data-icon="file-up"></i>Import CA certificate</button><button class="btn btn-outline btn-sm"><i data-icon="fingerprint"></i>Pin certificate</button></div>
+                </div></div></li>
+            <li class="flex gap-2.5 text-subtle-foreground"><div class="flex flex-col items-center"><i data-icon="circle-dashed"></i><span class="my-0.5 w-px flex-1 bg-border"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="font-medium">4 · Bind</div><div class="text-xs">Not run. Credentials were not sent.</div></div></li>
+            <li class="flex gap-2.5 text-subtle-foreground"><div class="flex flex-col items-center"><i data-icon="circle-dashed"></i></div>
+              <div class="min-w-0 flex-1"><div class="font-medium">5 · Directory</div><div class="text-xs">Not run.</div></div></li>
+          </ol>
+          <button class="btn btn-ghost btn-sm mt-3"><i data-icon="copy"></i>Copy diagnostics</button>
+        </div>
+
+        <!-- refused before bind: the client never sends a credential over plain LDAP -->
+        <div class="min-h-0 flex-1 overflow-auto p-4" data-show="refused">
+          <ol>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">1 · DNS</span><span class="num ml-auto text-xs text-subtle-foreground">5 ms</span></div>
+                <div class="mono text-muted-foreground">dc01.lab.example → 10.30.0.11</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">2 · TCP</span><span class="num ml-auto text-xs text-subtle-foreground">3 ms</span></div>
+                <div class="mono text-muted-foreground">10.30.0.11:389 reachable</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-dashed" class="text-subtle-foreground"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">3 · TLS</span></div>
+                <div class="text-xs text-muted-foreground">Skipped. This connection uses plain LDAP, so there is no TLS handshake.</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-x" class="text-danger"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium text-danger">4 · Bind</span><span class="num ml-auto text-xs text-subtle-foreground">0 ms</span></div>
+                <div class="mt-1 rounded-md border border-danger-border bg-danger-subtle p-2.5">
+                  <div class="font-medium">TouchAD did not send the credential</div>
+                  <div class="mono selectable mt-1 break-words whitespace-normal text-muted-foreground">ldap.bind.plaintext_refused</div>
+                  <div class="mt-2 text-xs font-medium">Why</div>
+                  <div class="text-xs text-muted-foreground">A simple bind on this connection would put the password for <span class="mono">svc-touchad-lab</span> on the network in clear text. Plaintext bind is off for this connection, so the request was stopped before it left this computer.</div>
+                  <div class="mt-2 text-xs font-medium">What to try</div>
+                  <ul class="mt-0.5 list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
+                    <li>Switch the protocol to StartTLS (389) or LDAPS (636).</li>
+                    <li>If this domain controller has no certificate, allow plaintext bind for this connection. That is a high-risk switch, confirmed in a system dialog.</li>
+                  </ul>
+                  <div class="mt-2.5 flex gap-1.5"><button class="btn btn-outline btn-sm"><i data-icon="lock"></i>Use StartTLS</button><button class="btn btn-outline btn-sm"><i data-icon="lock"></i>Use LDAPS</button></div>
+                </div></div></li>
+            <li class="flex gap-2.5 text-subtle-foreground"><div class="flex flex-col items-center"><i data-icon="circle-dashed"></i></div>
+              <div class="min-w-0 flex-1"><div class="font-medium">5 · Directory</div><div class="text-xs">Skipped.</div></div></li>
+          </ol>
+          <button class="btn btn-ghost btn-sm mt-3"><i data-icon="copy"></i>Copy diagnostics</button>
+        </div>
+
+        <!-- plaintext bind explicitly allowed: passes, and says what is unprotected -->
+        <div class="min-h-0 flex-1 overflow-auto p-4" data-show="allowed">
+          <ol>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">1 · DNS</span><span class="num ml-auto text-xs text-subtle-foreground">5 ms</span></div>
+                <div class="mono text-muted-foreground">dc01.lab.example → 10.30.0.11</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">2 · TCP</span><span class="num ml-auto text-xs text-subtle-foreground">3 ms</span></div>
+                <div class="mono text-muted-foreground">10.30.0.11:389 reachable</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="triangle-alert" class="text-danger"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">3 · TLS</span></div>
+                <div class="text-xs text-danger">Skipped. Nothing on this connection is encrypted.</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">4 · Kerberos</span><span class="num ml-auto text-xs text-subtle-foreground">18 ms</span></div>
+                <div class="mono text-muted-foreground">TGT for svc-touchad-lab@LAB.EXAMPLE</div><div class="text-xs text-muted-foreground">KDC dc01.lab.example · the password is not sent</div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="triangle-alert" class="text-warning"></i><span class="my-0.5 w-px flex-1 bg-border-strong"></span></div>
+              <div class="min-w-0 flex-1 pb-3"><div class="flex items-center"><span class="font-medium">5 · Bind</span><span class="num ml-auto text-xs text-subtle-foreground">12 ms</span></div>
+                <div class="mono text-muted-foreground">GSSAPI · no signing or sealing</div><div class="text-xs text-muted-foreground">Allowed by the plaintext bind switch · audited as <span class="mono">risk=high</span></div></div></li>
+            <li class="flex gap-2.5"><div class="flex flex-col items-center"><i data-icon="circle-check" class="text-success"></i></div>
+              <div class="min-w-0 flex-1"><div class="flex items-center"><span class="font-medium">6 · Directory</span><span class="num ml-auto text-xs text-subtle-foreground">9 ms</span></div>
+                <div class="mono text-muted-foreground">rootDSE · DC=lab,DC=example</div></div></li>
+          </ol>
+          <div class="callout callout-warning mt-4"><i data-icon="triangle-alert"></i><div>Directory data on this connection can be read or changed in transit. If the domain controller starts requiring LDAP signing, binds fail with <span class="mono">strongAuthRequired</span> (result 8).</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="dialog-footer">
+      <span class="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground" data-show="failed"><i data-icon="shield-alert" class="size-3.5! text-warning"></i>Import the CA rather than turning verification off. Nothing is saved while the test fails.</span><span class="mr-auto flex items-center gap-1.5 text-xs text-muted-foreground" data-show="allowed"><i data-icon="shield-alert" class="size-3.5! text-danger"></i>Saving keeps plaintext bind allowed. Changes to that switch are confirmed in a system dialog.</span>
+      <button class="btn btn-ghost" data-close>Cancel</button>
+      <button class="btn btn-outline"><i data-icon="activity"></i>Test connection</button>
+      <button class="btn btn-primary" data-show="ok allowed">Save connection</button>
+      <button class="btn btn-primary is-disabled" data-show="failed refused" aria-disabled="true">Save connection</button>
+    </div>
+  </div>
+</div>
+
+<script src="assets/icons.js"></script>
+<script src="assets/shell.js"></script>
+</body>
+</html>

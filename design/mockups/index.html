@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TouchAD · UI design v1</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+</head>
+<!-- Index of every mockup screen. Not part of the product: no app shell here. -->
+<body class="overflow-auto! select-text!">
+<div class="mx-auto max-w-[1240px] px-6 py-6">
+  <div class="flex items-center gap-3">
+    <div>
+      <h1 class="text-xl font-semibold">TouchAD · UI design v1</h1>
+      <div class="text-muted-foreground">Static mockups with sample data. Every domain, host and account is fictional (<span class="mono text-xs">corp.example</span>).</div>
+    </div>
+    <span class="flex-1"></span>
+    <div class="segmented" id="theme"><span data-v="light">Light</span><span data-v="dark">Dark</span></div>
+    <div class="segmented" id="platform"><span data-v="mac">macOS</span><span data-v="win">Windows</span></div>
+    <div class="segmented" id="mode"><span data-v="ro">Read-only</span><span data-v="rw">Write enabled</span></div>
+  </div>
+  <div class="mt-2 text-xs text-muted-foreground">The three switches apply to every screen you open from here. Inside a screen, the same controls sit at the bottom right. Keys: <span class="kbd">⌘</span> <span class="kbd">K</span> search, <span class="kbd">Esc</span> close.</div>
+  <div id="groups" class="mt-5 flex flex-col gap-6"></div>
+  <div class="mt-8 border-t pt-3 text-xs text-muted-foreground">Design system: <span class="mono">docs/design/DESIGN-SYSTEM.md</span> · Screen notes: <span class="mono">docs/design/UI-DESIGN.md</span> · Screenshots: <span class="mono">design/screenshots/</span></div>
+</div>
+
+<script>
+(function () {
+  var T = window.TouchAD, S = T.state;
+  var GROUPS = [
+    ["1 · App shell", [
+      ["01-shell-macos-readonly", "macOS, read-only mode", "overview.html", "platform=mac&mode=ro"],
+      ["01-shell-windows", "Windows title bar", "overview.html", "platform=win"],
+      ["01-shell-global-search", "Global search", "overview.html", "dialog=search"],
+      ["01-shell-scope-switcher", "Project and domain switcher", "overview.html", "dialog=scope"],
+    ]],
+    ["2 · Overview", [["02-overview", "Dashboard", "overview.html", ""]]],
+    ["3 · Domains", [
+      ["03-domains", "Connections", "domains.html", ""],
+      ["03-domains-connection-form", "New connection", "domains.html", "dialog=connection"],
+      ["03-domains-connection-diagnostics", "Connection test, failed stage", "domains.html", "dialog=connection&view=failed"],
+    ]],
+    ["4 · LDAP Explorer", [
+      ["04-ldap-explorer", "Tree, results, attributes", "ldap-explorer.html", ""],
+      ["04-ldap-explorer-ldif-import", "LDIF import", "ldap-explorer.html", "dialog=ldif"],
+    ]],
+    ["5 · Computers", [
+      ["05-computers", "Inventory", "computers.html", ""],
+      ["05-computers-grouped-selection", "Grouped, with selection", "computers.html", "view=grouped"],
+    ]],
+    ["6 · Computer detail", [
+      ["06-computer-overview", "Overview", "computer-detail.html", "view=overview"],
+      ["06-computer-properties", "Properties", "computer-detail.html", "view=properties"],
+      ["06-computer-terminal", "Terminal", "computer-detail.html", "view=terminal"],
+      ["06-computer-files", "Files", "computer-detail.html", "view=files"],
+      ["06-computer-processes", "Processes", "computer-detail.html", "view=processes"],
+      ["06-computer-services", "Services", "computer-detail.html", "view=services"],
+      ["06-computer-event-logs", "Event Logs", "computer-detail.html", "view=events"],
+      ["06-computer-task-history", "Task History", "computer-detail.html", "view=history"],
+    ]],
+    ["7 · Tasks", [
+      ["07-tasks", "Queue and live output", "tasks.html", ""],
+      ["07-tasks-batch-confirm", "Batch: confirm targets", "tasks.html", "view=batch"],
+      ["07-tasks-high-risk-confirm", "High-risk confirmation", "tasks.html", "view=batch&dialog=risk"],
+      ["07-tasks-approvals", "Approvals", "tasks.html", "view=approvals"],
+    ]],
+    ["8 · Governance and settings", [
+      ["08-audit-logs", "Audit Logs", "audit-logs.html", ""],
+      ["08-credentials", "Credentials", "credentials.html", ""],
+      ["08-mcp-server", "MCP Server", "mcp-server.html", ""],
+      ["08-settings", "Settings", "settings.html", ""],
+    ]],
+    ["9 · States", [
+      ["09-states", "Empty, loading, error, offline, not allowed", "states.html", ""],
+      ["09-states-offline-host", "Terminal on an offline host", "computer-detail.html", "view=terminal&state=offline"],
+    ]],
+  ];
+
+  function href(page, q) {
+    var u = new URLSearchParams(q);
+    if (!u.has("platform")) u.set("platform", S.platform);
+    if (!u.has("mode")) u.set("mode", S.mode);
+    u.set("theme", S.theme);
+    return page + "?" + u.toString();
+  }
+  function render() {
+    document.getElementById("groups").innerHTML = GROUPS.map(function (g) {
+      return '<section><h2 class="mb-2 font-semibold">' + g[0] + '</h2><div class="grid grid-cols-4 gap-3">' + g[1].map(function (s) {
+        return '<a class="card block overflow-hidden hover:border-border-strong" href="' + href(s[2], s[3]) + '">' +
+          '<img class="block aspect-[16/10] w-full border-b object-cover object-top" loading="lazy" alt="' + s[1] + '" src="../screenshots/' + s[0] + "-" + S.theme + '.png">' +
+          '<div class="px-2.5 py-1.5"><div class="truncate font-medium">' + s[1] + '</div><div class="mono truncate text-2xs text-subtle-foreground">' + s[0] + "</div></div></a>";
+      }).join("") + "</div></section>";
+    }).join("");
+    ["theme", "platform", "mode"].forEach(function (k) {
+      document.querySelectorAll("#" + k + " [data-v]").forEach(function (b) { b.classList.toggle("is-active", b.dataset.v === S[k]); });
+    });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest(".segmented [data-v]");
+    if (!b) return;
+    T.set(b.parentNode.id, b.dataset.v);
+    render();
+  });
+  render();
+})();
+</script>
+</body>
+</html>

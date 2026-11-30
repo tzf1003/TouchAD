@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>States · TouchAD</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-nav="">
+<main id="page" class="flex min-h-0 flex-1 flex-col">
+  <div class="page-header">
+    <h1 class="page-title">States</h1>
+    <span class="text-sm text-muted-foreground">Reference samples · each one says what happened, what it means for the data on screen, and what to do next</span>
+  </div>
+
+  <div class="min-h-0 flex-1 overflow-auto" data-scroll>
+    <div class="grid grid-cols-3 gap-3 p-4">
+
+      <!-- ───────────── Empty ───────────── -->
+      <h2 class="col-span-3 flex items-baseline gap-2"><span class="font-semibold">Empty</span><span class="text-xs text-muted-foreground">Say why it is empty. Offer the one action that fills it, or none if empty is the good outcome.</span></h2>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">First run</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Domains</span></div>
+        <div class="empty min-h-[216px] flex-1">
+          <div class="empty-icon"><i data-icon="network"></i></div>
+          <div class="empty-title">No domain connected yet</div>
+          <div class="empty-text">Add a connection to a domain controller. TouchAD only reads until you enable write mode.</div>
+          <div class="mt-3 flex gap-2"><button class="btn btn-primary"><i data-icon="plus"></i>New connection</button><button class="btn btn-outline">Import…</button></div>
+        </div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">No results</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Computers</span></div>
+        <div class="flex items-center gap-1.5 border-b px-3 py-1.5 whitespace-nowrap"><span class="tag">OS: Server 2012 R2<i data-icon="x" class="size-3!"></i></span><span class="tag">Online<i data-icon="x" class="size-3!"></i></span><span class="tag">Tag: finance<i data-icon="x" class="size-3!"></i></span></div>
+        <div class="empty min-h-[180px] flex-1">
+          <div class="empty-icon"><i data-icon="search-x"></i></div>
+          <div class="empty-title">No computers match these filters</div>
+          <div class="empty-text">1,284 computers are in scope. None match all 3 filters.</div>
+          <div class="mt-3 flex gap-2"><button class="btn btn-outline">Clear filters</button><button class="btn btn-ghost">Remove “Online”</button></div>
+        </div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Empty is good</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Tasks · Approvals</span></div>
+        <div class="empty min-h-[216px] flex-1">
+          <div class="empty-icon"><i data-icon="check-check"></i></div>
+          <div class="empty-title">Nothing is waiting for approval</div>
+          <div class="empty-text">Requests from operators and AI agents appear here. Last decision: A-0409, approved at 11:02.</div>
+          <a class="mt-2 text-sm text-link">View decided requests</a>
+        </div>
+      </section>
+
+      <!-- ───────────── Loading ───────────── -->
+      <h2 class="col-span-3 mt-2 flex items-baseline gap-2"><span class="font-semibold">Loading</span><span class="text-xs text-muted-foreground">Skeleton under 1 s of structure, real progress when the size is known, named stages when it is a connection.</span></h2>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">First load</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Any table</span></div>
+        <div class="flex h-7 items-center gap-3 border-b px-3 text-xs font-medium text-muted-foreground"><span class="w-32">Computer</span><span class="flex-1">Operating system</span><span class="w-16">Status</span></div>
+        <div class="flex min-h-[152px] flex-1 flex-col">
+          <div class="flex h-7 items-center gap-3 border-b px-3"><span class="skeleton h-2.5 w-24"></span><span class="w-8"></span><span class="skeleton h-2.5 w-36"></span><span class="flex-1"></span><span class="skeleton h-2.5 w-14"></span></div>
+          <div class="flex h-7 items-center gap-3 border-b px-3"><span class="skeleton h-2.5 w-28"></span><span class="w-4"></span><span class="skeleton h-2.5 w-28"></span><span class="flex-1"></span><span class="skeleton h-2.5 w-12"></span></div>
+          <div class="flex h-7 items-center gap-3 border-b px-3"><span class="skeleton h-2.5 w-20"></span><span class="w-12"></span><span class="skeleton h-2.5 w-40"></span><span class="flex-1"></span><span class="skeleton h-2.5 w-14"></span></div>
+          <div class="flex h-7 items-center gap-3 border-b px-3 opacity-70"><span class="skeleton h-2.5 w-24"></span><span class="w-8"></span><span class="skeleton h-2.5 w-32"></span><span class="flex-1"></span><span class="skeleton h-2.5 w-10"></span></div>
+          <div class="flex h-7 items-center gap-3 border-b px-3 opacity-40"><span class="skeleton h-2.5 w-28"></span><span class="w-4"></span><span class="skeleton h-2.5 w-36"></span><span class="flex-1"></span><span class="skeleton h-2.5 w-14"></span></div>
+        </div>
+        <div class="flex h-7 shrink-0 items-center gap-1.5 border-t px-3 text-xs text-muted-foreground"><i data-icon="loader-circle" class="size-3! animate-spin"></i>Reading computers from dc01.corp.example</div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Paged query</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">LDAP Explorer</span></div>
+        <div class="border-b px-3 py-2">
+          <div class="flex items-center gap-2 whitespace-nowrap"><span class="num font-medium">3,000</span><span class="text-muted-foreground">of about 12,400 objects · page 3</span><span class="flex-1"></span><button class="btn btn-outline btn-sm"><i data-icon="square"></i>Stop</button></div>
+          <div class="mt-1.5 h-1 overflow-hidden rounded-full bg-muted"><div class="h-full w-[24%] rounded-full bg-primary"></div></div>
+        </div>
+        <div class="mono flex min-h-[112px] flex-1 flex-col text-xs">
+          <div class="flex h-7 items-center border-b px-3"><span class="truncate">CN=FIN-WS-0001,OU=Workstations,DC=corp,DC=example</span></div>
+          <div class="flex h-7 items-center border-b px-3"><span class="truncate">CN=FIN-WS-0002,OU=Workstations,DC=corp,DC=example</span></div>
+          <div class="flex h-7 items-center border-b px-3"><span class="truncate">CN=FIN-WS-0003,OU=Workstations,DC=corp,DC=example</span></div>
+          <div class="flex h-7 items-center px-3 text-muted-foreground"><span class="truncate">…</span></div>
+        </div>
+        <div class="flex h-7 shrink-0 items-center border-t px-3 text-xs text-muted-foreground">Loaded rows can be opened. Sorting applies at the end.</div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Connecting, by stage</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Terminal</span></div>
+        <div class="flex min-h-[216px] flex-1 flex-col gap-2 p-3">
+          <div class="font-medium">Opening a PowerShell session on <span class="mono">FIN-WS-0142</span></div>
+          <div class="flex items-center gap-2"><i data-icon="check" class="size-3.5! text-success"></i><span class="flex-1">Resolve name</span><span class="mono text-xs text-muted-foreground">10.20.31.142 · 12 ms</span></div>
+          <div class="flex items-center gap-2"><i data-icon="check" class="size-3.5! text-success"></i><span class="flex-1">Reach WinRM over TLS</span><span class="mono text-xs text-muted-foreground">5986 · 41 ms</span></div>
+          <div class="flex items-center gap-2"><i data-icon="loader-circle" class="size-3.5! animate-spin text-info"></i><span class="flex-1 font-medium">Authenticate with Kerberos</span><span class="num text-xs text-muted-foreground">4 s</span></div>
+          <div class="flex items-center gap-2 text-subtle-foreground"><i data-icon="circle-dashed" class="size-3.5!"></i><span class="flex-1">Open shell and start recording</span></div>
+          <span class="flex-1"></span>
+          <div class="flex items-center gap-2"><button class="btn btn-outline btn-sm">Cancel</button><span class="text-xs text-muted-foreground">Gives up after 30 s and says which stage failed</span></div>
+        </div>
+      </section>
+
+      <!-- ───────────── Error ───────────── -->
+      <h2 class="col-span-3 mt-2 flex items-baseline gap-2"><span class="font-semibold">Error</span><span class="text-xs text-muted-foreground">Plain cause first, the raw code second, and always whether anything was changed.</span></h2>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Input error</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">LDAP filter</span></div>
+        <div class="flex min-h-[216px] flex-1 flex-col gap-2 p-3">
+          <div class="field-label mb-0!">Filter</div>
+          <div class="input mono flex items-center border-danger! text-xs"><span class="truncate">(&amp;(objectClass=computer)(cn=FIN-*)</span></div>
+          <div class="flex items-start gap-1.5 text-sm text-danger"><i data-icon="circle-alert" class="mt-0.5 size-3.5! shrink-0"></i><span>Missing a closing parenthesis. The group opened at position 1 is never closed.</span></div>
+          <div class="well mono px-2.5 py-1.5 text-xs leading-5 whitespace-pre"><span class="text-danger">(</span>&amp;(objectClass=computer)(cn=FIN-*)<span class="bg-danger-subtle text-danger"> ) </span>
+<span class="text-danger">^ opened here</span>                      <span class="text-danger">^ expected</span></div>
+          <span class="flex-1"></span>
+          <div class="flex items-center gap-2"><button class="btn btn-outline btn-sm">Add “)”</button><span class="text-xs text-muted-foreground">Nothing was sent to the server</span></div>
+        </div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">A panel failed to load</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Computer · Services</span></div>
+        <div class="flex min-h-[216px] flex-1 flex-col gap-2 p-3">
+          <div class="flex items-start gap-2.5">
+            <div class="flex size-8 shrink-0 items-center justify-center rounded-md border border-danger-border bg-danger-subtle text-danger"><i data-icon="triangle-alert"></i></div>
+            <div><div class="font-semibold">Could not read services on FIN-WS-0142</div><div class="text-muted-foreground">The host answered, but refused this account.</div></div>
+          </div>
+          <dl class="dl text-sm">
+            <dt>Cause</dt><dd class="whitespace-normal!"><span class="mono text-xs">CORP\svc-touchad-ro</span> is not in Remote Management Users on this host</dd>
+            <dt>Reported</dt><dd class="mono text-xs">WinRM · Access denied · 0x80070005</dd>
+          </dl>
+          <span class="flex-1"></span>
+          <div class="flex items-center gap-2"><button class="btn btn-outline btn-sm"><i data-icon="refresh-cw"></i>Retry</button><button class="btn btn-outline btn-sm">Use another credential</button><button class="btn btn-ghost btn-sm"><i data-icon="copy"></i>Details</button></div>
+          <div class="text-xs text-muted-foreground">14:06:41 · nothing was changed on the host</div>
+        </div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Partial failure</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Task result</span></div>
+        <div class="flex min-h-[216px] flex-1 flex-col gap-2 p-3">
+          <div class="callout callout-warning"><i data-icon="triangle-alert"></i><div><div class="font-medium">T-2291 finished with failures</div><div class="text-muted-foreground">31 succeeded · 7 failed · 0 not started</div></div></div>
+          <div class="flex h-1.5 gap-0.5 overflow-hidden rounded-full"><span class="bg-success" style="flex:31"></span><span class="bg-danger" style="flex:7"></span></div>
+          <div class="flex flex-col gap-1 text-sm">
+            <div class="flex items-center gap-2"><span class="num w-5 text-right font-medium">4</span><span class="min-w-0 flex-1 truncate">Service did not start, exit 1067</span><a class="text-xs text-link">Show hosts</a></div>
+            <div class="flex items-center gap-2"><span class="num w-5 text-right font-medium">2</span><span class="min-w-0 flex-1 truncate">Host went offline during the run</span><a class="text-xs text-link">Show hosts</a></div>
+            <div class="flex items-center gap-2"><span class="num w-5 text-right font-medium">1</span><span class="min-w-0 flex-1 truncate">Access denied</span><a class="text-xs text-link">Show hosts</a></div>
+          </div>
+          <span class="flex-1"></span>
+          <div class="flex items-center gap-2"><button class="btn btn-outline btn-sm"><i data-icon="rotate-cw"></i>Retry the 7 failed</button><button class="btn btn-ghost btn-sm"><i data-icon="download"></i>Export</button></div>
+        </div>
+      </section>
+
+      <!-- ───────────── Offline ───────────── -->
+      <h2 class="col-span-3 mt-2 flex items-baseline gap-2"><span class="font-semibold">Offline and stale</span><span class="text-xs text-muted-foreground">Keep showing what is known, label its age, and separate “the directory says” from “we saw”.</span></h2>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Domain controller unreachable</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">App banner</span></div>
+        <div class="flex items-center gap-2 border-b border-warning-border bg-warning-subtle px-3 py-1.5 whitespace-nowrap"><i data-icon="unplug" class="size-3.5! text-warning"></i><span class="font-medium">dc01.corp.example is unreachable</span><span class="flex-1"></span><span class="num text-xs text-muted-foreground">retry in 20 s</span><button class="btn btn-outline btn-sm">Retry</button></div>
+        <div class="flex min-h-[176px] flex-1 flex-col gap-2 p-3">
+          <div class="flex items-center gap-1.5 text-sm"><i data-icon="history" class="size-3.5! text-muted-foreground"></i>Showing directory data cached at 13:58 <span class="text-muted-foreground">· 9 min old</span></div>
+          <div class="flex items-center gap-1.5 text-sm"><i data-icon="lock" class="size-3.5! text-muted-foreground"></i>Edits and directory tasks are paused until it returns</div>
+          <div class="flex items-center gap-1.5 text-sm"><i data-icon="square-terminal" class="size-3.5! text-muted-foreground"></i>Open terminal sessions are not affected</div>
+          <span class="flex-1"></span>
+          <div class="flex items-center gap-2"><button class="btn btn-outline btn-sm">Switch to dc02.corp.example</button><button class="btn btn-ghost btn-sm">Diagnose</button></div>
+          <div class="text-xs text-muted-foreground">Last error: TCP 636 timed out after 5 s, 3 attempts since 14:02</div>
+        </div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Host offline</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Computer detail</span></div>
+        <div class="flex min-h-[216px] flex-1 flex-col gap-2 p-3">
+          <div class="flex items-center gap-2 whitespace-nowrap"><span class="mono font-semibold">FIN-WS-0143</span><span class="badge"><span class="dot"></span>Offline</span><span class="text-xs text-muted-foreground">last seen 27 Nov 18:42</span></div>
+          <div class="text-muted-foreground">No answer on ICMP, 445, 5985 or 5986 at 14:06. Directory data below is current. Processes, services and files show the last snapshot, marked with its time.</div>
+          <div class="well flex items-center gap-2 px-2.5 py-1.5 text-xs"><i data-icon="history" class="size-3.5! text-muted-foreground"></i><span class="flex-1">Services snapshot from 27 Nov 18:40</span><span class="badge">Stale</span></div>
+          <span class="flex-1"></span>
+          <div class="flex items-center gap-2"><button class="btn btn-outline btn-sm"><i data-icon="radar"></i>Probe now</button><button class="btn btn-outline btn-sm" title="The task waits in the queue and starts when the host answers, within the approval window.">Queue a task for when it is back</button></div>
+          <div class="text-xs text-muted-foreground">Terminal, Files and live actions are unavailable while offline</div>
+        </div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">In the directory, never seen</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Computers</span></div>
+        <div class="flex min-h-[216px] flex-1 flex-col gap-2 p-3">
+          <div class="flex items-center gap-2 whitespace-nowrap"><span class="mono font-semibold">FIN-WS-0150</span><span class="badge badge-outline"><span class="dot dot-hollow"></span>Directory only</span></div>
+          <div class="text-muted-foreground">This computer account exists in <span class="mono text-xs">corp.example</span>, but TouchAD has never reached a host with this name. It may be decommissioned, renamed, or on a network this workstation cannot see.</div>
+          <dl class="dl text-sm">
+            <dt>Directory</dt><dd>Created Mar 2024 · last logon 212 d ago</dd>
+            <dt>Observed</dt><dd class="text-muted-foreground">No DNS record · never reached</dd>
+          </dl>
+          <span class="flex-1"></span>
+          <div class="flex items-center gap-2"><button class="btn btn-outline btn-sm"><i data-icon="radar"></i>Probe now</button><button class="btn btn-ghost btn-sm">Open in LDAP Explorer</button></div>
+        </div>
+      </section>
+
+      <!-- ───────────── Permission ───────────── -->
+      <h2 class="col-span-3 mt-2 flex items-baseline gap-2"><span class="font-semibold">Not allowed</span><span class="text-xs text-muted-foreground">Name which layer said no: the app mode, the project scope, or the directory itself. Each has a different way out.</span></h2>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">App · read-only mode</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Any write</span></div>
+        <div class="empty min-h-[216px] flex-1">
+          <div class="empty-icon"><i data-icon="lock"></i></div>
+          <div class="empty-title">Read-only mode is on</div>
+          <div class="empty-text">Editing, tasks and state-changing commands are switched off. Reading is not affected.</div>
+          <button class="btn btn-outline mt-3"><i data-icon="lock-open"></i>Enable write mode for 45 min</button>
+          <div class="mt-1.5 text-xs text-muted-foreground">Confirmed in a system dialog · recorded in the audit log</div>
+        </div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Project · out of scope</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Remote action</span></div>
+        <div class="flex min-h-[216px] flex-1 flex-col gap-2 p-3">
+          <div class="flex items-start gap-2.5">
+            <div class="flex size-8 shrink-0 items-center justify-center rounded-md border border-danger-border bg-danger-subtle text-danger"><i data-icon="ban"></i></div>
+            <div><div class="font-semibold"><span class="mono">FIN-LT-0007</span> is outside the project scope</div><div class="text-muted-foreground">Blocked by ROE-2026-041. Reading the directory still works.</div></div>
+          </div>
+          <dl class="dl text-sm">
+            <dt>Scope</dt><dd class="mono text-xs">OU=Workstations, OU=Servers</dd>
+            <dt>This host</dt><dd class="mono text-xs">OU=Laptops,DC=corp,DC=example</dd>
+          </dl>
+          <span class="flex-1"></span>
+          <div class="flex items-center gap-2"><button class="btn btn-outline btn-sm">View scope</button><button class="btn btn-ghost btn-sm">Request a scope change</button></div>
+          <div class="text-xs text-muted-foreground">Cannot be overridden here · the attempt was recorded</div>
+        </div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Directory · insufficient rights</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Attribute edit</span></div>
+        <div class="flex min-h-[216px] flex-1 flex-col gap-2 p-3">
+          <div class="flex items-start gap-2.5">
+            <div class="flex size-8 shrink-0 items-center justify-center rounded-md border border-danger-border bg-danger-subtle text-danger"><i data-icon="shield-x"></i></div>
+            <div><div class="font-semibold">The directory refused this change</div><div class="text-muted-foreground">Your edit is kept as a pending change.</div></div>
+          </div>
+          <dl class="dl text-sm">
+            <dt>Cause</dt><dd class="whitespace-normal!"><span class="mono text-xs">EMEA\adm-m.chen</span> has no write permission on <span class="mono text-xs">servicePrincipalName</span></dd>
+            <dt>Reported</dt><dd class="mono text-xs">LDAP 50 · insufficientAccessRights</dd>
+          </dl>
+          <span class="flex-1"></span>
+          <div class="flex items-center gap-2"><button class="btn btn-outline btn-sm">Retry with another credential</button><button class="btn btn-ghost btn-sm">Copy as LDIF</button></div>
+          <div class="text-xs text-muted-foreground">Nothing was written to the directory</div>
+        </div>
+      </section>
+
+      <!-- ───────────── Session and feedback ───────────── -->
+      <h2 class="col-span-3 mt-2 flex items-baseline gap-2"><span class="font-semibold">Session and feedback</span><span class="text-xs text-muted-foreground">Expiry is expected, so it is calm. Toasts confirm; they never carry the only copy of an error.</span></h2>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Credential expired</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Any view</span></div>
+        <div class="empty min-h-[216px] flex-1">
+          <div class="empty-icon"><i data-icon="ticket-x"></i></div>
+          <div class="empty-title">Your Kerberos ticket expired at 19:02</div>
+          <div class="empty-text">Sign in again to continue as <span class="mono text-xs">CORP\t0-a.morgan</span>. Pending changes and open tabs are kept.</div>
+          <div class="mt-3 flex gap-2"><button class="btn btn-primary">Sign in again</button><button class="btn btn-outline">Use another credential</button></div>
+        </div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Toasts</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">Bottom right, above the status bar</span></div>
+        <div class="flex min-h-[216px] flex-1 flex-col justify-center gap-2 bg-sunken p-3">
+          <div class="flex items-center gap-2 rounded-md border bg-popover px-3 py-2 shadow-popover"><i data-icon="check" class="size-3.5! text-success"></i><span class="min-w-0 flex-1 truncate">Description saved on FIN-WS-0142</span><a class="text-sm font-medium text-link">Undo</a></div>
+          <div class="flex items-center gap-2 rounded-md border bg-popover px-3 py-2 shadow-popover"><i data-icon="clipboard-check" class="size-3.5! text-muted-foreground"></i><span class="min-w-0 flex-1 truncate">Copied. Clipboard clears in 30 s</span><i data-icon="x" class="size-3.5! text-muted-foreground"></i></div>
+          <div class="flex items-center gap-2 rounded-md border bg-popover px-3 py-2 shadow-popover"><i data-icon="stamp" class="size-3.5! text-warning"></i><span class="min-w-0 flex-1 truncate">Sent for approval as A-0413</span><a class="text-sm font-medium text-link">View</a></div>
+          <div class="flex items-center gap-2 rounded-md border border-danger-border bg-popover px-3 py-2 shadow-popover"><i data-icon="circle-alert" class="size-3.5! text-danger"></i><span class="min-w-0 flex-1 truncate">Upload failed: disk full on target</span><a class="text-sm font-medium text-link">Details</a></div>
+        </div>
+      </section>
+
+      <section class="card flex flex-col overflow-hidden">
+        <div class="flex h-8 shrink-0 items-center gap-2 border-b bg-sunken px-3"><span class="overline">Unexpected error</span><span class="flex-1"></span><span class="text-xs text-muted-foreground">View boundary</span></div>
+        <div class="empty min-h-[216px] flex-1">
+          <div class="empty-icon"><i data-icon="bug"></i></div>
+          <div class="empty-title">This view stopped working</div>
+          <div class="empty-text">The rest of the app is running. Running tasks, terminal sessions and pending changes are not affected.</div>
+          <div class="mt-3 flex gap-2"><button class="btn btn-outline"><i data-icon="refresh-cw"></i>Reload view</button><button class="btn btn-ghost"><i data-icon="copy"></i>Copy diagnostics</button></div>
+          <div class="mono mt-1.5 text-xs text-subtle-foreground">E-7f2c · v0.1.0-dev</div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</main>
+<script src="assets/icons.js"></script>
+<script src="assets/shell.js"></script>
+</body>
+</html>

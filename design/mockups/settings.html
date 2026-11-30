@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings · TouchAD</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-nav="settings">
+<main id="page" class="flex min-h-0 flex-1 flex-col">
+  <div class="page-header">
+    <h1 class="page-title">Settings</h1>
+    <span class="text-sm text-muted-foreground">Stored on this workstation · changes apply immediately</span>
+    <span class="flex-1"></span>
+    <div class="input-group w-56"><i data-icon="search"></i><span class="truncate text-subtle-foreground">Search settings</span></div>
+  </div>
+
+  <div class="flex min-h-0 flex-1">
+    <!-- section nav -->
+    <div class="w-[200px] shrink-0 overflow-auto border-r p-2" data-scroll>
+      <div class="nav-item"><i data-icon="settings-2"></i>General</div>
+      <div class="nav-item is-active" aria-current="page"><i data-icon="palette"></i>Appearance</div>
+      <div class="nav-item"><i data-icon="shield-check"></i>Safety and approvals</div>
+      <div class="nav-item"><i data-icon="crosshair"></i>Projects and scope</div>
+      <div class="nav-item"><i data-icon="square-terminal"></i>Remote management</div>
+      <div class="nav-item"><i data-icon="radar"></i>Probing</div>
+      <div class="nav-item"><i data-icon="file-clock"></i>Audit and storage</div>
+      <div class="nav-item"><i data-icon="globe"></i>Network and proxy</div>
+      <div class="nav-item"><i data-icon="keyboard"></i>Shortcuts</div>
+      <div class="nav-item"><i data-icon="info"></i>About</div>
+    </div>
+
+    <div class="min-h-0 flex-1 overflow-auto" data-scroll>
+      <div class="mx-auto flex max-w-[900px] flex-col gap-4 p-4">
+
+        <!-- appearance -->
+        <section class="card">
+          <div class="card-header"><span class="card-title">Appearance</span></div>
+          <div class="divide-y">
+            <div class="flex items-start gap-2.5 px-3 py-2.5">
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Theme</div><div class="text-xs text-muted-foreground">System follows macOS or Windows. The terminal stays dark in both.</div></div>
+              <div class="flex flex-1 gap-2.5">
+                <div class="flex-1"><div class="h-[56px] overflow-hidden rounded-md border" style="background:linear-gradient(90deg,#f5f6f8 50%,#0f1217 50%)"><div class="m-2 h-2 w-10 rounded-xs" style="background:#2a62d8"></div><div class="mx-2 flex gap-1"><span class="h-6 flex-1 rounded-xs" style="background:#fff"></span><span class="h-6 flex-1 rounded-xs" style="background:#171b22"></span></div></div><div class="mt-1.5 flex items-center gap-1.5"><span class="radio"></span>System</div></div>
+                <div class="flex-1"><div class="h-[56px] overflow-hidden rounded-md border" style="background:#f5f6f8"><div class="m-2 h-2 w-10 rounded-xs" style="background:#2a62d8"></div><div class="mx-2 h-6 rounded-xs border" style="background:#fff;border-color:#e2e5ea"></div></div><div class="mt-1.5 flex items-center gap-1.5"><span class="radio" data-theme-radio="light"></span>Light</div></div>
+                <div class="flex-1"><div class="h-[56px] overflow-hidden rounded-md border" style="background:#0f1217"><div class="m-2 h-2 w-10 rounded-xs" style="background:#356cdd"></div><div class="mx-2 h-6 rounded-xs border" style="background:#171b22;border-color:#2a303b"></div></div><div class="mt-1.5 flex items-center gap-1.5"><span class="radio" data-theme-radio="dark"></span>Dark</div></div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2.5 px-3 py-2.5">
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Language</div><div class="text-xs text-muted-foreground">Every label comes from a message catalogue. Directory data is shown as stored.</div></div>
+              <div class="segmented"><span>简体中文</span><span class="is-active">English</span></div>
+              <span class="text-xs text-muted-foreground">Default is 简体中文 · these screens are drawn in English</span>
+            </div>
+            <div class="flex items-center gap-2.5 px-3 py-2.5">
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Table density</div><div class="text-xs text-muted-foreground">Row height in lists, trees and property grids.</div></div>
+              <div class="segmented"><span class="is-active">Compact · 28 px</span><span>Default · 32 px</span><span>Relaxed · 40 px</span></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- safety -->
+        <section class="card">
+          <div class="card-header"><span class="card-title">Safety and approvals</span></div>
+          <div class="flex items-start gap-2 border-b bg-sunken px-3 py-2 text-xs text-muted-foreground">
+            <i data-icon="shield-check" class="mt-0.5 size-3.5! shrink-0"></i>
+            <span><b class="font-medium text-foreground">This page cannot loosen a safeguard on its own.</b> Turning one off, or making a limit longer, opens a dialog drawn by the operating system and is written to the audit log. Making a safeguard stricter applies at once and is audited too.</span>
+          </div>
+          <div class="divide-y">
+            <div class="flex items-center gap-2.5 px-3 py-2.5">
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Start in read-only mode</div><div class="text-xs text-muted-foreground">Writes stay disabled until you enable write mode from the title bar.</div></div>
+              <span class="badge badge-success"><i data-icon="check"></i>On</span>
+              <span class="flex-1"></span>
+              <span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="app-window" class="size-3!"></i>System dialog</span><button class="btn btn-outline btn-sm">Turn off…</button>
+            </div>
+            <div class="flex items-center gap-2.5 px-3 py-2.5">
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Write mode time limit</div><div class="text-xs text-muted-foreground">Write mode ends by itself and the window returns to read-only.</div></div>
+              <span class="select"><span>45 minutes</span><i data-icon="chevron-down"></i></span>
+              <span class="text-xs text-muted-foreground">Shorter applies at once</span>
+              <span class="flex-1"></span>
+              <span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="app-window" class="size-3!"></i>System dialog</span><span class="text-xs whitespace-nowrap text-muted-foreground">to make it longer</span>
+            </div>
+            <div class="flex items-center gap-2.5 px-3 py-2.5">
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">High-risk confirmation</div><div class="text-xs text-muted-foreground">Asked by the operating system, never by this window. Cancel is the default button.</div></div>
+              <span>System dialog, every time</span>
+              <span class="flex-1"></span>
+              <span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="lock" class="size-3!"></i>Built in</span>
+            </div>
+            <div class="flex items-center gap-2.5 px-3 py-2.5">
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Approver must differ from requester</div><div class="text-xs text-muted-foreground">Off is single-operator mode: you confirm your own high-risk actions in the system dialog.</div></div>
+              <span class="badge badge-success"><i data-icon="check"></i>On</span><span class="text-xs text-muted-foreground">this project · requests expire after 4 hours</span>
+              <span class="flex-1"></span>
+              <span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="app-window" class="size-3!"></i>System dialog</span><button class="btn btn-outline btn-sm">Turn off…</button>
+            </div>
+            <div class="flex items-center gap-2.5 px-3 py-2.5">
+              <div class="mr-3 w-[310px] shrink-0"><div class="font-medium">Writes proposed by an AI agent</div><div class="text-xs text-muted-foreground">Everything that arrives through the MCP server.</div></div>
+              <span>Always need a person to approve</span>
+              <span class="flex-1"></span>
+              <span class="flex items-center gap-1 text-xs whitespace-nowrap text-muted-foreground"><i data-icon="lock" class="size-3!"></i>Built in</span>
+            </div>
+          </div>
+          <div class="border-t">
+            <div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5"><span class="overline">Risk levels</span><span class="text-xs text-muted-foreground">two levels, and what each asks for before it runs</span><span class="flex-1"></span><span class="flex items-center gap-1 text-xs text-muted-foreground"><i data-icon="lock" class="size-3!"></i>Defined by TouchAD · shown for reference, not editable</span></div>
+            <table class="tbl tbl-compact">
+              <thead><tr><th>Action</th><th class="w-[104px]">Risk</th><th class="w-[104px]">Write mode</th><th class="w-[112px]">System dialog</th><th class="w-[124px]">Second operator</th></tr></thead>
+              <tbody id="risk"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+(function () {
+  var ic = function (name, cls) { return '<i data-icon="' + name + '"' + (cls ? ' class="' + cls + '"' : "") + "></i>"; };
+  var theme = (window.TouchAD && window.TouchAD.state.theme) || "light";
+  document.querySelectorAll("[data-theme-radio]").forEach(function (r) { r.classList.toggle("is-checked", r.dataset.themeRadio === theme); });
+  var lvl = {
+    read: '<span class="text-muted-foreground">Read</span>',
+    std: '<span class="badge">Standard</span>',
+    high: '<span class="badge badge-danger">High</span>',
+  };
+  var y = ic("check", "size-3.5! text-foreground"), n = '<span class="text-subtle-foreground">—</span>';
+  var on = '<span class="text-xs text-muted-foreground">when on</span>';
+  var rows = [
+    ["Read the directory, probe hosts, read processes, services and logs", "read", n, n, n],
+    ["Edit attributes, move objects, add or remove group members", "std", y, n, n],
+    ["Start a service, upload a new file, create a directory", "std", y, n, n],
+    ["End a process, stop or disable a service, delete or overwrite a file", "high", y, y, on],
+    ["Disable, delete or reset the password of an account", "high", y, y, on],
+    ["Restart or shut down a computer, change a GPO link", "high", y, y, on],
+    ["Run a terminal command that matches a high-risk pattern", "high", y, y, on],
+  ];
+  document.getElementById("risk").innerHTML = rows.map(function (r) {
+    return "<tr><td>" + r[0] + "</td><td>" + lvl[r[1]] + "</td><td>" + r[2] + "</td><td>" + r[3] + "</td><td>" + r[4] + "</td></tr>";
+  }).join("");
+})();
+</script>
+<script src="assets/icons.js"></script>
+<script src="assets/shell.js"></script>
+</body>
+</html>

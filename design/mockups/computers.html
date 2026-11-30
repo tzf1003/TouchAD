@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Computers · TouchAD</title>
+<link rel="stylesheet" href="assets/tokens.css">
+<link rel="stylesheet" href="assets/app.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-nav="computers" data-default-view="list">
+<main id="page" class="flex min-h-0 flex-1 flex-col">
+
+  <div class="page-header">
+    <h1 class="page-title">Computers</h1>
+    <span class="text-sm text-muted-foreground">1,284 in directory · 912 online · 806 manageable</span>
+    <span class="flex-1"></span>
+    <span class="text-xs text-subtle-foreground">Directory synced 2 min ago · probed 40 s ago</span>
+    <button class="btn btn-outline"><i data-icon="radar"></i>Probe now</button>
+    <button class="btn btn-outline"><i data-icon="file-down"></i>Export</button>
+    <button class="btn btn-outline btn-icon" title="Columns"><i data-icon="columns-3"></i></button>
+  </div>
+
+  <!-- saved views -->
+  <div class="tabs shrink-0 px-3">
+    <span class="tab" aria-selected="true">All computers<span class="count">1,284</span></span>
+    <span class="tab"><i data-icon="star"></i>Favourites<span class="count">8</span></span>
+    <span class="tab">Online and manageable<span class="count">806</span></span>
+    <span class="tab">Stale &gt; 90 d<span class="count">47</span></span>
+    <span class="tab">Directory only<span class="count">31</span></span>
+    <span class="tab">Out of scope<span class="count">112</span></span>
+    <span class="flex-1"></span>
+    <button class="btn btn-ghost btn-sm"><i data-icon="plus"></i>Save view</button>
+  </div>
+
+  <!-- filters -->
+  <div class="toolbar shrink-0">
+    <div class="input-group w-52"><i data-icon="search"></i><span class="truncate text-subtle-foreground">Filter name, IP, OU, tag</span></div>
+    <span class="select"><span>Domain <b class="font-medium">All</b></span><i data-icon="chevron-down"></i></span>
+    <span class="select"><span>OU <b class="font-medium">2 selected</b></span><i data-icon="chevron-down"></i></span>
+    <span class="select"><span>OS <b class="font-medium">Any</b></span><i data-icon="chevron-down"></i></span>
+    <span class="select"><span>Account <b class="font-medium">Any</b></span><i data-icon="chevron-down"></i></span>
+    <span class="select"><span>Network <b class="font-medium">Any</b></span><i data-icon="chevron-down"></i></span>
+    <span class="select"><span>Remote <b class="font-medium">Any</b></span><i data-icon="chevron-down"></i></span>
+    <button class="btn btn-ghost btn-sm"><i data-icon="list-filter"></i>More</button>
+    <span class="flex-1"></span>
+    <span class="text-xs whitespace-nowrap text-muted-foreground">Group by</span>
+    <div class="segmented"><span data-set-view="list">None</span><span data-set-view="grouped">OU</span><span>Domain</span><span>OS</span></div>
+  </div>
+
+  <div class="min-h-0 flex-1 overflow-auto bg-card" data-scroll>
+    <table class="tbl">
+      <thead>
+        <tr class="[&>th]:h-6! [&>th]:border-b-0! [&>th]:text-2xs!">
+          <th colspan="2"></th>
+          <th colspan="5" class="border-l"><span class="flex items-center gap-1.5 uppercase tracking-wider"><i data-icon="database" class="size-3!"></i>Directory<span class="font-normal normal-case tracking-normal text-subtle-foreground">what AD records · can be stale</span></span></th>
+          <th colspan="2" class="border-l"><span class="flex items-center gap-1.5 uppercase tracking-wider"><i data-icon="radio" class="size-3!"></i>Observed<span class="font-normal normal-case tracking-normal text-subtle-foreground">last probe 40 s ago</span></span></th>
+          <th colspan="2" class="border-l"><span class="flex items-center gap-1.5 uppercase tracking-wider"><i data-icon="shield-check" class="size-3!"></i>TouchAD</span></th>
+        </tr>
+        <tr>
+          <th class="w-8"><span class="checkbox" id="check-all"></span></th>
+          <th class="w-6 px-0!"></th>
+          <th class="border-l"><span class="th-sort">Host<i data-icon="arrow-up" class="size-3!"></i></span></th>
+          <th>IP address</th>
+          <th>Domain · OU</th>
+          <th>Operating system</th>
+          <th>Last logon · Account</th>
+          <th class="border-l">Network</th>
+          <th>Remote mgmt</th>
+          <th class="border-l">Tags</th>
+          <th>Authorisation</th>
+        </tr>
+      </thead>
+      <tbody id="rows-list" data-show="list"></tbody>
+      <tbody id="rows-grouped" data-show="grouped"></tbody>
+    </table>
+  </div>
+
+  <!-- footer: pagination (list) -->
+  <div class="flex h-9 shrink-0 items-center gap-3 border-t bg-card px-3 text-xs text-muted-foreground" data-show="list">
+    <span class="flex items-center gap-1.5"><span class="dot dot-success"></span>Online</span>
+    <span class="flex items-center gap-1.5"><span class="dot"></span>Offline · seen before</span>
+    <span class="flex items-center gap-1.5"><span class="dot dot-hollow"></span>Directory only · never answered a probe</span>
+    <span class="flex-1"></span>
+    <span class="num">1–50 of 1,284</span>
+    <span class="select h-6"><span>50 per page</span><i data-icon="chevron-down"></i></span>
+    <button class="btn btn-ghost btn-icon btn-sm is-disabled"><i data-icon="chevron-left"></i></button>
+    <button class="btn btn-ghost btn-icon btn-sm"><i data-icon="chevron-right"></i></button>
+  </div>
+
+  <!-- footer: bulk selection (grouped) -->
+  <div class="flex shrink-0 items-center gap-2 border-t border-selection-border bg-selection px-3 py-2" data-show="grouped">
+    <span class="checkbox is-mixed"><i data-icon="minus"></i></span>
+    <span class="font-medium whitespace-nowrap">6 selected</span>
+    <span class="flex items-center gap-3 text-xs whitespace-nowrap text-muted-foreground">
+      <span class="flex items-center gap-1.5"><span class="dot dot-success"></span>4 online</span>
+      <span class="flex items-center gap-1.5"><span class="dot"></span>1 offline</span>
+      <span class="flex items-center gap-1.5"><span class="dot dot-hollow"></span>1 directory only</span>
+    </span>
+    <span class="vsep"></span>
+    <span class="flex items-center gap-1.5 text-xs whitespace-nowrap text-warning"><i data-icon="triangle-alert" class="size-3.5!"></i>Remote actions will skip the 2 that are not online</span>
+    <span class="flex-1"></span>
+    <button class="btn btn-ghost btn-sm">Clear</button>
+    <button class="btn btn-outline btn-sm"><i data-icon="tag"></i>Tag</button>
+    <button class="btn btn-outline btn-sm"><i data-icon="star"></i>Favourite</button>
+    <button class="btn btn-outline btn-sm"><i data-icon="file-down"></i>Export</button>
+    <a class="btn btn-outline btn-sm" href="computer-detail.html?view=terminal"><i data-icon="square-terminal"></i>Open terminals</a>
+    <a class="btn btn-primary btn-sm" data-write href="tasks.html?view=batch"><i data-icon="play"></i>Run task…</a>
+  </div>
+</main>
+
+<script>
+(function () {
+  var ic = function (name, cls) { return '<i data-icon="' + name + '"' + (cls ? ' class="' + cls + '"' : "") + "></i>"; };
+  var W11 = ["Windows 11 Enterprise", "24H2 · 26100"], W11o = ["Windows 11 Enterprise", "23H2 · 22631"], W10 = ["Windows 10 Enterprise", "22H2 · 19045"];
+  var S22 = ["Windows Server 2022", "21H2 · 20348"], S19 = ["Windows Server 2019", "1809 · 17763"], S25 = ["Windows Server 2025", "24H2 · 26100"], UB = ["Ubuntu 24.04 LTS", "realmd · sssd"];
+  var D = "corp.example", E = "emea.corp.example";
+
+  /* name, domain, ip, ou, os, lastLogon, account, net, netDetail, winrm, ssh, tags, auth, fav, selected */
+  var rows = [
+    ["DC01", D, "10.20.0.10", "Domain Controllers", S22, "3 min ago", "enabled", "online", "2 ms", "ok", "na", ["tier-0"], "approval", 1],
+    ["DC02", D, "10.20.0.11", "Domain Controllers", S22, "5 min ago", "enabled", "online", "2 ms", "ok", "na", ["tier-0"], "approval", 0],
+    ["FIN-WS-0141", D, "10.20.41.141", "Workstations / Finance", W11, "1 h ago", "enabled", "online", "4 ms", "ok", "na", ["finance"], "in", 0, 1],
+    ["FIN-WS-0142", D, "10.20.41.142", "Workstations / Finance", W11, "2 h ago", "enabled", "online", "3 ms", "ok", "na", ["finance", "pilot"], "in", 1, 1],
+    ["FIN-WS-0143", D, "10.20.41.143", "Workstations / Finance", W11, "9 d ago", "enabled", "offline", "last seen 2 d ago", "unknown", "na", ["finance"], "in", 0, 1],
+    ["FIN-WS-0144", D, "10.20.41.144", "Workstations / Finance", W11o, "3 h ago", "enabled", "online", "5 ms", "denied", "na", ["finance"], "in", 0, 1],
+    ["FIN-WS-0145", D, "10.20.41.145", "Workstations / Finance", W11, "40 min ago", "enabled", "online", "4 ms", "ok", "na", ["finance"], "in", 0, 1],
+    ["FIN-WS-0150", D, "—", "Workstations / Finance", W11, "Never", "enabled", "never", "no DNS record", "unknown", "na", ["finance", "pre-staged"], "in", 0, 1],
+    ["HR-WS-0031", D, "10.20.43.31", "Workstations / HR", W10, "5 h ago", "enabled", "online", "6 ms", "closed", "na", ["hr"], "in", 0],
+    ["HR-WS-0032", D, "10.20.43.32", "Workstations / HR", W10, "112 d ago", "stale", "offline", "last seen 96 d ago", "unknown", "na", ["hr"], "in", 0],
+    ["KIOSK-LOBBY-02", D, "10.20.60.12", "Workstations / Kiosks", W10, "1 d ago", "disabled", "online", "9 ms", "closed", "na", [], "out", 0],
+    ["SRV-APP-07", D, "10.20.10.47", "Servers / Application", S22, "12 min ago", "enabled", "online", "2 ms", "ok", "na", ["prod", "app"], "in", 1],
+    ["SRV-FILE-02", D, "10.20.10.22", "Servers / File", S19, "8 min ago", "enabled", "online", "2 ms", "ok", "na", ["prod"], "in", 0],
+    ["SRV-LNX-BUILD-03", D, "10.20.12.33", "Servers / Linux", UB, "20 min ago", "enabled", "online", "3 ms", "na", "ok", ["ci"], "in", 0],
+    ["SRV-SQL-01", D, "10.20.10.31", "Servers / Database", S22, "4 min ago", "enabled", "online", "2 ms", "ok", "na", ["prod", "pci"], "excluded", 0],
+    ["PAR-WS-0207", E, "10.44.21.207", "Workstations / Paris", W11, "1 h ago", "enabled", "online", "38 ms", "ok", "na", ["emea"], "in", 0],
+    ["PAR-WS-0208", E, "10.44.21.208", "Workstations / Paris", W11, "6 h ago", "enabled", "offline", "last seen 5 h ago", "unknown", "na", ["emea"], "in", 0],
+    ["SRV-EMEA-PRINT-01", E, "10.44.10.18", "Servers / Print", S25, "30 min ago", "enabled", "online", "41 ms", "ok", "ok", ["emea"], "in", 0],
+  ];
+
+  var dot = { online: "dot dot-success", offline: "dot", never: "dot dot-hollow" };
+  var netLabel = { online: "Online", offline: "Offline", never: "Directory only" };
+  function account(a) {
+    if (a === "enabled") return '<span class="block text-2xs text-subtle-foreground">Account enabled</span>';
+    if (a === "disabled") return '<span class="flex items-center gap-1 text-2xs font-medium text-danger">' + ic("ban", "size-3!") + "Account disabled</span>";
+    return '<span class="flex items-center gap-1 text-2xs font-medium text-warning">' + ic("clock", "size-3!") + "Stale account</span>";
+  }
+  function svc(name, s) {
+    if (s === "na") return "";
+    var d = s === "ok" ? "dot dot-success" : s === "denied" ? "dot dot-danger" : s === "closed" ? "dot" : "dot dot-hollow";
+    var t = s === "ok" ? "Ready" : s === "denied" ? "Access denied" : s === "closed" ? "Port closed" : "Unknown, host not reachable";
+    var tone = s === "ok" ? "" : s === "denied" ? " text-danger" : " text-muted-foreground";
+    return '<span class="flex items-center gap-1.5' + tone + '" title="' + name + ": " + t + '"><span class="' + d + '"></span>' + name + (s === "denied" ? " denied" : s === "closed" ? " closed" : s === "unknown" ? " unknown" : "") + "</span>";
+  }
+  function auth(a) {
+    if (a === "in") return '<span class="flex items-center gap-1.5">' + ic("shield-check", "size-3.5! text-success") + "In scope</span>";
+    if (a === "approval") return '<span class="flex items-center gap-1.5">' + ic("shield-alert", "size-3.5! text-warning") + "Needs approval</span>";
+    if (a === "excluded") return '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("shield-off", "size-3.5!") + "Excluded</span>";
+    return '<span class="flex items-center gap-1.5 text-muted-foreground">' + ic("shield-x", "size-3.5!") + "Out of scope</span>";
+  }
+  function row(r, selectable) {
+    var sel = selectable && r[14];
+    var muted = r[12] === "out" || r[12] === "excluded";
+    return '<tr class="' + (sel ? "is-selected" : "") + '">' +
+      '<td class="h-10!"><span class="checkbox' + (sel ? " is-checked" : "") + '">' + (sel ? ic("check") : "") + "</span></td>" +
+      '<td class="px-0!">' + (r[13] ? ic("star", "size-3.5! fill-warning text-warning") : ic("star", "size-3.5! text-border-strong")) + "</td>" +
+      '<td class="border-l"><a class="block leading-4" href="computer-detail.html"><span class="mono font-medium' + (muted ? " text-muted-foreground" : "") + '">' + r[0] + '</span><span class="mono block text-2xs text-subtle-foreground">' + r[0].toLowerCase() + "." + r[1] + "</span></a></td>" +
+      '<td class="mono num ' + (r[2] === "—" ? "text-subtle-foreground" : "") + '">' + r[2] + "</td>" +
+      '<td class="leading-4"><span class="mono">' + r[1] + '</span><span class="block text-2xs text-subtle-foreground">' + r[3] + "</span></td>" +
+      '<td class="leading-4">' + r[4][0] + '<span class="block text-2xs text-subtle-foreground">' + r[4][1] + "</span></td>" +
+      '<td class="leading-4"><span class="' + (r[5] === "Never" || r[6] === "stale" ? "text-warning" : "") + '">' + r[5] + "</span>" + account(r[6]) + "</td>" +
+      '<td class="border-l leading-4"><span class="flex items-center gap-1.5' + (r[7] === "online" ? "" : " text-muted-foreground") + '"><span class="' + dot[r[7]] + '"></span>' + netLabel[r[7]] + '</span><span class="block pl-3.5 text-2xs text-subtle-foreground">' + r[8] + "</span></td>" +
+      '<td><span class="flex items-center gap-3">' + svc("WinRM", r[9]) + svc("SSH", r[10]) + "</span></td>" +
+      '<td class="border-l"><span class="flex gap-1">' + r[11].slice(0, 1).map(function (t) { return '<span class="tag">' + t + "</span>"; }).join("") + (r[11].length > 1 ? '<span class="tag text-muted-foreground" title="' + r[11].slice(1).join(", ") + '">+' + (r[11].length - 1) + "</span>" : "") + "</span></td>" +
+      "<td>" + auth(r[12]) + "</td></tr>";
+  }
+
+  document.getElementById("rows-list").innerHTML = rows.map(function (r) { return row(r, false); }).join("");
+
+  /* grouped by OU */
+  var groups = [], byOu = {};
+  rows.forEach(function (r) {
+    var key = r[1] + " › " + r[3];
+    if (!byOu[key]) { byOu[key] = { key: key, rows: [], domain: r[1], ou: r[3] }; groups.push(byOu[key]); }
+    byOu[key].rows.push(r);
+  });
+  var totals = { "Workstations / Finance": 38, "Domain Controllers": 3, "Workstations / HR": 61, "Workstations / Kiosks": 27, "Servers / Application": 42, "Servers / File": 9, "Servers / Linux": 14, "Servers / Database": 11, "Workstations / Paris": 143, "Servers / Print": 4 };
+  var html = "";
+  groups.forEach(function (g, i) {
+    var open = i < 3;
+    var on = g.rows.filter(function (r) { return r[7] === "online"; }).length;
+    var selected = g.rows.filter(function (r) { return r[14]; }).length;
+    var total = totals[g.ou] || g.rows.length;
+    html += '<tr class="group-row"><td><span class="checkbox' + (selected ? " is-mixed" : "") + '">' + (selected ? ic("minus") : "") + '</span></td><td class="px-0!">' + (open ? ic("chevron-down", "size-3.5! text-muted-foreground") : ic("chevron-right", "size-3.5! text-muted-foreground")) + "</td>" +
+      '<td colspan="9" class="border-l"><span class="flex items-center gap-2">' + ic("folder-tree", "size-3.5! text-muted-foreground") + '<span class="font-medium">' + g.ou + '</span><span class="mono text-xs text-muted-foreground">' + g.domain + '</span><span class="count">' + total + "</span>" +
+      '<span class="ml-2 flex items-center gap-3 text-xs font-normal text-muted-foreground"><span class="flex items-center gap-1.5"><span class="dot dot-success"></span>' + Math.round(total * on / g.rows.length * 0.9) + ' online</span>' +
+      (selected ? '<span class="text-link">' + selected + " selected</span>" : "") + "</span></span></td></tr>";
+    if (open) html += g.rows.map(function (r) { return row(r, true); }).join("");
+    if (open && total > g.rows.length) html += '<tr><td colspan="2"></td><td colspan="9" class="border-l text-xs text-link">Show ' + (total - g.rows.length) + " more in this OU</td></tr>";
+  });
+  document.getElementById("rows-grouped").innerHTML = html;
+})();
+</script>
+<script src="assets/icons.js"></script>
+<script src="assets/shell.js"></script>
+</body>
+</html>
