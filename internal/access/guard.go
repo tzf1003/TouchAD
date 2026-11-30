@@ -241,6 +241,17 @@ func (e *AuditOutcomeError) Error() string {
 func (e *AuditOutcomeError) Unwrap() error     { return e.Cause }
 func (e *AuditOutcomeError) ErrorCode() string { return CodeAuditOutcomeFailed }
 
+// 以下方法让 *AuditOutcomeError 满足 ipc.Coded：其他直接返回 Finish 错误的调用路径也会被编码成
+// access.audit_outcome_failed 而不是 internal。用户文案是固定句子，不带底层错误文本（可能含路径等细节）。
+func (e *AuditOutcomeError) UserMessage() string {
+	return "操作已执行，但结果审计没能写入（审计记录不完整）。请勿重复提交，并请管理员检查审计存储。"
+}
+func (e *AuditOutcomeError) ErrorStage() string { return "access" }
+func (e *AuditOutcomeError) ErrorHint() string {
+	return "重新载入核对结果，不要重复执行"
+}
+func (e *AuditOutcomeError) IsRetryable() bool { return false }
+
 // Done 写结果记录（phase=outcome）：err==nil 记 ok，否则记 error（错误文本脱敏）。可多次调用，只记一次。
 // 返回审计写入错误（调用方应记录日志，但不应因此回滚已完成的动作）。
 func (gr *Grant) Done(ctx context.Context, err error, detail any) error {

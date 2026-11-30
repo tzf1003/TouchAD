@@ -202,10 +202,19 @@ func classifyChanges(pre ldapx.Entry, changes []ldapx.Change, sensitive map[stri
 	return r
 }
 
-// systemFlags 里「禁止删除/移动/改名」的位（FLAG_DISALLOW_*）。
+// systemFlags 里「禁止删除/移动/改名」的位，数值对照 MS-ADTS §2.2.10 systemFlags：
+//
+//	FLAG_DISALLOW_DELETE        0x80000000
+//	FLAG_CONFIG_ALLOW_RENAME    0x40000000（配置 NC：允许改名，与本判断无关）
+//	FLAG_CONFIG_ALLOW_MOVE      0x20000000（配置 NC：允许移动，与本判断无关）
+//	FLAG_CONFIG_ALLOW_LIMITED_MOVE 0x10000000
+//	FLAG_DOMAIN_DISALLOW_RENAME 0x08000000
+//	FLAG_DOMAIN_DISALLOW_MOVE   0x04000000
+//
+// 配置 NC 对象默认禁止改名/移动、需 ALLOW 位才放行，这里不据此升级（服务器本身会拒绝）。
 const (
 	sysFlagDisallowDelete = 0x80000000
-	sysFlagDisallowRename = 0x20000000
+	sysFlagDisallowRename = 0x08000000
 	sysFlagDisallowMove   = 0x04000000
 )
 
