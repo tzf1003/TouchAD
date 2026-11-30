@@ -557,7 +557,7 @@ func (s *Service) importModRDN(ctx context.Context, actor access.Actor, domainID
 	}
 	if moving {
 		return s.relocateOpt(ctx, actor, access.ActDirectoryMove, domainID, dn, newRDN, newParent, newDN, Expect{},
-			fmt.Sprintf("移动 %s 到 %s", dn, newDN), fmt.Sprintf("Move %s to %s", dn, newDN), "move", true, rec.DeleteOldRDN)
+			fmt.Sprintf("移动 %s 到 %s", dn, newDN), fmt.Sprintf("Move %s to %s", dn, newDN), "move", moving, rec.DeleteOldRDN)
 	}
 	return s.relocateOpt(ctx, actor, access.ActDirectoryRename, domainID, dn, newRDN, "", newDN, Expect{},
 		fmt.Sprintf("把 %s 改名为 %s", dn, newRDN), fmt.Sprintf("Rename %s to %s", dn, newRDN), "rename", false, rec.DeleteOldRDN)
@@ -738,9 +738,8 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		if moving {
 			kind = "move"
 		}
-		risk.merge(classifyStructural(cur.ent, kind))
-		risk.merge(s.location(st.domainID, dn))
-		risk.merge(s.location(st.domainID, newDN))
+		// 与执行（importModRDN → relocateOpt）同一个分类函数、同一个 forceHigh 取值：移动一律高风险，改名不强制。
+		risk.merge(s.relocateRisk(st.domainID, cur.ent, dn, newDN, kind, moving))
 		cur.exists = false
 		st.deleted[st.key(dn)] = true
 		moved := *cur

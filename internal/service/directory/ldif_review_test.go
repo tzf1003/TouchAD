@@ -441,3 +441,81 @@ func TestImportLDIFRejectsPasswordAttributeByOID(t *testing.T) {
 		t.Fatal("不得写入")
 	}
 }
+
+// B3：带 newsuperior 的 modrdn（移动）预览与执行的风险原因必须一致——预览就是高风险并列出「移动会改变组策略…」，执行成功。
+func TestImportLDIFMoveWithNewSuperiorSucceeds(t *testing.T) {
+	e := ldifEnv(t)
+	e.withAlice("512")
+	e.conn.mu.Lock()
+	e.conn.byDN[ouDN] = ldapx.Entry{DN: ouDN, Attributes: map[string][]string{"ou": {"Sub"}, "objectClass": {"top", "organizationalUnit"}, "whenChanged": {"20260101000000.0Z"}, "uSNChanged": {"9"}}}
+	e.conn.mu.Unlock()
+	e.writable(t)
+	src := "dn: " + aliceDN + "\nchangetype: modrdn\nnewrdn: CN=alice\ndeleteoldrdn: 1\nnewsuperior: " + ouDN + "\n\n"
+	p := e.previewDigest(t, src)
+	if p.Counts.Invalid != 0 || p.Counts.HighRisk != 1 {
+		t.Fatalf("移动在预览里应是高风险: %+v", p.Counts)
+	}
+	found := false
+	for _, r := range p.Risks {
+		found = found || r.Text == riskMoveChangesPolicyZH
+	}
+	if !found {
+		t.Fatalf("预览应列出移动的风险原因: %+v", p.Risks)
+	}
+	res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest}, nil)
+	if err != nil || res.Succeeded != 1 || res.Stopped || res.Failed != 0 {
+		t.Fatalf("移动应成功: res=%+v err=%v", res, err)
+	}
+	if w := e.writes(); len(w) != 1 || !strings.HasSuffix(w[0], "|"+ouDN) {
+		t.Fatalf("writes = %v", w)
+	}
+}
+
+// 真正的风险升级（确认之后对象变成受 AdminSDHolder 保护）时，移动仍要中止。
+func TestImportLDIFMoveStopsOnRealEscalation(t *testing.T) {
+	e := ldifEnv(t)
+	e.withAlice("512")
+	e.conn.mu.Lock()
+	e.conn.byDN[ouDN] = ldapx.Entry{DN: ouDN, Attributes: map[string][]string{"ou": {"Sub"}, "objectClass": {"top", "organizationalUnit"}}}
+	e.conn.mu.Unlock()
+	e.writable(t)
+	src := "dn: " + aliceDN + "\nchangetype: modrdn\nnewrdn: CN=alice\ndeleteoldrdn: 1\nnewsuperior: " + ouDN + "\n\n"
+	p := e.previewDigest(t, src)
+	e.conf.during = func() {
+		e.conn.mu.Lock()
+		defer e.conn.mu.Unlock()
+		ent := e.conn.byDN[aliceDN]
+		ent.Attributes["adminCount"] = []string{"1"}
+		e.conn.byDN[aliceDN] = ent
+	}
+	res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Stopped || res.Succeeded != 0 || len(e.writes()) != 0 {
+		t.Fatalf("风险升级必须中止: res=%+v writes=%v", res, e.writes())
+	}
+}
+
+// 约束：LDIF 预览（check）与实际执行（relocateOpt）用同一个 relocateRisk，原因逐条一致。
+func TestRelocateRiskIsSharedByPreviewAndExec(t *testing.T) {
+	e := ldifEnv(t)
+	pre := ldapx.Entry{DN: aliceDN, Attributes: map[string][]string{"objectClass": {"top", "group"}, "adminCount": {"1"}}}
+	for _, kind := range []string{"move", "rename"} {
+		forceHigh := kind == "move"
+		a := e.svc.relocateRisk("d1", pre, aliceDN, "CN=x,"+ouDN, kind, forceHigh)
+		b := e.svc.relocateRisk("d1", pre, aliceDN, "CN=x,"+ouDN, kind, forceHigh)
+		if fmt.Sprint(a.Risks) != fmt.Sprint(b.Risks) || a.High != b.High {
+			t.Fatalf("%s: 同样输入应得到同样原因", kind)
+		}
+		ctx := withRecordRisk(context.Background(), a.High, a.Risks)
+		if !riskCovered(ctx, b) {
+			t.Fatalf("%s: 预览原因应覆盖执行原因", kind)
+		}
+	}
+	mv := e.svc.relocateRisk("d1", pre, aliceDN, "CN=x,"+ouDN, "move", true)
+	rn := e.svc.relocateRisk("d1", pre, aliceDN, "CN=x,"+ouDN, "rename", false)
+	if len(mv.Risks) != len(rn.Risks)+1 || mv.Risks[len(mv.Risks)-1] != riskMoveChangesPolicyZH {
+		t.Fatalf("移动应比改名多且仅多一条策略原因: %v vs %v", mv.Risks, rn.Risks)
+	}
+}

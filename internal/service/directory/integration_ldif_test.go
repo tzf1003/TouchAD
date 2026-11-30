@@ -280,3 +280,82 @@ func TestLabLDIFRejectsPasswordAttributes(t *testing.T) {
 		}
 	}
 }
+
+// B3：真实目录上带 newsuperior 的 modrdn 能成功；确认期间对象变成特权对象（真正的风险升级）则仍然中止。
+func TestLabLDIFMoveWithNewSuperiorAndEscalation(t *testing.T) {
+	lb, ou := newWriteLab(t)
+	ctx := context.Background()
+	op := access.Local("lab")
+	suffix := time.Now().UnixNano() % 1e9
+	seed := fmt.Sprintf(`dn: OU=src,%[1]s
+objectClass: top
+objectClass: organizationalUnit
+
+dn: OU=dst,%[1]s
+objectClass: top
+objectClass: organizationalUnit
+
+dn: CN=mv1,OU=src,%[1]s
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+sAMAccountName: mva%[2]d
+
+dn: CN=mv2,OU=src,%[1]s
+objectClass: top
+objectClass: person
+objectClass: organizationalPerson
+objectClass: user
+sAMAccountName: mvb%[2]d
+`, ou, suffix)
+	ps, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(seed)))
+	if err != nil || ps.Counts.Invalid != 0 {
+		t.Fatalf("seed 预览 %+v %v", ps.Counts, err)
+	}
+	if r, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(seed)), ImportOptions{PlanDigest: ps.PlanDigest}, nil); err != nil || r.Succeeded != 4 {
+		t.Fatalf("seed 导入 %+v %v", r, err)
+	}
+
+	mv := fmt.Sprintf("dn: CN=mv1,OU=src,%[1]s\nchangetype: modrdn\nnewrdn: CN=mv1\ndeleteoldrdn: 1\nnewsuperior: OU=dst,%[1]s\n", ou)
+	p, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(mv)))
+	if err != nil || p.Counts.Invalid != 0 || p.Counts.HighRisk != 1 {
+		t.Fatalf("移动预览 %+v %v", p.Counts, err)
+	}
+	r, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(mv)), ImportOptions{PlanDigest: p.PlanDigest}, nil)
+	if err != nil || r.Succeeded != 1 || r.Failed != 0 || r.Stopped {
+		t.Fatalf("带 newsuperior 的 modrdn 应成功: %+v %v", r, err)
+	}
+	if _, ok := lb.entryAttr(t, "CN=mv1,OU=dst,"+ou, "cn"); !ok {
+		t.Fatal("对象应已在新容器里")
+	}
+	if _, ok := lb.entryAttr(t, "CN=mv1,OU=src,"+ou, "cn"); ok {
+		t.Fatal("原位置不应再有该对象")
+	}
+
+	// 真正的升级：预览之后、确认期间 mv2 被标成受保护对象（adminCount=1）→ 执行时多出「特权」原因 → 中止。
+	mv2 := fmt.Sprintf("dn: CN=mv2,OU=src,%[1]s\nchangetype: modrdn\nnewrdn: CN=mv2\ndeleteoldrdn: 1\nnewsuperior: OU=dst,%[1]s\n", ou)
+	p2, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(mv2)))
+	if err != nil || p2.Counts.Invalid != 0 {
+		t.Fatalf("预览 %+v %v", p2.Counts, err)
+	}
+	time.Sleep(access.DeclineCooldown + 300*time.Millisecond)
+	lb.conf.mu.Lock()
+	lb.conf.during = func() {
+		_, err := lb.svc.ModifyEntry(ctx, op, ModifyRequest{DomainID: lb.domID, DN: "CN=mv2,OU=src," + ou, Changes: []AttrChange{{Attr: "adminCount", Op: OpReplace, Values: []string{"1"}}}})
+		if err != nil {
+			t.Errorf("构造升级场景失败: %v", err)
+		}
+	}
+	lb.conf.mu.Unlock()
+	r2, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(mv2)), ImportOptions{PlanDigest: p2.PlanDigest}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r2.Stopped || r2.Succeeded != 0 {
+		t.Fatalf("真正的风险升级必须中止: %+v", r2)
+	}
+	if _, ok := lb.entryAttr(t, "CN=mv2,OU=src,"+ou, "cn"); !ok {
+		t.Fatal("中止后对象应仍在原位置")
+	}
+}
