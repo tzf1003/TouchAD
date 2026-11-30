@@ -90,7 +90,7 @@ describe("信任关系", () => {
       domain: BASE,
       trusts: [{
         dn: `CN=corp.example,CN=System,${BASE}`, partner: "corp.example", flatName: "CORP", direction: 3, directionName: "bidirectional", type: 2,
-        typeName: "uplevel", attributes: 8, attributeFlags: ["FOREST_TRANSITIVE"], kind: "forest", transitive: true, sidFiltering: false, selectiveAuth: false,
+        typeName: "uplevel", attributes: 8, attributeFlags: ["FOREST_TRANSITIVE"], kind: "forest", transitive: true, sidFilter: "on", selectiveAuth: false,
       }],
     });
     wrap(<TrustPanel domainId="d1" />);
@@ -98,7 +98,31 @@ describe("信任关系", () => {
     await userEvent.click(screen.getByRole("button", { name: /信任|trust/i }));
     expect(await screen.findByText("corp.example")).toBeTruthy();
     expect(screen.getByText("FOREST_TRANSITIVE")).toBeTruthy();
-    expect(screen.getByText("no SID filtering")).toBeTruthy();
+    // 林信任在林边界默认做 SID 筛选：显示「已筛选」徽章，不能出现「未启用 SID 筛选」告警，也不能出现硬编码英文。
+    expect(screen.queryByText(/未启用 SID 筛选|SID filtering off/)).toBeNull();
+    expect(screen.queryByText("no SID filtering")).toBeNull();
+    expect(screen.getByText(/^(SID 筛选|SID filtering)$/)).toBeTruthy();
+    expect(screen.getByText(/^(可传递|Transitive)$/)).toBeTruthy();
+  });
+
+  it("外部信任缺少 QUARANTINED 位时给出本地化的告警，且不可传递；AAD 与不校验认证目标也有文案", async () => {
+    m.DirectoryService!.trusts!.mockResolvedValue({
+      domain: BASE,
+      trusts: [
+        { dn: `CN=ext.example,CN=System,${BASE}`, partner: "ext.example", direction: 3, directionName: "bidirectional", type: 2, typeName: "uplevel",
+          attributes: 0x1000, attributeFlags: ["DISABLE_AUTH_TARGET_VALIDATION"], kind: "external", transitive: false, sidFilter: "off", selectiveAuth: false, authTargetValidationOff: true },
+        { dn: `CN=tenant,CN=System,${BASE}`, partner: "tenant.onmicrosoft.com", direction: 2, directionName: "outbound", type: 5, typeName: "aad",
+          attributes: 0, attributeFlags: [], kind: "aad", transitive: false, sidFilter: "n/a", selectiveAuth: false },
+      ],
+    });
+    wrap(<TrustPanel domainId="d1" />);
+    await userEvent.click(screen.getByRole("button", { name: /信任|trust/i }));
+    expect(await screen.findByText("ext.example")).toBeTruthy();
+    expect(screen.getByText(/^(未启用 SID 筛选|SID filtering off)$/)).toBeTruthy();
+    expect(screen.getByText(/^(不校验认证目标|Auth target validation disabled)$/)).toBeTruthy();
+    expect(screen.getAllByText(/^(不可传递|Non-transitive)$/).length).toBe(2);
+    expect(screen.getByText(/^(Entra ID 信任|Entra ID trust)$/)).toBeTruthy();
+    expect(screen.queryByText("non-transitive")).toBeNull();
   });
 
   it("没有信任关系时显示空态", async () => {

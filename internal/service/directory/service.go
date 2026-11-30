@@ -38,7 +38,6 @@ type Service struct {
 	cursors map[string]*cursor
 	schemas map[string]*schemaCache      // key = domainID
 	names   map[string]*nameCache        // key = domainID：SID/GUID 名称解析缓存
-	domSIDs map[string]string            // key = domainID → 域 SID
 	oids    map[string]map[string]string // key = domainID → 规范化的数字 OID → 属性名（小写），按域架构解析所得
 	notify  func(Status)
 }
@@ -52,7 +51,7 @@ type connInfo struct {
 // New 构造。idle 为空闲回收时间（0 取 5 分钟）。
 func New(guard *access.Guard, opener Opener, idle time.Duration) *Service {
 	s := &Service{guard: guard, opener: opener, now: time.Now,
-		infos: map[string]connInfo{}, cursors: map[string]*cursor{}, schemas: map[string]*schemaCache{}, oids: map[string]map[string]string{}, names: map[string]*nameCache{}, domSIDs: map[string]string{}}
+		infos: map[string]connInfo{}, cursors: map[string]*cursor{}, schemas: map[string]*schemaCache{}, oids: map[string]map[string]string{}, names: map[string]*nameCache{}}
 	s.pool = session.New[ldapx.Conn](session.Options{IdleTimeout: idle, Classify: classify, OnStatus: s.onStatus})
 	return s
 }
@@ -89,7 +88,6 @@ func (s *Service) Forget(domainID string) {
 	delete(s.schemas, domainID)
 	delete(s.oids, domainID)
 	delete(s.names, domainID)
-	delete(s.domSIDs, domainID)
 	for tok, c := range s.cursors {
 		if c.domainID == domainID {
 			delete(s.cursors, tok)
@@ -107,7 +105,6 @@ func (s *Service) RecycleAll(reason string) {
 	s.schemas = map[string]*schemaCache{}
 	s.oids = map[string]map[string]string{}
 	s.names = map[string]*nameCache{}
-	s.domSIDs = map[string]string{}
 	s.infos = map[string]connInfo{}
 	s.mu.Unlock()
 }

@@ -326,7 +326,7 @@ export interface GPO {
   links: GPOLinkRef[];
 }
 
-/** GPOLink 是链接容器上的一项（从容器角度看）。GPOID 对应不到任何 GPO 时 Dangling 为 true。 */
+/** GPOLink 是链接容器上的一项（从容器角度看）。GPOID 对应不到本域任何 GPO 时 Dangling 为 true（指向其他域的见 OtherDomain）。 */
 export interface GPOLink {
   gpoId: string;
   gpoName?: string;
@@ -335,6 +335,9 @@ export interface GPOLink {
   order: number;
   index: number;
   dangling?: boolean;
+  /** OtherDomain：链接指向其他域的策略容器（GPO 不在本域，读不到其内容）。此时不按 GUID 与本域 GPO 匹配，也不算悬空。 */
+  otherDomain?: boolean;
+  domainDn?: string;
 }
 
 /** GPOLinkRef 是某个 GPO 的一处链接（从 GPO 角度看）。 */
@@ -521,16 +524,18 @@ export interface Trust {
   /** DirectionName：disabled | inbound | outbound | bidirectional。inbound = 对方域信任本域（本域用户可访问对方资源方向相反，见界面文案）。 */
   directionName: string;
   type: number;
-  /** downlevel | uplevel | mit | dce | unknown */
+  /** downlevel | uplevel | mit | dce | aad | unknown */
   typeName: string;
   attributes: number;
   attributeFlags: string[];
-  /** Kind：forest | within_forest | external | realm | unknown。 */
+  /** Kind：forest | within_forest | external | realm | aad | unknown。 */
   kind: string;
   transitive: boolean;
-  /** TRUST_ATTRIBUTE_QUARANTINED_DOMAIN 置位 */
-  sidFiltering: boolean;
+  /** SIDFilter：on | off | n/a。外部信任看 QUARANTINED_DOMAIN 位；林信任在林边界默认筛选（TREAT_AS_EXTERNAL 时按外部规则）；其余类型不适用。 */
+  sidFilter: string;
   selectiveAuth: boolean;
+  /** DISABLE_AUTH_TARGET_VALIDATION（0x1000） */
+  authTargetValidationOff?: boolean;
   created?: string;
   changed?: string;
 }

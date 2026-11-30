@@ -73,16 +73,18 @@ type Trust struct {
 	// DirectionName：disabled | inbound | outbound | bidirectional。inbound = 对方域信任本域（本域用户可访问对方资源方向相反，见界面文案）。
 	DirectionName  string   `json:"directionName"`
 	Type           int      `json:"type"`
-	TypeName       string   `json:"typeName"` // downlevel | uplevel | mit | dce | unknown
+	TypeName       string   `json:"typeName"` // downlevel | uplevel | mit | dce | aad | unknown
 	Attributes     uint32   `json:"attributes"`
 	AttributeFlags []string `json:"attributeFlags"`
-	// Kind：forest | within_forest | external | realm | unknown。
-	Kind          string `json:"kind"`
-	Transitive    bool   `json:"transitive"`
-	SIDFiltering  bool   `json:"sidFiltering"` // TRUST_ATTRIBUTE_QUARANTINED_DOMAIN 置位
-	SelectiveAuth bool   `json:"selectiveAuth"`
-	Created       string `json:"created,omitempty"`
-	Changed       string `json:"changed,omitempty"`
+	// Kind：forest | within_forest | external | realm | aad | unknown。
+	Kind       string `json:"kind"`
+	Transitive bool   `json:"transitive"`
+	// SIDFilter：on | off | n/a。外部信任看 QUARANTINED_DOMAIN 位；林信任在林边界默认筛选（TREAT_AS_EXTERNAL 时按外部规则）；其余类型不适用。
+	SIDFilter               string `json:"sidFilter"`
+	SelectiveAuth           bool   `json:"selectiveAuth"`
+	AuthTargetValidationOff bool   `json:"authTargetValidationOff,omitempty"` // DISABLE_AUTH_TARGET_VALIDATION（0x1000）
+	Created                 string `json:"created,omitempty"`
+	Changed                 string `json:"changed,omitempty"`
 }
 
 // TrustResult 是信任关系列表。
@@ -131,7 +133,7 @@ type GPO struct {
 	Links                []GPOLinkRef `json:"links"`
 }
 
-// GPOLink 是链接容器上的一项（从容器角度看）。GPOID 对应不到任何 GPO 时 Dangling 为 true。
+// GPOLink 是链接容器上的一项（从容器角度看）。GPOID 对应不到本域任何 GPO 时 Dangling 为 true（指向其他域的见 OtherDomain）。
 type GPOLink struct {
 	GPOID    string `json:"gpoId"`
 	GPOName  string `json:"gpoName,omitempty"`
@@ -140,6 +142,9 @@ type GPOLink struct {
 	Order    int    `json:"order"`
 	Index    int    `json:"index"`
 	Dangling bool   `json:"dangling,omitempty"`
+	// OtherDomain：链接指向其他域的策略容器（GPO 不在本域，读不到其内容）。此时不按 GUID 与本域 GPO 匹配，也不算悬空。
+	OtherDomain bool   `json:"otherDomain,omitempty"`
+	DomainDN    string `json:"domainDn,omitempty"`
 }
 
 // GPOTarget 是带 gPLink 的容器（域根、OU、站点）。

@@ -9,14 +9,18 @@ import { useI18n, type MessageKey } from "@/i18n";
 import { toAppError } from "@/lib/errors";
 import { DirectoryService, type Trust } from "@/mygo";
 
-/** 信任属性位的徽章：高风险（隔离/SID 筛选关闭）用警示色。来自目录的字符串一律按纯文本渲染。 */
-function flagsOf(t: Trust): { key: string; label: string; warn?: boolean }[] {
+type Translate = (key: MessageKey) => string;
+
+/** 信任特性徽章（文案走 i18n）。「SID 筛选关闭」只在后端判定适用（外部信任等）且确实关闭时告警；林信任在林边界默认筛选。 */
+function flagsOf(tr: Trust, t: Translate): { key: string; label: string; warn?: boolean }[] {
   const out: { key: string; label: string; warn?: boolean }[] = [];
-  out.push({ key: "tr", label: t.transitive ? "transitive" : "non-transitive" });
-  if (t.sidFiltering) out.push({ key: "sf", label: "SID filtering" });
-  else if (t.kind === "forest" || t.kind === "external") out.push({ key: "nsf", label: "no SID filtering", warn: true });
-  if (t.selectiveAuth) out.push({ key: "sa", label: "selective auth" });
-  for (const f of t.attributeFlags ?? []) out.push({ key: f, label: f });
+  out.push({ key: "tr", label: t(tr.transitive ? "trust.transitive" : "trust.nonTransitive") });
+  if (tr.sidFilter === "on") out.push({ key: "sf", label: t("trust.sidFiltering") });
+  else if (tr.sidFilter === "off") out.push({ key: "nsf", label: t("trust.noSidFiltering"), warn: true });
+  if (tr.selectiveAuth) out.push({ key: "sa", label: t("trust.selectiveAuth") });
+  if (tr.authTargetValidationOff) out.push({ key: "atv", label: t("trust.authTargetValidationOff"), warn: true });
+  // 下面是 trustAttributes 位的规范名称（来自协议规范的常量名，不翻译）。
+  for (const f of tr.attributeFlags ?? []) out.push({ key: f, label: f });
   return out;
 }
 
@@ -69,7 +73,7 @@ export function TrustPanel({ domainId }: { domainId: string }) {
                       <td className="py-1 pr-3">{t(`trust.kind.${tr.kind}` as MessageKey)}</td>
                       <td className="py-1 pr-3">
                         <div className="flex flex-wrap gap-1">
-                          {flagsOf(tr).map((f) => (
+                          {flagsOf(tr, t).map((f) => (
                             <Badge key={f.key} variant={f.warn ? "warning" : "outline"}>
                               {f.label}
                             </Badge>

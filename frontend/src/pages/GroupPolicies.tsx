@@ -17,12 +17,13 @@ function statusKey(g: GPO): MessageKey {
   return "gpo.status.enabled";
 }
 
-function LinkBadges({ l, t }: { l: { disabled: boolean; enforced: boolean; dangling?: boolean }; t: Translate }) {
+function LinkBadges({ l, t }: { l: { disabled: boolean; enforced: boolean; dangling?: boolean; otherDomain?: boolean }; t: Translate }) {
   return (
     <>
       {l.enforced ? <Badge variant="info">{t("gpo.link.enforced")}</Badge> : null}
       {l.disabled ? <Badge variant="warning">{t("gpo.link.disabled")}</Badge> : null}
       {l.dangling ? <Badge variant="destructive">{t("gpo.link.dangling")}</Badge> : null}
+      {l.otherDomain ? <Badge variant="outline">{t("gpo.link.otherDomain")}</Badge> : null}
     </>
   );
 }

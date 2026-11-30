@@ -78,8 +78,8 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | `RevealSecret(domainId, dn, attribute)` | 取一个敏感属性的**明文值**：高风险动作 `directory.read_secret`，原生确认 + 审计（只记 DN 与属性名，不记值）；MCP 来源一律拒绝。返回值页面不得缓存、不得进导出 |
 | `ListQueries(domainId)` / `SaveQuery(dto)` / `DeleteQuery(id)` | 保存的查询（仅存定义、不存结果；项目隔离；保存前校验过滤器）；写入本机库，经 Guard 审计 |
 | `ACL(domainId, dn)` | 读一个对象的安全描述符（#20）：所有者、主组、DACL（只请求 OWNER/GROUP/DACL，`LDAP_SERVER_SD_FLAGS`，不要求 SACL 权限）。SID 解析为名称（内建主体 + 域内对象，批量查询并缓存），ACE 里的扩展权限/属性集/属性/类 GUID 解析为名称，带继承标记与作用范围、SDDL。**敏感读取**：Guard 动作 `directory.read_acl`，审计只记 DN 与 ACE 数，不记描述符内容；目录不返回描述符（无读权限）时报 `directory.acl_denied`。返回 `ACLResult`；只读，MCP 暂不暴露 |
-| `Trusts(domainId)` | 信任关系（#20）：`CN=System` 下的 `trustedDomain` 对象，解析方向/类型/属性位，推出范围（林/林内/外部/Kerberos 领域）、传递性、SID 筛选、选择性身份验证。`directory.read`；**不请求** `trustAuthIncoming/Outgoing` 等信任口令属性。返回 `TrustResult`（无信任时为空列表） |
-| `GPOs(domainId)` | 组策略只读视图（#20）：`CN=Policies` 下的 GPO（版本拆成用户/计算机、启用状态、`gPCFileSysPath`、WMI 过滤器），以及域/OU/站点上的 `gPLink`/`gPOptions`（链接顺序、强制、禁用、阻止继承、指向不存在 GPO 的悬空链接）。不读 SYSVOL 文件。`directory.read`；返回 `GPOResult`（Go 方法名 `GPOs`，生成的 TS 绑定为 `DirectoryService.gpOs`） |
+| `Trusts(domainId)` | 信任关系（#20）：`CN=System` 下的 `trustedDomain` 对象，解析方向/类型（含 AAD 信任，type 5）/属性位（含 `DISABLE_AUTH_TARGET_VALIDATION`），推出范围（林/林内/外部/Kerberos 领域/AAD）、传递性（外部信任不可传递）、SID 筛选状态 `sidFilter`（`on`/`off`/`n/a`：只有外部信任缺 `QUARANTINED_DOMAIN` 位才为 `off`；林信任在林边界默认筛选，`TREAT_AS_EXTERNAL` 时按外部规则）、选择性身份验证。`directory.read`；**不请求** `trustAuthIncoming/Outgoing` 等信任口令属性。返回 `TrustResult`（无信任时为空列表） |
+| `GPOs(domainId)` | 组策略只读视图（#20）：`CN=Policies` 下的 GPO（版本拆成用户/计算机、启用状态、`gPCFileSysPath`、WMI 过滤器），以及域/OU/站点上的 `gPLink`/`gPOptions`（链接顺序、强制、禁用、阻止继承、指向不存在 GPO 的悬空链接；链接按「域 DN + GUID」匹配本域 GPO，指向其他域策略容器的标 `otherDomain`，不与本域同 GUID 的默认策略错配）。不读 SYSVOL 文件。`directory.read`；返回 `GPOResult`（Go 方法名 `GPOs`，生成的 TS 绑定为 `DirectoryService.gpOs`） |
 
 敏感属性（ARCHITECTURE §8.3）在所有读取路径上都被替换为遮蔽标记（`masked:true`，值为「已屏蔽」），不进日志与审计。
 事件 `domain:connection`（`DirConnectionDTO`）：连接状态变化（connecting/connected/degraded/…）时广播。

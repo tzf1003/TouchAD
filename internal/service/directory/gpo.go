@@ -21,11 +21,12 @@ const (
 )
 
 var gpLinkRE = regexp.MustCompile(`(?i)\[LDAP://([^;\]]*);(\d+)\]`)
-var gpoGUIDRE = regexp.MustCompile(`(?i)^cn=(\{[0-9a-f-]{36}\}),cn=policies,cn=system,`)
+var gpoGUIDRE = regexp.MustCompile(`(?i)^cn=(\{[0-9a-f-]{36}\}),cn=policies,cn=system,(.+)$`)
 var wqlFilterRE = regexp.MustCompile(`\{[0-9A-Fa-f-]{36}\}`)
 
 type rawLink struct {
 	gpoID    string
+	domainDN string // GPO 所在域的 DN（链接里 cn=policies,cn=system, 之后的部分）；GUID 无法识别时为空
 	disabled bool
 	enforced bool
 }
@@ -37,11 +38,11 @@ func parseGPLink(v string) []rawLink {
 	var out []rawLink
 	for _, m := range gpLinkRE.FindAllStringSubmatch(v, -1) {
 		opt := atoi(m[2])
-		id := ""
+		id, dom := "", ""
 		if g := gpoGUIDRE.FindStringSubmatch(m[1]); g != nil {
-			id = strings.ToUpper(g[1])
+			id, dom = strings.ToUpper(g[1]), g[2]
 		}
-		out = append(out, rawLink{gpoID: id, disabled: opt&1 != 0, enforced: opt&2 != 0})
+		out = append(out, rawLink{gpoID: id, domainDN: dom, disabled: opt&1 != 0, enforced: opt&2 != 0})
 	}
 	return out
 }
@@ -49,6 +50,18 @@ func parseGPLink(v string) []rawLink {
 // parseWQLFilter 取 gPCWQLFilter（`[域;{GUID};标志]`）里的过滤器 GUID。
 func parseWQLFilter(v string) string {
 	return strings.ToUpper(wqlFilterRE.FindString(v))
+}
+
+// sameDN 比较两个 DN 是否相同（忽略大小写与逗号两侧空白；本视图里的域 DN 都是 DC= 组件，足够）。
+func sameDN(a, b string) bool {
+	norm := func(v string) string {
+		parts := strings.Split(v, ",")
+		for i := range parts {
+			parts[i] = strings.ToLower(strings.TrimSpace(parts[i]))
+		}
+		return strings.Join(parts, ",")
+	}
+	return norm(a) == norm(b)
 }
 
 func targetKind(classes []string) string {
@@ -171,7 +184,10 @@ func (s *Service) readGPOs(ctx context.Context, c ldapx.Conn, domainID string) (
 			}
 			for i, l := range links {
 				gl := GPOLink{GPOID: l.gpoID, Disabled: l.disabled, Enforced: l.enforced, Index: i, Order: len(links) - i}
-				if idx, ok := byID[l.gpoID]; ok {
+				// 默认域策略等 GPO 的 GUID 在各域相同：只有链接指向本域的策略容器时才按 GUID 匹配；指向其他域的标「其他域」，不算悬空。
+				if l.gpoID != "" && !sameDN(l.domainDN, base) {
+					gl.OtherDomain, gl.DomainDN = true, l.domainDN
+				} else if idx, ok := byID[l.gpoID]; ok {
 					gl.GPOName = res.GPOs[idx].DisplayName
 					res.GPOs[idx].Links = append(res.GPOs[idx].Links, GPOLinkRef{TargetDN: t.DN, TargetKind: tgt.Kind, TargetName: tgt.Name,
 						Disabled: l.disabled, Enforced: l.enforced, Order: gl.Order, Index: i})

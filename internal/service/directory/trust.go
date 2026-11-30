@@ -20,6 +20,8 @@ const (
 	trustForestTransitive = 0x8
 	trustCrossOrg         = 0x10 // 选择性身份验证
 	trustWithinForest     = 0x20
+	trustTreatAsExternal  = 0x40   // 林信任按外部信任处理（SID 筛选按外部信任规则）
+	trustNoAuthTargetVal  = 0x1000 // DISABLE_AUTH_TARGET_VALIDATION：不校验认证目标
 )
 
 var trustAttrFlags = []adattr.Flag{
@@ -27,7 +29,15 @@ var trustAttrFlags = []adattr.Flag{
 	{Name: "FOREST_TRANSITIVE", Mask: 0x8}, {Name: "CROSS_ORGANIZATION", Mask: 0x10}, {Name: "WITHIN_FOREST", Mask: 0x20},
 	{Name: "TREAT_AS_EXTERNAL", Mask: 0x40}, {Name: "USES_RC4_ENCRYPTION", Mask: 0x80}, {Name: "CROSS_ORGANIZATION_NO_TGT_DELEGATION", Mask: 0x200},
 	{Name: "PIM_TRUST", Mask: 0x400}, {Name: "CROSS_ORGANIZATION_ENABLE_TGT_DELEGATION", Mask: 0x800},
+	{Name: "DISABLE_AUTH_TARGET_VALIDATION", Mask: 0x1000},
 }
+
+// SID 筛选状态。
+const (
+	sidFilterOn  = "on"
+	sidFilterOff = "off"
+	sidFilterNA  = "n/a"
+)
 
 // trustReadAttrs 是读取信任关系时请求的属性。刻意不含 trustAuthIncoming/trustAuthOutgoing（信任口令）与 initialAuth*：
 // 它们在 internal/redact 的敏感清单里，本视图不需要。
@@ -108,12 +118,16 @@ func shapeTrust(e ldapx.Entry) Trust {
 		t.TypeName = "mit"
 	case 4:
 		t.TypeName = "dce"
+	case 5:
+		t.TypeName = "aad" // Microsoft Entra ID（Azure AD）信任
 	default:
 		t.TypeName = "unknown"
 	}
 	switch {
 	case t.Type == 3:
 		t.Kind = "realm"
+	case t.Type == 5:
+		t.Kind = "aad"
 	case attrs&trustWithinForest != 0:
 		t.Kind = "within_forest"
 	case attrs&trustForestTransitive != 0:
@@ -123,9 +137,28 @@ func shapeTrust(e ldapx.Entry) Trust {
 	default:
 		t.Kind = "unknown"
 	}
-	// 可传递性：NON_TRANSITIVE 位置位即不可传递（Windows 创建外部信任时会置位）；NT4 风格（downlevel）信任恒不可传递。
-	t.Transitive = attrs&trustNonTransitive == 0 && t.Type != 1
-	t.SIDFiltering = attrs&trustQuarantined != 0
+	// 可传递性按信任范围判定：林内与林信任本质上可传递；Kerberos 领域看 NON_TRANSITIVE 位；外部（NT4/Uplevel 外部）与 AAD 信任不可传递
+	// ——外部信任即使没有置 NON_TRANSITIVE 位也不能当作可传递。
+	switch t.Kind {
+	case "within_forest", "forest":
+		t.Transitive = true
+	case "realm":
+		t.Transitive = attrs&trustNonTransitive == 0
+	}
+	// SID 筛选：QUARANTINED_DOMAIN 位只对外部信任有意义；林信任在林边界默认就做 SID 筛选（除非 TREAT_AS_EXTERNAL 让它按外部信任处理）；
+	// 林内、Kerberos 领域、AAD 信任不适用。「关闭」只在外部（含 TREAT_AS_EXTERNAL 的林信任）缺少该位时才给出，界面据此告警。
+	switch {
+	case t.Kind == "external" || (t.Kind == "forest" && attrs&trustTreatAsExternal != 0):
+		t.SIDFilter = sidFilterOff
+		if attrs&trustQuarantined != 0 {
+			t.SIDFilter = sidFilterOn
+		}
+	case t.Kind == "forest":
+		t.SIDFilter = sidFilterOn
+	default:
+		t.SIDFilter = sidFilterNA
+	}
+	t.AuthTargetValidationOff = attrs&trustNoAuthTargetVal != 0
 	t.SelectiveAuth = attrs&trustCrossOrg != 0
 	t.Created, t.Changed = genTime(first(e, "whenCreated")), genTime(first(e, "whenChanged"))
 	return t

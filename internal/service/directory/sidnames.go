@@ -17,6 +17,10 @@ import (
 const (
 	nameTTL      = 15 * time.Minute
 	resolveBatch = 20 // 每个 OR 过滤器里的项数：过长的过滤器会被部分服务器拒绝
+	// maxResolveSIDs 是一次读取最多向目录查询的不同 SID 数（即最多 maxResolveSIDs/resolveBatch 次查询）：
+	// 描述符里可能有成千上万个不同的 SID，不能让一次读取变成几百次查询。超出的保持为 SID 显示（unresolved），并提示。
+	maxResolveSIDs = 1000
+	domainSIDTTL   = nameTTL
 )
 
 type sidEntry struct {
@@ -29,9 +33,13 @@ type guidEntry struct {
 	at time.Time
 }
 
+// nameCache 是一个域的名称缓存。域 SID 也放在这里：Forget/RecycleAll 会整体丢弃 nameCache，正在进行的查询只会写进已被丢弃的旧对象，
+// 不会把 Forget 之前读到的值写回新缓存。
 type nameCache struct {
-	sids  map[string]sidEntry
-	guids map[string]guidEntry
+	sids    map[string]sidEntry
+	guids   map[string]guidEntry
+	domSID  string
+	domSIDt time.Time
 }
 
 func (s *Service) nameCacheOf(domainID string) *nameCache {
@@ -104,6 +112,11 @@ func (s *Service) resolveSIDs(ctx context.Context, c ldapx.Conn, domainID string
 	}
 	found := map[string]Principal{}
 	failed := 0
+	skipped := 0
+	if len(todo) > maxResolveSIDs {
+		skipped = len(todo) - maxResolveSIDs
+		todo = todo[:maxResolveSIDs]
+	}
 	if base != "" {
 		for i := 0; i < len(todo); i += resolveBatch {
 			end := min(i+resolveBatch, len(todo))
@@ -172,13 +185,21 @@ func (s *Service) resolveSIDs(ctx context.Context, c ldapx.Conn, domainID string
 	if failed > 0 {
 		warn = fmt.Sprintf("%d 个 SID 的名称查询失败，已显示为 SID", failed)
 	}
+	if skipped > 0 {
+		if warn != "" {
+			warn += "；"
+		}
+		warn += fmt.Sprintf("不同的 SID 太多，只解析了前 %d 个，其余 %d 个显示为 SID", maxResolveSIDs, skipped)
+	}
 	return out, warn, nil
 }
 
-// domainSID 取本域的域 SID（默认命名上下文对象的 objectSid），缓存；失败返回空串。
+// domainSID 取本域的域 SID（默认命名上下文对象的 objectSid），缓存 domainSIDTTL；失败返回空串。
 func (s *Service) domainSID(ctx context.Context, c ldapx.Conn, domainID string) string {
 	s.mu.Lock()
-	if v, ok := s.domSIDs[domainID]; ok {
+	nc := s.nameCacheOf(domainID)
+	if nc.domSID != "" && s.now().Sub(nc.domSIDt) < domainSIDTTL {
+		v := nc.domSID
 		s.mu.Unlock()
 		return v
 	}
@@ -195,8 +216,9 @@ func (s *Service) domainSID(ctx context.Context, c ldapx.Conn, domainID string) 
 	if err != nil {
 		return ""
 	}
+	// 写回上面取到的那个 nameCache：期间若发生了 Forget，它已不在 s.names 里，这次写入落在被丢弃的对象上，不会污染新缓存。
 	s.mu.Lock()
-	s.domSIDs[domainID] = sid
+	nc.domSID, nc.domSIDt = sid, s.now()
 	s.mu.Unlock()
 	return sid
 }

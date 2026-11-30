@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -318,10 +320,13 @@ func TestTrustsRequestsNoSecrets(t *testing.T) {
 		t.Fatalf("trusts = %d", len(res.Trusts))
 	}
 	c, o := res.Trusts[0], res.Trusts[1]
+	if c.SIDFilter != "on" {
+		t.Fatalf("林信任在林边界默认做 SID 筛选，不应报「关闭」: %+v", c)
+	}
 	if c.Partner != "corp.example" || c.DirectionName != "bidirectional" || c.TypeName != "uplevel" || c.Kind != "forest" || !c.Transitive || c.SID != "S-1-5-21-9-9-9" {
 		t.Fatalf("林信任解析异常: %+v", c)
 	}
-	if o.DirectionName != "inbound" || o.TypeName != "downlevel" || o.Transitive || !o.SIDFiltering {
+	if o.DirectionName != "inbound" || o.TypeName != "downlevel" || o.Transitive || o.SIDFilter != "on" {
 		t.Fatalf("下层信任解析异常: %+v", o)
 	}
 }
@@ -339,6 +344,9 @@ func TestParseGPLink(t *testing.T) {
 	}
 	if !ls[1].disabled || !ls[1].enforced || ls[1].gpoID != "{AAAAAAAA-0000-0000-0000-000000000001}" {
 		t.Fatalf("link1 %+v", ls[1])
+	}
+	if ls[0].domainDN != "DC=lab,DC=test" || ls[1].domainDN != "DC=lab,DC=test" {
+		t.Fatalf("应解析出 GPO 所在域 DN: %+v", ls)
 	}
 	if ls[2].gpoID != "" || !ls[2].disabled {
 		t.Fatalf("悬空/外域链接应无 gpoID: %+v", ls[2])
@@ -420,5 +428,172 @@ func TestGPOsToleratesMissingWMIContainer(t *testing.T) {
 	})
 	if _, err := e.svc.GPOs(context.Background(), local, "d1"); err != nil {
 		t.Fatalf("缺少 WMI 容器不应报错: %v", err)
+	}
+}
+
+func trustEntry(typ, attrs string) ldapx.Entry {
+	return ldapx.Entry{DN: "CN=p.example,CN=System," + secBase, Attributes: map[string][]string{"name": {"p.example"}, "trustPartner": {"p.example"},
+		"trustDirection": {"3"}, "trustType": {typ}, "trustAttributes": {attrs}}}
+}
+
+func TestShapeTrustSemantics(t *testing.T) {
+	cases := []struct {
+		name, typ, attrs string
+		kind, filter     string
+		transitive       bool
+	}{
+		{"林信任默认筛选", "2", "8", "forest", "on", true},
+		{"林信任按外部处理且无 0x4", "2", "72", "forest", "off", true}, // 0x48
+		{"林信任按外部处理且有 0x4", "2", "76", "forest", "on", true},  // 0x4C
+		{"外部信任无 0x4 → 关闭，且不可传递", "2", "0", "external", "off", false},
+		{"外部信任有 0x4", "2", "4", "external", "on", false},
+		{"下层信任", "1", "0", "external", "off", false},
+		{"林内信任", "2", "32", "within_forest", "n/a", true},
+		{"Kerberos 领域可传递", "3", "0", "realm", "n/a", true},
+		{"Kerberos 领域不可传递", "3", "1", "realm", "n/a", false},
+		{"AAD 信任", "5", "0", "aad", "n/a", false},
+	}
+	for _, c := range cases {
+		tr := shapeTrust(trustEntry(c.typ, c.attrs))
+		if tr.Kind != c.kind || tr.SIDFilter != c.filter || tr.Transitive != c.transitive {
+			t.Errorf("%s: kind=%s filter=%s transitive=%v，期望 %s/%s/%v", c.name, tr.Kind, tr.SIDFilter, tr.Transitive, c.kind, c.filter, c.transitive)
+		}
+	}
+	if tr := shapeTrust(trustEntry("5", "0")); tr.TypeName != "aad" {
+		t.Errorf("type 5 应为 aad: %s", tr.TypeName)
+	}
+	tr := shapeTrust(trustEntry("2", "4096")) // 0x1000
+	if !tr.AuthTargetValidationOff || !contains(tr.AttributeFlags, "DISABLE_AUTH_TARGET_VALIDATION") {
+		t.Errorf("0x1000 应标记不校验认证目标: %+v", tr)
+	}
+	if shapeTrust(trustEntry("2", "8")).AuthTargetValidationOff {
+		t.Error("无 0x1000 不应标记")
+	}
+}
+
+func contains(ss []string, v string) bool {
+	for _, s := range ss {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}
+
+func TestGPOLinkToOtherDomainIsNotMatchedByGUID(t *testing.T) {
+	g1 := "{31B2F340-016D-11D2-945F-00C04FB984F9}" // 默认域策略的 GUID 在每个域都一样
+	pol := "CN=Policies,CN=System," + secBase
+	other := "DC=other,DC=test"
+	e := newSecEnv(t, func(r ldapx.SearchRequest) ([]ldapx.Entry, error) {
+		switch r.BaseDN {
+		case pol:
+			return []ldapx.Entry{{DN: "CN=" + g1 + "," + pol, Attributes: map[string][]string{"name": {g1}, "displayName": {"Default Domain Policy"}, "versionNumber": {"1"}, "flags": {"0"}}}}, nil
+		case secBase:
+			if r.Scope == ldapx.ScopeSub {
+				return []ldapx.Entry{{DN: "OU=Corp," + secBase, Attributes: map[string][]string{"name": {"Corp"}, "objectClass": {"top", "organizationalUnit"},
+					"gPLink": {"[LDAP://cn=" + g1 + ",cn=policies,cn=system," + other + ";0][LDAP://CN=" + g1 + ",CN=Policies,CN=System, " + secBase + ";0]"}}}}, nil
+			}
+		}
+		return nil, nil
+	})
+	res, err := e.svc.GPOs(context.Background(), local, "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Targets) != 1 || len(res.Targets[0].Links) != 2 {
+		t.Fatalf("targets: %+v", res.Targets)
+	}
+	foreign, local1 := res.Targets[0].Links[0], res.Targets[0].Links[1]
+	if !foreign.OtherDomain || foreign.Dangling || foreign.DomainDN != other {
+		t.Fatalf("其他域的链接应标 OtherDomain、不算悬空: %+v", foreign)
+	}
+	if local1.OtherDomain || local1.Dangling {
+		t.Fatalf("本域链接（DN 大小写/空白不同）应匹配本域 GPO: %+v", local1)
+	}
+	if got := len(res.GPOs[0].Links); got != 1 {
+		t.Fatalf("本域 GPO 只应有 1 个链接（跨域错配回归）: %d", got)
+	}
+}
+
+func TestDomainSIDTTLAndForgetRace(t *testing.T) {
+	var calls, block atomic.Int32
+	gate := make(chan struct{})
+	e := newSecEnv(t, func(r ldapx.SearchRequest) ([]ldapx.Entry, error) {
+		if r.BaseDN == secBase && r.Scope == ldapx.ScopeBase {
+			calls.Add(1)
+			if block.Load() == 1 {
+				<-gate
+			}
+			return []ldapx.Entry{{DN: secBase, Attributes: map[string][]string{"objectSid": {domainSIDBytes(t)}}}}, nil
+		}
+		return nil, nil
+	})
+	clock := time.Now()
+	e.svc.now = func() time.Time { return clock }
+	ctx := context.Background()
+	seed := func() { // 直接调用 domainSID 时没有经过 do()，手工放入连接信息（RootDSE）
+		e.svc.mu.Lock()
+		e.svc.infos[poolKey("d1")] = connInfo{root: ldapx.RootDSE{DefaultNamingContext: secBase}}
+		e.svc.mu.Unlock()
+	}
+	seed()
+	if got := e.svc.domainSID(ctx, e.conn, "d1"); got != secDomSID {
+		t.Fatalf("域 SID = %q", got)
+	}
+	e.svc.domainSID(ctx, e.conn, "d1")
+	if calls.Load() != 1 {
+		t.Fatalf("TTL 内应命中缓存: %d 次查询", calls.Load())
+	}
+	clock = clock.Add(domainSIDTTL + time.Second)
+	e.svc.domainSID(ctx, e.conn, "d1")
+	if calls.Load() != 2 {
+		t.Fatalf("过期后应重新查询: %d 次查询", calls.Load())
+	}
+
+	// Forget 与进行中的查询竞态：Forget 之前发起的查询结果不得写回 Forget 之后的缓存。
+	e.svc.Forget("d1")
+	seed()
+	block.Store(1)
+	done := make(chan string)
+	go func() { done <- e.svc.domainSID(ctx, e.conn, "d1") }()
+	for i := 0; i < 200 && calls.Load() < 3; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	e.svc.Forget("d1")
+	close(gate)
+	<-done
+	e.svc.mu.Lock()
+	nc := e.svc.names["d1"]
+	e.svc.mu.Unlock()
+	if nc != nil && nc.domSID != "" {
+		t.Fatalf("Forget 之前发起的查询不应把域 SID 写回新缓存: %+v", nc)
+	}
+}
+
+func TestResolveSIDsCapsTotal(t *testing.T) {
+	e := newSecEnv(t, func(r ldapx.SearchRequest) ([]ldapx.Entry, error) { return nil, nil })
+	var sids []string
+	for i := 0; i < maxResolveSIDs+250; i++ {
+		sids = append(sids, secDomSID+"-"+strconv.Itoa(2000+i))
+	}
+	ctx := context.Background()
+	out, warn, err := e.svc.resolveSIDs(ctx, e.conn, "d1", sids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != len(sids) {
+		t.Fatalf("每个 SID 都应有结果（超出的显示为 SID）: %d/%d", len(out), len(sids))
+	}
+	for _, sid := range sids {
+		if out[sid].SID != sid || out[sid].Kind != "unresolved" {
+			t.Fatalf("%s: %+v", sid, out[sid])
+		}
+	}
+	n := e.conn.count(func(r ldapx.SearchRequest) bool { return strings.Contains(r.Filter, "objectSid=") })
+	if max := maxResolveSIDs / resolveBatch; n > max {
+		t.Fatalf("总查询数 %d 超过上限 %d", n, max)
+	}
+	if !strings.Contains(warn, "250") {
+		t.Fatalf("应提示未解析的数量: %q", warn)
 	}
 }
