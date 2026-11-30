@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/secret"
 )
 
@@ -363,4 +364,77 @@ func wlCode(err error) string {
 		return "ok"
 	}
 	return code(err)
+}
+
+// 证书固定（#60/#68）对真实 Windows 域控：不给 CA、不跳过校验，靠 SPKI pin 单独建立信任；
+// pin 跟主机走（LDAPS 636、GC-SSL 3269、StartTLS 389/3268 共用）；不符时中止握手、不发任何凭据，且 skip_verify 不得放行。
+func TestWinlabCertPin(t *testing.T) {
+	e := requireWinlab(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	info, err := NetDialer{}.FetchCert(ctx, e.ep(TransportLDAPS, 636, false))
+	if err != nil {
+		t.Fatalf("取域控证书失败：%v", err)
+	}
+	if len(info.SPKISHA256) != 64 {
+		t.Fatalf("SPKI 指纹格式不对：%+v", info)
+	}
+	pinEP := func(tr Transport, port int, pins ...string) Endpoint {
+		ep := e.ep(tr, port, false)
+		ep.TLS = TLSOptions{Pins: pins}
+		return ep
+	}
+	stagesOf := func(ep Endpoint) (Conn, []diag.StageResult, error) {
+		c2, cancel2 := context.WithTimeout(context.Background(), 45*time.Second)
+		t.Cleanup(cancel2)
+		var got []diag.StageResult
+		c, err := NetDialer{}.Dial(c2, ep, e.simple(e.user), func(s diag.StageResult) { got = append(got, s) })
+		if c != nil {
+			t.Cleanup(func() { c.Close() })
+		}
+		return c, got, err
+	}
+	reached := func(st []diag.StageResult, s diag.Stage) bool {
+		for _, r := range st {
+			if r.Stage == s {
+				return true
+			}
+		}
+		return false
+	}
+	for _, tc := range []struct {
+		name string
+		tr   Transport
+		port int
+	}{{"ldaps 636", TransportLDAPS, 636}, {"gc-ssl 3269", TransportLDAPS, 3269}, {"starttls 389", TransportStartTLS, 389}, {"starttls gc 3268", TransportStartTLS, 3268}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, st, err := stagesOf(pinEP(tc.tr, tc.port, info.SPKISHA256))
+			if err != nil {
+				t.Fatalf("pin 命中应连接成功（无 CA）：%v %+v", err, st)
+			}
+			if !c.Secure() {
+				t.Fatal("应报告已加密")
+			}
+			bad := pinEP(tc.tr, tc.port, strings.Repeat("0", 64))
+			bad.TLS.SkipVerify = true // 有 pin 时不得放行
+			_, st, err = stagesOf(bad)
+			if wlCode(err) != CodePinMismatch || reached(st, diag.StageBind) {
+				t.Fatalf("错误 pin：应 %s 且未到 bind，得到 %s %v %+v", CodePinMismatch, wlCode(err), err, st)
+			}
+		})
+	}
+	// 对照：没有 pin、没有 CA，同一台服务器因颁发者不受信任而失败。
+	if _, _, err := stagesOf(pinEP(TransportLDAPS, 636)); wlCode(err) != "ldap.tls.unknown_authority" {
+		t.Errorf("无 pin 应 unknown_authority，得到 %s", wlCode(err))
+	}
+	// 错误 pin 时 StartTLS 明文阶段只发一个 StartTLS 扩展请求，之后没有 BindRequest。
+	p := newCountingProxy(t, e.dcAddr+":389")
+	bad := pinEP(TransportStartTLS, 389, strings.Repeat("ab", 32))
+	bad.Addr = p.Addr()
+	if _, _, err := stagesOf(bad); wlCode(err) != CodePinMismatch {
+		t.Fatalf("得到 %s（%v）", wlCode(err), err)
+	}
+	if p.binds.Load() != 0 || p.exts.Load() != 1 {
+		t.Fatalf("StartTLS pin 不符：binds=%d exts=%d（期望 0 / 1）", p.binds.Load(), p.exts.Load())
+	}
 }
