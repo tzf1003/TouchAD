@@ -245,7 +245,7 @@ func (s *Service) toLDAPChanges(in []AttrChange, requireOp bool) ([]ldapx.Change
 func (s *Service) rejectPasswordAttrs(ctx context.Context, actor access.Actor, action, domainID, dn string, names []string) error {
 	var bad []string
 	for _, n := range names {
-		if IsPasswordAttribute(n) && !importAllows(ctx, n) {
+		if IsPasswordAttribute(n) {
 			bad = append(bad, n)
 		}
 	}
@@ -359,7 +359,14 @@ func (s *Service) run(ctx context.Context, actor access.Actor, p *plan) (WriteRe
 		req.Risks, req.RisksEN = p.risk.Risks, p.risk.RisksEN
 	}
 	req.Detail = map[string]any{"dn": p.dn, "changes": p.changes, "extra": p.extra, "risk": riskName(p.risk.High)}
-	req.Covered = importCover(ctx) // LDIF 导入批次已整体确认过的高风险记录不再逐条弹框（仍逐条审计）
+	if cov := importCover(ctx); cov != nil {
+		// LDIF 导入批次已整体确认过的高风险记录不再逐条弹框（仍逐条审计）。但确认只覆盖「预览清单里列出的」高风险：
+		// 执行时写服务判为高风险而预览不是（目录在确认后变化，或对本文件里刚新建的对象改动），拒绝这条并让批次停止。
+		if p.risk.High && !recordHigh(ctx) {
+			return WriteResult{}, errs.Wrap(CodeWriteConflict, "执行时判定为高风险，而预览里不是：目录在预览之后发生了变化，已放弃这一条", errRiskEscalated)
+		}
+		req.Covered = cov
+	}
 	gr, err := s.guard.Check(ctx, req)
 	if err != nil {
 		return WriteResult{}, err

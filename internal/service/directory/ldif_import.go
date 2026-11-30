@@ -28,8 +28,15 @@ const (
 	maxItemLines      = 12   // 单条记录预览的最多行数
 	maxItemLineRunes  = 160  // 预览里单行的最大字符数
 	maxImportFailures = 500  // 结果里最多列出多少条失败明细
-	maxBatchTargets   = 20   // 确认框里列出的 DN 个数
-	childProbePage    = 50   // 删除前探测子对象时看的条数
+	maxBatchTargets   = 20   // 确认框里列出的 DN 个数（高风险的排在前面）
+
+	// MaxHighRiskRecords 是一个批次里允许的高风险记录数上限。确认框必须逐条列出每一条高风险记录
+	// （DN、操作与原因），超过这个数量就无法让操作员真正读完，所以拒绝并要求拆分文件，而不是省略。
+	MaxHighRiskRecords = 30
+	maxAggRisks        = 12  // 确认框里聚合风险项的最多条数（其余合并成一条「另有 N 类」）
+	maxRiskLineRunes   = 560 // 单条风险行的字符数上限（确认框对每条另有 600 的截断，这里先留出余量）
+	maxRiskDNRunes     = 140
+	childProbePage     = 50 // 删除前探测子对象时看的条数
 )
 
 // 记录检查结果。
@@ -63,6 +70,16 @@ type ImportCounts struct {
 	Invalid  int `json:"invalid"`
 	Skipped  int `json:"skipped"`
 	HighRisk int `json:"highRisk"`
+}
+
+// ImportHighRisk 是一条高风险记录（确认框与审计里逐条列出）。
+type ImportHighRisk struct {
+	Index   int      `json:"index"`
+	Line    int      `json:"line"`
+	Type    string   `json:"type"`
+	DN      string   `json:"dn"`
+	Risks   []string `json:"-"`
+	RisksEN []string `json:"-"`
 }
 
 // ImportItem 是预览里的一条记录。Lines 是写出内容的纯文本摘要（敏感值已屏蔽，只当文本显示）。
@@ -100,6 +117,8 @@ type ImportPlan struct {
 	Secure bool `json:"secure"`
 	// Writable：当前不处于只读模式；只读时只能预览。
 	Writable bool `json:"writable"`
+	// HighRiskLimit 是单个批次允许的高风险记录数上限；Counts.HighRisk 超过它时导入会被拒绝（要求拆分文件）。
+	HighRiskLimit int `json:"highRiskLimit"`
 }
 
 // ImportFailure 是一条失败（或未能执行）的记录。
@@ -147,7 +166,9 @@ type ldifVerdict struct {
 type ldifAnalysis struct {
 	plan     ImportPlan
 	verdicts []ldifVerdict
-	targets  []string // 将执行的记录里前若干条的 DN（供确认框）
+	high     []ImportHighRisk // 将执行的高风险记录（全部，按文件顺序）；超过 MaxHighRiskRecords 时导入被拒绝
+	targets  []string         // 将执行的记录里前若干条的 DN：高风险的排前面，再补普通记录（供确认框）
+	plain    []string         // 普通记录的前若干条 DN（用于补满 targets）
 }
 
 var errImportTooLarge = errors.New("ldif: 文件过大")
@@ -176,7 +197,7 @@ func (l *limitReader) Read(p []byte) (int, error) {
 }
 
 func ldifParseErr(err error) error {
-	if errors.Is(err, errImportTooLarge) {
+	if errors.Is(err, errImportTooLarge) || errors.Is(err, ldif.ErrTooLarge) {
 		return errs.New(CodeWriteInvalid, fmt.Sprintf("LDIF 文件超过 %d MiB 上限", MaxImportBytes>>20))
 	}
 	return errs.Wrap(CodeWriteInvalid, "读取 LDIF 文件失败", err)
@@ -313,10 +334,11 @@ func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID 
 		defer rc.Close()
 		fh := sha256.New()
 		lr := &limitReader{r: io.TeeReader(rc, fh), left: MaxImportBytes}
-		p := ldif.NewParser(lr, ldif.DefaultLimits())
+		p := ldif.NewParser(lr, ldif.DefaultLimits()).WithContext(ctx)
 		st := &ldifState{s: s, ctx: ctx, c: c, domainID: domainID, cache: map[string]*ldifEnt{}, deleted: map[string]bool{}, schema: schemaNames}
 		a := &ldifAnalysis{}
 		a.plan.DomainID, a.plan.Secure, a.plan.Writable = domainID, c.Secure(), !ro
+		a.plan.HighRiskLimit = MaxHighRiskRecords
 		agg := map[string]*riskAgg{}
 		var problems, regular []ImportItem
 		pd := sha256.New()
@@ -335,6 +357,7 @@ func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID 
 			}
 			var item ImportItem
 			var v ldifVerdict
+			lastRisk := WriteRisk{}
 			if perr != nil {
 				se, ok := ldif.IsSyntax(perr)
 				if !ok {
@@ -345,6 +368,7 @@ func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID 
 			} else {
 				var risk WriteRisk
 				item, v, risk = st.check(idx, rec, a.plan.Secure)
+				lastRisk = risk
 				for i, r := range risk.Risks {
 					g := agg[r]
 					if g == nil {
@@ -357,8 +381,15 @@ func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID 
 			a.verdicts = append(a.verdicts, v)
 			fmt.Fprintf(pd, "%d|%s|%s|%t|%x\n", idx, v.status, v.typ, v.high, v.hash)
 			countVerdict(&a.plan.Counts, v)
-			if v.status == ImportOK && len(a.targets) < maxBatchTargets {
-				a.targets = append(a.targets, item.DN)
+			if v.status == ImportOK {
+				if v.high {
+					// 高风险全部记录（含原因），不设上限地收集；是否过多由 ImportLDIF 判断并拒绝。
+					hr := ImportHighRisk{Index: idx, Line: item.Line, Type: item.Type, DN: item.DN}
+					hr.Risks, hr.RisksEN = lastRisk.Risks, lastRisk.RisksEN
+					a.high = append(a.high, hr)
+				} else if len(a.plain) < maxBatchTargets {
+					a.plain = append(a.plain, item.DN)
+				}
 			}
 			if v.status == ImportOK {
 				if len(regular) < maxImportItems {
@@ -371,6 +402,15 @@ func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID 
 			} else {
 				a.plan.ItemsTruncated = true
 			}
+		}
+		for _, h := range a.high {
+			a.targets = append(a.targets, h.DN)
+		}
+		for _, dn := range a.plain {
+			if len(a.targets) >= max(maxBatchTargets, len(a.high)) {
+				break
+			}
+			a.targets = append(a.targets, dn)
 		}
 		// 问题记录排前面；正常记录里高风险的排在普通的前面。
 		sort.SliceStable(regular, func(i, j int) bool { return regular[i].HighRisk && !regular[j].HighRisk })
@@ -522,10 +562,6 @@ func (s *Service) importModRDN(ctx context.Context, actor access.Actor, domainID
 		fmt.Sprintf("把 %s 改名为 %s", dn, newRDN), fmt.Sprintf("Rename %s to %s", dn, newRDN), "rename", rec.DeleteOldRDN)
 }
 
-var unicodePwdRisk = WriteRisk{High: true,
-	Risks:   []string{"设置账号口令（unicodePwd）：值不会显示，也不会写入日志与审计"},
-	RisksEN: []string{"Sets an account password (unicodePwd): the value is never displayed, logged or audited"}}
-
 // check 检查一条记录对照目录当前状态（含本文件前面记录的效果）是否可导入，返回预览条目、判定和风险。
 func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, ldifVerdict, WriteRisk) {
 	s := st.s
@@ -569,8 +605,9 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		}
 	}
 	for _, n := range names {
-		if IsPasswordAttribute(n) && !strings.EqualFold(n, "unicodePwd") {
-			return invalid("口令类属性只能经专门的重置口令流程写入：" + n)
+		if IsPasswordAttribute(n) {
+			// 导入一律不写口令类属性（含 unicodePwd）：改口令只能走专门的重置口令流程（#18），这里不开批量旁路。
+			return invalid("LDIF 导入不支持口令类属性（" + clipRunes(cleanText(n), 40) + "）：请在对象上使用专门的重置口令流程")
 		}
 		if st.schema != nil && validateName(n) == nil && !st.schema[strings.ToLower(n)] {
 			return invalid("架构里没有这个属性：" + n)
@@ -578,16 +615,6 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 	}
 	sens := s.sensMap(st.domainID, names)
 	item.Lines = previewLines(rec, sens)
-
-	touchesPwd := false
-	for _, n := range names {
-		if strings.EqualFold(n, "unicodePwd") {
-			touchesPwd = true
-		}
-	}
-	if touchesPwd {
-		risk.merge(unicodePwdRisk)
-	}
 
 	switch rec.Type {
 	case ldif.Add:
@@ -838,22 +865,25 @@ func (s *Service) ImportLDIF(ctx context.Context, actor access.Actor, domainID s
 		return ImportResult{}, errs.New(CodeWriteInvalid, "没有可导入的记录")
 	}
 
-	var risksZH, risksEN []string
-	for _, r := range a.plan.Risks {
-		risksZH = append(risksZH, fmt.Sprintf("%s（%d 条记录）", r.Text, r.Count))
-		risksEN = append(risksEN, fmt.Sprintf("%s (%d records)", r.TextEN, r.Count))
+	if len(a.high) > MaxHighRiskRecords {
+		return ImportResult{}, errs.New(CodeWriteInvalid, fmt.Sprintf("高风险记录有 %d 条，超过单批 %d 条的上限", len(a.high), MaxHighRiskRecords)).
+			WithHint("确认框必须逐条列出每条高风险记录，请把文件拆成更小的几份分别导入")
 	}
+	risksZH, risksEN := batchRisks(a, todo)
 	dist := fmt.Sprintf("新增 %d、修改 %d、删除 %d、改名/移动 %d", c.Add, c.Modify, c.Delete, c.Rename)
 	distEN := fmt.Sprintf("add %d, modify %d, delete %d, rename/move %d", c.Add, c.Modify, c.Delete, c.Rename)
+	highList := make([]map[string]any, 0, len(a.high))
+	for _, h := range a.high {
+		highList = append(highList, map[string]any{"index": h.Index, "line": h.Line, "type": h.Type, "dn": h.DN})
+	}
 	req := s.req(actor, access.ActDirectoryImport, domainID,
 		fmt.Sprintf("导入 LDIF：%d 条记录（%s）", todo, dist), fmt.Sprintf("Import LDIF: %d records (%s)", todo, distEN), "",
 		map[string]any{"records": todo, "total": c.Total, "add": c.Add, "modify": c.Modify, "delete": c.Delete, "rename": c.Rename,
-			"high_risk": c.HighRisk, "invalid": c.Invalid, "skipped": c.Skipped, "skip_invalid": opts.SkipInvalid,
+			"high_risk": c.HighRisk, "high_risk_records": highList, "invalid": c.Invalid, "skipped": c.Skipped, "skip_invalid": opts.SkipInvalid,
 			"continue_on_error": opts.ContinueOnError, "digest": a.plan.Digest, "bytes": a.plan.Bytes})
 	req.Risk = access.RiskHigh
-	req.Risks = append([]string{"批量写入目录：每条记录各自写审计；高风险记录不再逐条弹框，以这次确认为准"}, risksZH...)
-	req.RisksEN = append([]string{"Bulk write: every record is audited on its own; high-risk records are not confirmed one by one — this confirmation covers them"}, risksEN...)
-	req.Targets = a.targets
+	req.Risks, req.RisksEN = risksZH, risksEN
+	req.Targets, req.TargetsTotal = a.targets, todo
 	req.Digest = a.plan.Digest
 	gr, err := s.guard.Check(ctx, req)
 	if err != nil {
@@ -899,7 +929,7 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 		return res
 	}
 	defer rc.Close()
-	p := ldif.NewParser(&limitReader{r: rc, left: MaxImportBytes}, ldif.DefaultLimits())
+	p := ldif.NewParser(&limitReader{r: rc, left: MaxImportBytes}, ldif.DefaultLimits()).WithContext(ctx)
 	for i := 0; i < total; i++ {
 		if err := ctx.Err(); err != nil {
 			stop("已取消")
@@ -912,6 +942,10 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 				res.Skipped++
 				done++
 				continue
+			}
+			if ctx.Err() != nil {
+				stop("已取消")
+				return res
 			}
 			stop("文件在预览之后发生了变化，已中止")
 			return res
@@ -926,16 +960,23 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 			report()
 			continue
 		}
-		wr, err := s.execLDIFRecord(ctx, actor, domainID, rec)
+		wr, err := s.execLDIFRecord(withRecordHigh(ctx, v.high), actor, domainID, rec)
 		done++
 		if err != nil {
 			if errs.Code(err) == CodeWriteExists && rec.Type == ldif.Add {
+				// 预览之后这个对象已存在：按设计跳过，但要在明细里留一笔（计入 Skipped，不是失败）。
 				res.Skipped++
+				addFail(ImportFailure{Index: i + 1, Line: rec.Line, DN: rec.DN, Type: string(rec.Type), Code: errs.Code(err), Message: "对象已存在，已跳过"})
 				report()
 				continue
 			}
 			res.Failed++
-			f := ImportFailure{Index: i + 1, Line: rec.Line, DN: rec.DN, Type: string(rec.Type), Code: errs.Code(err), Message: userMessage(err)}
+			code := errs.Code(err)
+			var dn *access.DeniedError
+			if errors.As(err, &dn) {
+				code = dn.Code
+			}
+			f := ImportFailure{Index: i + 1, Line: rec.Line, DN: rec.DN, Type: string(rec.Type), Code: code, Message: userMessage(err)}
 			addFail(f)
 			report()
 			var de *access.DeniedError
@@ -945,6 +986,10 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 				return res
 			case errors.Is(err, context.Canceled):
 				stop("已取消")
+				return res
+			case errors.Is(err, errRiskEscalated):
+				// 无论是否「出错继续」都必须停：确认只覆盖预览里列出的高风险，目录已在确认后变化。
+				stop(fmt.Sprintf("第 %d 条记录执行时判定为高风险而预览里不是（目录在预览之后变化），已中止", i+1))
 				return res
 			case !opts.ContinueOnError:
 				stop(fmt.Sprintf("第 %d 条记录失败，已按设置停止", i+1))
@@ -989,4 +1034,33 @@ func (s *Service) execLDIFRecord(ctx context.Context, actor access.Actor, domain
 		return s.importModRDN(ctx, actor, domainID, rec)
 	}
 	return WriteResult{}, errs.New(CodeWriteInvalid, "不支持的变更类型")
+}
+
+// batchRisks 生成批次确认框的风险项（中英各一份，条数一致）。顺序：
+// 1) 批量写入说明；2) 总览：记录数、各类操作计数、高风险记录数；3) 聚合的风险原因（最多 maxAggRisks 类，其余合并成一条）；
+// 4) 每条高风险记录一行（操作、DN、原因）——高风险记录一条也不省略，被省略的只会是低风险记录。
+func batchRisks(a *ldifAnalysis, todo int) (zh, en []string) {
+	c := a.plan.Counts
+	zh = append(zh, "批量写入目录：每条记录各自写审计；高风险记录不再逐条弹框，以这次确认为准")
+	en = append(en, "Bulk write: every record is audited on its own; high-risk records are not confirmed one by one — this confirmation covers them")
+	zh = append(zh, fmt.Sprintf("将执行 %d 条记录：新增 %d、修改 %d、删除 %d、改名/移动 %d；其中高风险 %d 条（下面逐条列出），其余 %d 条为普通风险",
+		todo, c.Add, c.Modify, c.Delete, c.Rename, len(a.high), todo-len(a.high)))
+	en = append(en, fmt.Sprintf("%d records will be executed: add %d, modify %d, delete %d, rename/move %d; %d are high-risk (each listed below), the other %d are ordinary",
+		todo, c.Add, c.Modify, c.Delete, c.Rename, len(a.high), todo-len(a.high)))
+	for i, r := range a.plan.Risks {
+		if i == maxAggRisks {
+			zh = append(zh, fmt.Sprintf("另有 %d 类风险原因未在此汇总，见下面逐条高风险记录", len(a.plan.Risks)-maxAggRisks))
+			en = append(en, fmt.Sprintf("%d more risk categories are not summarized here; see the per-record high-risk lines below", len(a.plan.Risks)-maxAggRisks))
+			break
+		}
+		zh = append(zh, fmt.Sprintf("%s（%d 条记录）", r.Text, r.Count))
+		en = append(en, fmt.Sprintf("%s (%d records)", r.TextEN, r.Count))
+	}
+	opZH := map[string]string{"add": "新增", "modify": "修改", "delete": "删除", "modrdn": "改名/移动"}
+	for _, h := range a.high {
+		dn := clipRunes(cleanText(h.DN), maxRiskDNRunes)
+		zh = append(zh, clipRunes(fmt.Sprintf("高风险 #%d（第 %d 行）%s %s：%s", h.Index, h.Line, opZH[h.Type], dn, strings.Join(h.Risks, "；")), maxRiskLineRunes))
+		en = append(en, clipRunes(fmt.Sprintf("High-risk #%d (line %d) %s %s: %s", h.Index, h.Line, h.Type, dn, strings.Join(h.RisksEN, "; ")), maxRiskLineRunes))
+	}
+	return zh, en
 }

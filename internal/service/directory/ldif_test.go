@@ -23,7 +23,7 @@ func ldifSrc(s string) ImportSource {
 func ldifEnv(t *testing.T) *env {
 	t.Helper()
 	e := setup(t, 0)
-	for _, n := range []string{"description", "displayName", "objectClass", "userAccountControl", "member", "unicodePwd", "sAMAccountName", "ou", "mail", "telephoneNumber"} {
+	for _, n := range []string{"description", "displayName", "objectClass", "userAccountControl", "member", "unicodePwd", "userPassword", "sAMAccountName", "ou", "mail", "telephoneNumber"} {
 		e.conn.schema = append(e.conn.schema, ldapx.Entry{DN: "CN=" + n + "," + schemaNC, Attributes: map[string][]string{
 			"lDAPDisplayName": {n}, "attributeID": {"9.9." + n}, "searchFlags": {"0"}, "attributeSyntax": {"2.5.5.12"}, "isSingleValued": {"FALSE"}}})
 	}
@@ -324,33 +324,6 @@ deleteoldrdn: 1
 	}
 	if e.conf.n != 1 {
 		t.Fatalf("批次只确认一次: %d", e.conf.n)
-	}
-}
-
-func TestImportLDIFUnicodePwdValueNeverLogged(t *testing.T) {
-	e := ldifEnv(t)
-	e.withAlice("512")
-	e.writable(t)
-	src := `dn: ` + aliceDN + `
-changetype: modify
-replace: unicodePwd
-unicodePwd:: UwBlAGMAcgBlAHQAMQAhAA==
--
-
-`
-	p := e.previewDigest(t, src)
-	if p.Counts.HighRisk != 1 {
-		t.Fatalf("unicodePwd 应是高风险: %+v", p.Counts)
-	}
-	res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest}, nil)
-	if err != nil || res.Succeeded != 1 {
-		t.Fatalf("res=%+v err=%v", res, err)
-	}
-	for _, r := range e.audits(t) {
-		b := string(r.Detail) + r.TargetID
-		if strings.Contains(b, "UwBlAGMA") || strings.Contains(b, "Secret1") {
-			t.Fatalf("审计泄露口令: %+v", r)
-		}
 	}
 }
 

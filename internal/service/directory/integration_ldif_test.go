@@ -245,7 +245,8 @@ func TestLabLDIFSyntaxErrorLineAndReadOnly(t *testing.T) {
 	}
 }
 
-func TestLabLDIFUnicodePwdNotLogged(t *testing.T) {
+// 评审 D1：导入一律不写口令类属性（含 unicodePwd）。预览即判为无效，不会进入批次，目录里的口令不变。
+func TestLabLDIFRejectsPasswordAttributes(t *testing.T) {
 	lb, ou := newWriteLab(t)
 	ctx := context.Background()
 	op := access.Local("lab")
@@ -257,19 +258,20 @@ func TestLabLDIFUnicodePwdNotLogged(t *testing.T) {
 	const pw = "Sup3r-Secret-Pw!9"
 	l := fmt.Sprintf("dn: %s\nchangetype: modify\nreplace: unicodePwd\nunicodePwd:: %s\n-\n", obj.DN, base64.StdEncoding.EncodeToString(utf16Quoted(pw)))
 	plan, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(l)))
-	if err != nil || plan.Counts.Invalid != 0 || plan.Counts.HighRisk != 1 {
-		t.Fatalf("unicodePwd 应是高风险且可导入: %+v %v items=%+v", plan.Counts, err, plan.Items)
+	if err != nil || plan.Counts.Invalid != 1 || plan.Counts.HighRisk != 0 {
+		t.Fatalf("unicodePwd 应被判为无效: %+v %v items=%+v", plan.Counts, err, plan.Items)
 	}
 	for _, it := range plan.Items {
-		for _, ln := range it.Lines {
+		for _, ln := range append(append([]string{it.Reason}, it.Lines...), it.DN) {
 			if strings.Contains(ln, pw) || strings.Contains(ln, base64.StdEncoding.EncodeToString(utf16Quoted(pw))) {
 				t.Fatalf("预览泄露了口令值: %q", ln)
 			}
 		}
 	}
-	res, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(l)), ImportOptions{PlanDigest: plan.PlanDigest}, nil)
-	if err != nil || res.Succeeded != 1 {
-		t.Fatalf("import: %+v %v", res, err)
+	// 即使强行导入（跳过无效），也没有任何记录被执行。
+	res, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(l)), ImportOptions{PlanDigest: plan.PlanDigest, SkipInvalid: true}, nil)
+	if err == nil && res.Succeeded != 0 {
+		t.Fatalf("口令类属性不应被导入: %+v", res)
 	}
 	rs, _, _ := lb.rec.List(ctx, store.AuditFilter{}, store.Page{Limit: 500})
 	for _, r := range rs {
