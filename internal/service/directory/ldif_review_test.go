@@ -3,6 +3,7 @@ package directory
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -140,6 +141,43 @@ func TestImportLDIFConfirmListsEveryHighRiskRecord(t *testing.T) {
 	}
 	if found != 12 {
 		t.Fatalf("审计判定记录应带 12 个高风险 DN，实际 %d", found)
+	}
+	// 并且每条带自己的风险原因（中英），不只是 DN。
+	checked := 0
+	defer func() {
+		if checked == 0 {
+			t.Error("没有找到带 high_risk_records 的审计记录")
+		}
+	}()
+	for _, r := range e.auditFor(t, access.ActDirectoryImport) {
+		if r.Phase != store.PhaseDecision {
+			continue
+		}
+		var wrap struct {
+			Request struct {
+				High []struct {
+					DN      string   `json:"dn"`
+					Risks   []string `json:"risks"`
+					RisksEN []string `json:"risks_en"`
+				} `json:"high_risk_records"`
+			} `json:"request"`
+		}
+		if err := json.Unmarshal(r.Detail, &wrap); err != nil {
+			t.Fatal(err)
+		}
+		d := wrap.Request
+		if len(d.High) == 0 {
+			continue // 同一动作的另一段审计（结果段）不带清单
+		}
+		if len(d.High) != 12 {
+			t.Fatalf("high_risk_records = %d", len(d.High))
+		}
+		checked++
+		for _, h := range d.High {
+			if len(h.Risks) == 0 || len(h.Risks) != len(h.RisksEN) {
+				t.Fatalf("%s 缺少风险原因: %+v", h.DN, h)
+			}
+		}
 	}
 }
 
@@ -333,5 +371,73 @@ func TestExportLDIFFailsClosedWhenConfidentialSetUnavailable(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "MAYBE-SECRET") || !strings.Contains(buf.String(), "description: ok") {
 		t.Fatalf("应只放行已知无害属性:\n%s", buf.String())
+	}
+}
+
+func TestIsPasswordAttributeCoversCredentialFamilies(t *testing.T) {
+	for _, n := range []string{
+		"unicodePwd", "UNICODEPWD;binary", "userPassword", "clearTextPassword", "msDS-ExecuteScriptPassword", "msDSExecuteScriptPassword",
+		"msPKIAccountCredentials", "msPKI-AccountCredentials", "msPKIDPAPIMasterKeys", "msPKIRoamingTimeStamp", "msPKI-RoamingTimeStamp",
+		"ms-Mcs-AdmPwd", "msLAPS-Password", "msLAPS-EncryptedPassword", "msLAPS-EncryptedPasswordHistory", "msLAPS-EncryptedDSRMPassword", "msLAPS-FuturePassword",
+		"supplementalCredentials", "dBCSPwd", "ntPwdHistory", "lmPwdHistory", "unixUserPassword", "msSFU30Password", "msDS-ManagedPassword",
+		"1.2.840.113556.1.4.90", "OID.1.2.840.113556.1.4.090", "1.2.840.113556.1.4.90;binary", "2.5.4.35",
+	} {
+		if !IsPasswordAttribute(n) {
+			t.Errorf("%q 应被视为口令类属性", n)
+		}
+	}
+	for _, n := range []string{"cn", "description", "pwdLastSet", "lockoutTime", "msPKI-Template-Schema-Version", "mail", "userAccountControl"} {
+		if IsPasswordAttribute(n) {
+			t.Errorf("%q 不应被视为口令类属性", n)
+		}
+	}
+}
+
+// 执行时的风险原因必须是预览里列出（并被确认）的子集：级别相同、原因更多也要拒绝。
+func TestRiskCoveredComparesReasonSetsNotJustLevel(t *testing.T) {
+	var a, b WriteRisk
+	a.add("原因甲", "A")
+	b.add("原因甲", "A")
+	b.add("原因乙", "B")
+	cases := []struct {
+		name     string
+		previewH bool
+		preview  []string
+		exec     WriteRisk
+		want     bool
+	}{
+		{"完全一致", true, []string{"原因甲"}, a, true},
+		{"执行时原因更少", true, []string{"原因甲", "原因乙"}, a, true},
+		{"同为高风险但多出一个原因", true, []string{"原因甲"}, b, false},
+		{"预览非高风险、执行高风险", false, nil, a, false},
+		{"执行非高风险", true, []string{"原因甲"}, WriteRisk{}, true},
+		{"预览非高风险、执行非高风险", false, nil, WriteRisk{}, true},
+	}
+	for _, c := range cases {
+		ctx := withRecordRisk(context.Background(), c.previewH, c.preview)
+		if got := riskCovered(ctx, c.exec); got != c.want {
+			t.Errorf("%s: riskCovered = %v，应为 %v", c.name, got, c.want)
+		}
+	}
+	// 不在导入批次里（没有记录风险上下文）的普通写操作：高风险不被视为已覆盖，由 Guard 自己的确认流程处理。
+	if riskCovered(context.Background(), a) {
+		t.Error("没有预览上下文时高风险不应被视为已覆盖")
+	}
+}
+
+// 数字 OID 写法的口令属性同样不能通过导入写入。
+func TestImportLDIFRejectsPasswordAttributeByOID(t *testing.T) {
+	e := ldifEnv(t)
+	e.withAlice("512")
+	e.writable(t)
+	for _, attr := range []string{"1.2.840.113556.1.4.90", "msPKI-AccountCredentials", "clearTextPassword"} {
+		src := "dn: " + aliceDN + "\nchangetype: modify\nreplace: " + attr + "\n" + attr + ": x\n-\n\n"
+		p := e.previewDigest(t, src)
+		if p.Counts.Invalid != 1 || p.Counts.HighRisk != 0 {
+			t.Fatalf("%s 应为无效记录: %+v", attr, p.Counts)
+		}
+	}
+	if len(e.writes()) != 0 {
+		t.Fatal("不得写入")
 	}
 }

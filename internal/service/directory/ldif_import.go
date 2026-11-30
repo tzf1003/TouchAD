@@ -161,6 +161,7 @@ type ldifVerdict struct {
 	hash   [32]byte
 	status string
 	high   bool
+	risks  []string // 预览时判定的风险原因（中文原文）；执行时写服务算出的原因必须是它的子集
 }
 
 type ldifAnalysis struct {
@@ -379,7 +380,7 @@ func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID 
 				}
 			}
 			a.verdicts = append(a.verdicts, v)
-			fmt.Fprintf(pd, "%d|%s|%s|%t|%x\n", idx, v.status, v.typ, v.high, v.hash)
+			fmt.Fprintf(pd, "%d|%s|%s|%t|%x|%q\n", idx, v.status, v.typ, v.high, v.hash, v.risks)
 			countVerdict(&a.plan.Counts, v)
 			if v.status == ImportOK {
 				if v.high {
@@ -750,7 +751,7 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		return invalid("不支持的变更类型")
 	}
 	if risk.High {
-		item.HighRisk, v.high = true, true
+		item.HighRisk, v.high, v.risks = true, true, append([]string(nil), risk.Risks...)
 	}
 	return item, v, risk
 }
@@ -874,7 +875,7 @@ func (s *Service) ImportLDIF(ctx context.Context, actor access.Actor, domainID s
 	distEN := fmt.Sprintf("add %d, modify %d, delete %d, rename/move %d", c.Add, c.Modify, c.Delete, c.Rename)
 	highList := make([]map[string]any, 0, len(a.high))
 	for _, h := range a.high {
-		highList = append(highList, map[string]any{"index": h.Index, "line": h.Line, "type": h.Type, "dn": h.DN})
+		highList = append(highList, map[string]any{"index": h.Index, "line": h.Line, "type": h.Type, "dn": h.DN, "risks": h.Risks, "risks_en": h.RisksEN})
 	}
 	req := s.req(actor, access.ActDirectoryImport, domainID,
 		fmt.Sprintf("导入 LDIF：%d 条记录（%s）", todo, dist), fmt.Sprintf("Import LDIF: %d records (%s)", todo, distEN), "",
@@ -960,7 +961,7 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 			report()
 			continue
 		}
-		wr, err := s.execLDIFRecord(withRecordHigh(ctx, v.high), actor, domainID, rec)
+		wr, err := s.execLDIFRecord(withRecordRisk(ctx, v.high, v.risks), actor, domainID, rec)
 		done++
 		if err != nil {
 			if errs.Code(err) == CodeWriteExists && rec.Type == ldif.Add {
@@ -989,7 +990,7 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 				return res
 			case errors.Is(err, errRiskEscalated):
 				// 无论是否「出错继续」都必须停：确认只覆盖预览里列出的高风险，目录已在确认后变化。
-				stop(fmt.Sprintf("第 %d 条记录执行时判定为高风险而预览里不是（目录在预览之后变化），已中止", i+1))
+				stop(fmt.Sprintf("第 %d 条记录执行时的风险原因与预览不一致（出现了预览里没有列出的高风险原因，目录在预览之后变化），已中止", i+1))
 				return res
 			case !opts.ContinueOnError:
 				stop(fmt.Sprintf("第 %d 条记录失败，已按设置停止", i+1))

@@ -30,14 +30,38 @@ func withLDIFBatch(ctx context.Context, cover *access.Grant) context.Context {
 	return context.WithValue(ctx, ldifCtxKey{}, &ldifBatch{cover: cover})
 }
 
-// withRecordHigh 记下当前记录在预览里是否被判为高风险（批次确认只覆盖「预览里已列出」的高风险）。
-func withRecordHigh(ctx context.Context, high bool) context.Context {
-	return context.WithValue(ctx, ldifRecKey{}, high)
+// recordRisk 是预览阶段为当前记录判定的风险：是否高风险与风险原因集合。
+type recordRisk struct {
+	high bool
+	set  map[string]bool
 }
 
-func recordHigh(ctx context.Context) bool {
-	h, _ := ctx.Value(ldifRecKey{}).(bool)
-	return h
+// withRecordRisk 记下当前记录在预览里的风险（批次确认只覆盖「预览里已列出」的高风险原因）。
+func withRecordRisk(ctx context.Context, high bool, reasons []string) context.Context {
+	rr := recordRisk{high: high, set: make(map[string]bool, len(reasons))}
+	for _, r := range reasons {
+		rr.set[r] = true
+	}
+	return context.WithValue(ctx, ldifRecKey{}, rr)
+}
+
+// riskCovered 报告执行时算出的风险是否被预览覆盖：执行时的每一条风险原因都必须出现在预览的原因集合里。
+// 只比较级别不够——预览是「高风险（改了 adminCount）」，执行时变成「高风险（改了 adminCount 且目标已是特权组成员）」，
+// 级别相同，操作员确认的却不是后者。
+func riskCovered(ctx context.Context, exec WriteRisk) bool {
+	rr, _ := ctx.Value(ldifRecKey{}).(recordRisk)
+	if !exec.High {
+		return true
+	}
+	if !rr.high {
+		return false
+	}
+	for _, r := range exec.Risks {
+		if !rr.set[r] {
+			return false
+		}
+	}
+	return true
 }
 
 func importCover(ctx context.Context) *access.Grant {
