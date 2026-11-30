@@ -10,6 +10,7 @@ import { Audit } from "@/pages/Audit";
 import { Credentials } from "@/pages/Credentials";
 import { Domains } from "@/pages/Domains";
 import { Overview } from "@/pages/Overview";
+import { GroupPolicies } from "@/pages/GroupPolicies";
 import { LdapExplorer } from "@/pages/LdapExplorer";
 import { Settings } from "@/pages/Settings";
 import { PlaceholderPage } from "@/pages/PlaceholderPage";
@@ -20,6 +21,7 @@ const IMPLEMENTED: Record<string, React.ReactNode> = {
   "/domains": <Domains />,
   "/credentials": <Credentials />,
   "/ldap-explorer": <LdapExplorer />,
+  "/group-policies": <GroupPolicies />,
   "/audit-logs": <Audit />,
   "/settings": <Settings />,
 };

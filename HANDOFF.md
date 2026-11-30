@@ -14,6 +14,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | `claude/phase2-ldap-explorer` | #16 的 PR（base = `claude/phase2-directory-read`） | `DirectoryService` IPC（Children/Search/Entry/ValidateFilter/RevealSecret/保存查询…）、`saved_queries` 迁移与 `service/directory.Queries`、LDAP 浏览器页面（懒加载目录树、分页结果、属性面板、保存查询、CSV/LDIF 导出） | 草稿；#15 合并后需改 base 为 `master` |
 | `claude/arch-design-followups` | #61（Closes #59） | 文档：证书固定设计、审批人约束默认值、`design/` 目录、负责人已定事项；并按已合并的 Phase 1 实现核对三份文档 | 草稿，已交叉评审（无阻塞项），已 rebase 到 Phase 1 合并后的 `master`；新 head 需重新评审后由协调者安排合并 |
 | `claude/pin-hardening` | #67（Closes #67） | 证书固定加固：主机名规范化匹配 pin、`Test`/`TestDraft` pin 范围一致、pin 写入改为 CAS（`SetTLSPins(expect, pins)`）、刷新落在持有 pin 的域并补英文审计摘要、确认框风险项 sanitize 注释 | 草稿 PR，待交叉评审 |
+| `claude/phase2-trust-acl-gpo` | #20 的 PR | `protocol/secdesc`（自相对安全描述符/SDDL 解析、权限 GUID 名称表）、`ldapx` 的 `SDFlags` 控件、`service/directory` 的 `ACL`/`Trusts`/`GPOs`（SID/GUID 名称解析与缓存、`directory.read_acl` 敏感读取）、`DirectoryService` IPC、Group Policies 页、LDAP Explorer 的 ACL 标签页、Domains 的信任关系面板 | 草稿；Samba 集成测试覆盖 ACL（与 `samba-tool dsacl get` 逐字对比）与 GPO；**Samba 不允许经 LDAP 创建 trustedDomain，信任关系的真实对象解析只靠单测（及 winlab，未跑）**；SYSVOL 内容留给 #32 |
 
 ## Phase 1 遗留（未完成）
 

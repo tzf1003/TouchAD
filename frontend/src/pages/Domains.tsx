@@ -5,6 +5,7 @@ import { Channel } from "mygo-runtime";
 import { DeleteButton } from "@/components/DeleteButton";
 import { ErrorState } from "@/components/ErrorState";
 import { Notice } from "@/components/Notice";
+import { TrustPanel } from "@/components/TrustPanel";
 import { PinFromDiagnostics, PinMismatchCard, PinPanel } from "@/components/PinPanel";
 import { StageList } from "@/components/StageList";
 import { Badge } from "@/components/ui/badge";
@@ -346,6 +347,7 @@ export function Domains() {
               {d.tlsSkipVerify ? <Notice tone="warning">{t("domains.warn.skipVerify")}</Notice> : null}
               {d.tlsPins.some((p) => p.expiry !== "ok") ? <Notice tone="warning">{t("pin.expiry.warn")}</Notice> : null}
               <PinPanel domain={d} onError={setOpError} onNotice={setOpNotice} />
+              <TrustPanel domainId={d.id} />
               {testing?.id === d.id ? <TestPanel stages={testing.stages} result={testing.result} running={testing.running} domain={d} /> : null}
             </CardContent>
           </Card>

@@ -9,6 +9,7 @@ import { useI18n } from "@/i18n";
 import { download, toLdif } from "@/lib/export";
 import { toAppError, type AppError } from "@/lib/errors";
 import { DirectoryService, type AttrDTO, type ValueDTO } from "@/mygo";
+import { AclPanel } from "./AclPanel";
 import { className, entryName } from "./helpers";
 
 function Flags({ v }: { v: ValueDTO }) {
@@ -105,6 +106,7 @@ export function EntryPanel({ domainId, dn, onError }: { domainId: string; dn: st
   const { t } = useI18n();
   const [decoded, setDecoded] = useState(true);
   const [q, setQ] = useState("");
+  const [tab, setTab] = useState<"attrs" | "acl">("attrs");
   // 注意：条目里的机密值始终是遮蔽标记；明文不经过这个查询，因此不会被 TanStack Query 缓存。
   const entry = useQuery({
     queryKey: ["ldap-entry", domainId, dn],
@@ -153,6 +155,15 @@ export function EntryPanel({ domainId, dn, onError }: { domainId: string; dn: st
           </Button>
         </div>
         <div className="break-all font-mono text-[11px] text-muted-foreground">{e.dn}</div>
+        <div className="flex gap-1" role="tablist">
+          <Button role="tab" aria-selected={tab === "attrs"} variant={tab === "attrs" ? "default" : "outline"} size="sm" onClick={() => setTab("attrs")}>
+            {t("ldap.tab.attributes")}
+          </Button>
+          <Button role="tab" aria-selected={tab === "acl"} variant={tab === "acl" ? "default" : "outline"} size="sm" onClick={() => setTab("acl")}>
+            {t("ldap.tab.acl")}
+          </Button>
+        </div>
+        {tab === "attrs" ? (
         <div className="flex items-center gap-2">
           <TextInput aria-label={t("ldap.entry.search")} placeholder={t("ldap.entry.search")} value={q} onChange={(ev) => setQ(ev.target.value)} className="h-8" />
           <Button variant={decoded ? "default" : "outline"} size="sm" onClick={() => setDecoded(true)}>
@@ -162,7 +173,11 @@ export function EntryPanel({ domainId, dn, onError }: { domainId: string; dn: st
             {t("ldap.entry.raw")}
           </Button>
         </div>
+        ) : null}
       </div>
+      {tab === "acl" ? (
+        <AclPanel domainId={domainId} dn={dn} />
+      ) : (
       <div className="min-h-0 flex-1 overflow-y-auto">
         <table className="w-full text-left text-sm">
           <thead className="sticky top-0 bg-background text-xs text-muted-foreground">
@@ -195,6 +210,7 @@ export function EntryPanel({ domainId, dn, onError }: { domainId: string; dn: st
           </tbody>
         </table>
       </div>
+      )}
     </div>
   );
 }

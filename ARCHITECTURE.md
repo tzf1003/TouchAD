@@ -427,7 +427,7 @@ type StageResult struct {
 | `DomainService` | P1 | `List()`、`Get(id)`、`Create(input)`、`Update(id, input)`、`Delete(id)`、`Discover(input, diag)`、`Test(id, diag)`、`TestDraft(input, diag)`；P2：`PinCertificate(id, host, mode)`（mode：`replace` 只留新钥 | `add` 加为备用）、`UnpinCertificate(id, host, spkiSha256)`（空 = 该主机全部） | 域连接 CRUD、RootDSE 自动识别、分阶段连接测试（`diag` 为 `*Channel[StageResult]`）；`Create`/`Update` 中的安全降级字段（关闭域只读、`tls_skip_verify`、`allow_plaintext_bind`）按高风险处理；证书 pin 只能经 `PinCertificate`/`UnpinCertificate` 设置（高风险，§6.1） |
 | `CredentialService` | P1 基础 / P5 完整 | `List()`、`Create(input)`、`Update(id, input)`、`Delete(id)`；P5：`Rotate`、范围与过期 | 永不返回明文 |
 | `AuditService` | P1 查询 / P5 导出 | `List(filter, offset, limit)`、`Verify()`（校验哈希链，断链时给出序号）；P5（#42）：`Export(filter)` | 查询本身不写审计，校验会留痕 |
-| `DirectoryService` | P2 | `Children`、`Entry`、`Search(…, out)`、`AddEntry`、`ModifyEntry`、`DeleteEntry`、`MoveEntry`、`ExportLDIF`、`ImportLDIF`、`Trusts`、`ACL(dn)`、`GPOs()`、`SavedQueries`、`RevealSecret(dn, attr)` | 写操作必经 Guard 与审计；敏感属性默认遮蔽，查看经 Guard（§8.3） |
+| `DirectoryService` | P2 | `Children`、`Entry`、`Search(…, out)`、`AddEntry`、`ModifyEntry`、`DeleteEntry`、`MoveEntry`、`ExportLDIF`、`ImportLDIF`、`Trusts(domainId)`、`ACL(domainId, dn)`、`GPOs(domainId)`（#20，只读已实现；ACL 为敏感读取动作 `directory.read_acl`，MCP 暂不暴露）、`SavedQueries`、`RevealSecret(dn, attr)` | 写操作必经 Guard 与审计；敏感属性默认遮蔽，查看经 Guard（§8.3） |
 | `UserService` / `ComputerService` / `GroupService` / `OUService` | P2 | `List`、`Get`、`Create`、`Update`、`Delete`、启停、重置密码、成员管理、移动 | 基于目录服务的类型化视图；重置/修改密码仅限加密连接（§6.1） |
 | `AssetService` | P3 | `List(filter)`、`Get`、`Sync(domainId, progress)`、`Import/Export`、`SetAuthorized`、`SetTags`、`SetNote`、`SetFavorite`、`Probe(ids, out)` | 区分 LDAP 计算机对象与实测在线设备；`Probe` 是手动探测，定时探测由服务内部调度（§6.4） |
 | `RemoteService` | P3/P4 | `Connect`、`Disconnect`、`Exec(…, out)`、`OpenTerminal(sessionId, opts, out)`、`TerminalWrite(termId, data)`、`TerminalResize(termId, cols, rows)`、`CloseTerminal(termId)`、`SystemInfo`、`Processes`、`Services`、`EventLogs`、`Files.*`、`Network`、`Disks` | 仅授权清单内设备 |
@@ -608,7 +608,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 属性查看与编辑 | `service/directory` | 2 | #16 #17 |
 | LDAP Filter 查询 | `service/directory` | 2 | #16 |
 | LDIF 导入导出 | `service/directory` | 2 | #19 |
-| 信任关系、ACL 查看、GPO 查看 | `service/directory`；GPO 内容经 `smbx` | 2；4（SYSVOL 内容） | #20 #32 |
+| 信任关系、ACL 查看、GPO 查看 | `service/directory`（LDAP 元数据，#20 已实现，只读）；`protocol/secdesc`（安全描述符解析）；GPO 的 SYSVOL 内容经 `smbx`（未做） | 2；4（SYSVOL 内容） | #20 #32 |
 | 写操作权限检查 + 审计 | `access`、`audit` | 1（骨架）；2 | #6 #17 |
 | **资产台账** | | | |
 | 主机名、FQDN、IP、所属域、OU、OS、版本、最近登录、标签、备注 | `service/asset`、`store` | 3 | #24 |
