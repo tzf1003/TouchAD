@@ -223,10 +223,23 @@ func (gr *Grant) Finish(ctx context.Context, opErr error, detail any) error {
 		return opErr
 	}
 	if derr != nil {
-		return fmt.Errorf("access: 操作已生效，但结果记录写入审计失败: %w", derr)
+		return &AuditOutcomeError{Cause: derr}
 	}
 	return nil
 }
+
+// CodeAuditOutcomeFailed：动作已经执行成功，但结果审计没能写入。调用方应把它当作「已生效 + 审计不完整」处理，
+// 而不是「失败」：界面须明确告诉用户写入已执行，避免重复提交。
+const CodeAuditOutcomeFailed = "access.audit_outcome_failed"
+
+// AuditOutcomeError 是 Finish 在动作成功、结果审计写失败时返回的结构化错误。
+type AuditOutcomeError struct{ Cause error }
+
+func (e *AuditOutcomeError) Error() string {
+	return fmt.Sprintf("access: 操作已生效，但结果记录写入审计失败: %v", e.Cause)
+}
+func (e *AuditOutcomeError) Unwrap() error     { return e.Cause }
+func (e *AuditOutcomeError) ErrorCode() string { return CodeAuditOutcomeFailed }
 
 // Done 写结果记录（phase=outcome）：err==nil 记 ok，否则记 error（错误文本脱敏）。可多次调用，只记一次。
 // 返回审计写入错误（调用方应记录日志，但不应因此回滚已完成的动作）。
@@ -332,24 +345,12 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 		return deny("access.unknown_action", "未注册的操作："+req.Action)
 	}
 
-	// 1. 只读模式
-	if spec.Write && !spec.ExemptGlobalReadOnly {
-		ro, err := g.GlobalReadOnly(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("access: 读取只读模式失败: %w", err)
-		}
-		if ro {
-			return deny("access.read_only", "全局只读模式已开启，写类操作被拒绝")
-		}
-	}
-	if spec.Write && spec.Target && req.DomainID != "" {
-		d, err := g.st.Domains().Get(ctx, req.DomainID)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return nil, fmt.Errorf("access: 读取域只读标记失败: %w", err)
-		}
-		if err == nil && d.ReadOnly {
-			return deny("access.domain_read_only", "该域为只读，写类操作被拒绝")
-		}
+	// 1. 只读模式（确认框之后还会再判一次：确认框没有超时，挂着期间写模式可能已到期或被切回只读）
+	readOnlyCode := func() (string, string, error) { return g.readOnlyDenial(ctx, spec, req.DomainID) }
+	if code, reason, err := readOnlyCode(); err != nil {
+		return nil, err
+	} else if code != "" {
+		return deny(code, reason)
 	}
 	// 2、3. 范围与 RBAC
 	if ok, reason := g.policy.Allow(req, spec); !ok {
@@ -386,6 +387,12 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 		if !ok {
 			return deny("access.confirm_declined", "操作员取消了高风险操作")
 		}
+		// 确认之后、判定审计与实际执行之前再判一次只读：确认框期间写模式到期（或被手动切回只读）不得被绕过。
+		if code, reason, err := readOnlyCode(); err != nil {
+			return nil, err
+		} else if code != "" {
+			return deny(code, reason+"（确认期间状态已变化，操作未执行）")
+		}
 	}
 	// 5. 审计（判定记录）
 	if gr.audited {
@@ -401,6 +408,46 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 		}
 	}
 	return gr, nil
+}
+
+// readOnlyDenial 判定全局只读与域只读：返回非空 code 表示应拒绝。
+func (g *Guard) readOnlyDenial(ctx context.Context, spec ActionSpec, domainID string) (code, reason string, err error) {
+	if spec.Write && !spec.ExemptGlobalReadOnly {
+		ro, err := g.GlobalReadOnly(ctx)
+		if err != nil {
+			return "", "", fmt.Errorf("access: 读取只读模式失败: %w", err)
+		}
+		if ro {
+			return "access.read_only", "全局只读模式已开启，写类操作被拒绝", nil
+		}
+	}
+	if spec.Write && spec.Target && domainID != "" {
+		d, err := g.st.Domains().Get(ctx, domainID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", "", fmt.Errorf("access: 读取域只读标记失败: %w", err)
+		}
+		if err == nil && d.ReadOnly {
+			return "access.domain_read_only", "该域为只读，写类操作被拒绝", nil
+		}
+	}
+	return "", "", nil
+}
+
+// StillWritable 在实际执行写入前最后一次复核只读状态（Check 之后可能经过确认框、建连等耗时步骤）。
+// 不写审计：调用方把错误交给 Grant.Finish，记入结果审计。
+func (g *Guard) StillWritable(ctx context.Context, action, domainID string) error {
+	spec, ok := g.actions[action]
+	if !ok {
+		return &DeniedError{Action: action, Code: "access.unknown_action", Reason: "未注册的操作：" + action}
+	}
+	code, reason, err := g.readOnlyDenial(ctx, spec, domainID)
+	if err != nil {
+		return err
+	}
+	if code != "" {
+		return &DeniedError{Action: action, Code: code, Reason: reason + "（执行前复核，操作未执行）"}
+	}
+	return nil
 }
 
 // GlobalReadOnly 报告当前是否处于只读：默认只读（fail closed）；写模式到期即视为只读。
@@ -637,7 +684,11 @@ func (g *Guard) ApplyStartupPolicy(ctx context.Context) (reverted bool, err erro
 	gr, err := g.Check(ctx, Request{Actor: System, Action: ActEnableReadOnly, Summary: "启动时丢弃未到期的写模式，以只读启动", SummaryEN: "Discard the unexpired write window at startup; start read-only",
 		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": true, "reason": "start_read_only"}})
 	if err != nil {
-		return false, err
+		// fail-closed：意图审计写不进去也不能让未到期的写窗口留下来。先落只读，再把审计失败报告出去。
+		if perr := g.persistWriteMode(ctx, false, time.Time{}); perr != nil {
+			return false, fmt.Errorf("%w（并且回到只读也失败: %v）", err, perr)
+		}
+		return true, err
 	}
 	werr := g.persistWriteMode(ctx, false, time.Time{})
 	if derr := gr.Done(ctx, werr, map[string]any{"enabled": true, "reason": "start_read_only"}); derr != nil && werr == nil {

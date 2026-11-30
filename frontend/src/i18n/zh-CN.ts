@@ -242,6 +242,8 @@ export const zhCN = {
   "ldap.write.recursive": "同时删除全部子条目（树删除）",
   "ldap.write.recursiveWarn": "将一次性删除该条目下的整棵子树。确认框会列出受影响的条目数。",
   "ldap.write.confirmNote": "写操作经过权限检查并写入审计；高风险操作由系统确认框二次确认，不在本页面完成。",
+  "ldap.write.auditFailed": "写入已执行，但结果审计没能写入（审计记录不完整）。请勿重复提交；请重新载入条目核对，并联系管理员检查审计存储。",
+  "err.access.audit_outcome_failed": "操作已执行，但结果审计没能写入（审计记录不完整）。请勿重复提交。",
   "ldap.write.declined": "已取消，没有做任何修改。",
   "ldap.write.failed": "写入失败",
   "ldap.write.reload": "重新载入条目",

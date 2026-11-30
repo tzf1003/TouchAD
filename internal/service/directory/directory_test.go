@@ -173,10 +173,14 @@ func (o *fakeOpener) Fingerprint(context.Context, string) (string, error) {
 type confirm struct {
 	answer bool
 	n      int
+	during func() // 非空时在回答前执行：模拟确认框挂着期间状态变化
 }
 
 func (c *confirm) Confirm(context.Context, access.ConfirmRequest) (bool, error) {
 	c.n++
+	if c.during != nil {
+		c.during()
+	}
 	return c.answer, nil
 }
 
@@ -185,6 +189,7 @@ type env struct {
 	svc  *Service
 	op   *fakeOpener
 	rec  *audit.Recorder
+	aud  *flakyAudit
 	conf *confirm
 	conn *fakeConn
 	stat []Status
@@ -209,7 +214,8 @@ func setup(t *testing.T, users int) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	rec := audit.New(db.Audit())
+	flaky := &flakyAudit{AuditRepo: db.Audit()}
+	rec := audit.New(flaky)
 	g := access.NewGuard(db, rec, nil, nil)
 	conf := &confirm{answer: true}
 	g.SetConfirmer(conf)
@@ -233,7 +239,7 @@ func setup(t *testing.T, users int) *env {
 	}
 	clock := time.Now()
 	g.SetClock(func() time.Time { return clock })
-	e := &env{g: g, svc: New(g, op, time.Minute), op: op, rec: rec, conf: conf, conn: conn, adv: func(d time.Duration) { clock = clock.Add(d) }}
+	e := &env{g: g, svc: New(g, op, time.Minute), op: op, rec: rec, aud: flaky, conf: conf, conn: conn, adv: func(d time.Duration) { clock = clock.Add(d) }}
 	e.svc.SetNotify(func(s Status) { e.stat = append(e.stat, s) })
 	t.Cleanup(e.svc.Close)
 	return e
@@ -496,4 +502,20 @@ func TestSearchCancelKeepsConnection(t *testing.T) {
 	if _, err := e.svc.Search(context.Background(), local, SearchRequest{DomainID: "d1"}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// flakyAudit 让指定阶段（decision/outcome）的审计写入失败，用来测「审计写不进去」时的行为。
+type flakyAudit struct {
+	store.AuditRepo
+	failPhase string
+}
+
+func (f *flakyAudit) AppendChained(ctx context.Context, build func(prev *store.AuditRecord) (store.AuditRecord, error)) (store.AuditRecord, error) {
+	return f.AuditRepo.AppendChained(ctx, func(prev *store.AuditRecord) (store.AuditRecord, error) {
+		r, err := build(prev)
+		if err == nil && f.failPhase != "" && r.Phase == f.failPhase {
+			return r, errors.New("audit disk full")
+		}
+		return r, err
+	})
 }

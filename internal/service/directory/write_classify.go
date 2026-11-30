@@ -47,8 +47,10 @@ var uacDanger = []struct {
 	{0x1000000, "TRUSTED_TO_AUTH_FOR_DELEGATION：协议转换委派", "TRUSTED_TO_AUTH_FOR_DELEGATION: protocol-transition delegation"},
 }
 
-// privilegedRIDs 是特权组的 RID（Domain/Enterprise/Schema Admins、Administrators、各类 Operators、Group Policy Creator Owners 等）。
-var privilegedRIDs = map[uint32]bool{512: true, 516: true, 518: true, 519: true, 520: true, 526: true, 527: true, 544: true, 548: true, 549: true, 550: true, 551: true, 552: true}
+// privilegedRIDs 是特权组的 RID（Domain/Enterprise/Schema Admins、Administrators、各类 Operators、Group Policy Creator Owners、Cert Publishers 等）。
+// 局限：只认「众所周知的 RID」与 adminCount=1。新近嵌套进特权组的组要等 SDProp（默认 60 分钟）补上 adminCount 才被识别；
+// DnsAdmins 之类 RID 不固定的组也识别不出来——这类组的成员变更按普通写处理，使用者需自行留意。
+var privilegedRIDs = map[uint32]bool{512: true, 516: true, 517: true, 518: true, 519: true, 520: true, 526: true, 527: true, 544: true, 548: true, 549: true, 550: true, 551: true, 552: true}
 
 // highRiskAttrs 是写入即视为高风险的属性（小写基名）→ 一句话原因（中, 英）。
 var highRiskAttrs = map[string][2]string{
@@ -66,6 +68,19 @@ var highRiskAttrs = map[string][2]string{
 	"serviceprincipalname":          {"servicePrincipalName：改变服务主体（Kerberos 服务身份）", "servicePrincipalName: changes the Kerberos service identity"},
 	"msds-supportedencryptiontypes": {"msDS-SupportedEncryptionTypes：改变允许的 Kerberos 加密类型", "msDS-SupportedEncryptionTypes: changes allowed Kerberos encryption types"},
 	"scriptpath":                    {"scriptPath：登录脚本，会在用户登录时执行", "scriptPath: logon script executed at user logon"},
+	"gpcfilesyspath":                {"gPCFileSysPath：改变 GPO 的 SYSVOL 路径（可劫持组策略内容）", "gPCFileSysPath: changes the GPO's SYSVOL path (can hijack Group Policy content)"},
+	"dnshostname":                   {"dNSHostName：改变计算机的 DNS 主机名（证书/Kerberos 冒充风险）", "dNSHostName: changes the computer's DNS host name (certificate/Kerberos impersonation risk)"},
+	"msds-groupmsamembership":       {"msDS-GroupMSAMembership：决定谁能取回 gMSA 口令", "msDS-GroupMSAMembership: controls who can retrieve the gMSA password"},
+	"grouptype":                     {"groupType：改变组的类型与作用域（安全组/通讯组）", "groupType: changes the group's type and scope (security/distribution)"},
+	"msds-hostserviceaccount":       {"msDS-HostServiceAccount：把服务账户关联到主机", "msDS-HostServiceAccount: associates a service account with the host"},
+	"userparameters":                {"userParameters：旧式用户参数（终端服务等）", "userParameters: legacy user parameters (Terminal Services etc.)"},
+	"profilepath":                   {"profilePath：用户配置文件路径（UNC 路径劫持）", "profilePath: user profile path (UNC path hijacking)"},
+	"homedirectory":                 {"homeDirectory：用户主目录路径（UNC 路径劫持）", "homeDirectory: user home directory path (UNC path hijacking)"},
+}
+
+// highRiskOnModify 是只在「修改已有对象」时算高风险的属性：新建用户时设置它们是常规操作，不必每次都弹框。
+var highRiskOnModify = map[string][2]string{
+	"userprincipalname": {"userPrincipalName：改变已有账户的登录名（证书映射冒充风险）", "userPrincipalName: changes an existing account's logon name (certificate-mapping impersonation risk)"},
 }
 
 // structuralClasses 是「容器类」对象：移动/改名会影响其下全部对象的路径与组策略范围。
@@ -158,6 +173,9 @@ func classifyChanges(pre ldapx.Entry, changes []ldapx.Change, sensitive map[stri
 		if why, ok := highRiskAttrs[k]; ok && why[0] != "" {
 			r.add(why[0], why[1])
 		}
+		if why, ok := highRiskOnModify[k]; ok && pre.DN != "" {
+			r.add(why[0], why[1])
+		}
 		if sensitive[k] && !IsPasswordAttribute(k) {
 			r.add(fmt.Sprintf("敏感属性 %s 的写入（值不会写入日志与审计）", c.Attr), fmt.Sprintf("Writing sensitive attribute %s (the value is never logged or audited)", c.Attr))
 		}
@@ -184,14 +202,35 @@ func classifyChanges(pre ldapx.Entry, changes []ldapx.Change, sensitive map[stri
 	return r
 }
 
-// classifyStructural 判定目标对象本身（删除/移动/改名）带来的风险。
-func classifyStructural(pre ldapx.Entry) WriteRisk {
+// systemFlags 里「禁止删除/移动/改名」的位（FLAG_DISALLOW_*）。
+const (
+	sysFlagDisallowDelete = 0x80000000
+	sysFlagDisallowRename = 0x20000000
+	sysFlagDisallowMove   = 0x04000000
+)
+
+// 域控计算机账户的 userAccountControl 位（SERVER_TRUST_ACCOUNT、PARTIAL_SECRETS_ACCOUNT=RODC）。
+const uacDomainController = 0x2000 | 0x4000000
+
+// classifyStructural 判定目标对象本身（op = delete/move/rename）带来的风险。
+func classifyStructural(pre ldapx.Entry, op string) WriteRisk {
 	var r WriteRisk
 	if isStructural(pre) {
 		r.add("目标是容器/OU：其下对象的路径与组策略范围会随之改变", "The target is a container/OU: paths and Group Policy scope of everything below it change")
 	}
 	if isPrivileged(pre) {
 		r.add("目标是特权组或受 AdminSDHolder 保护（adminCount=1）的对象", "The target is a privileged group or AdminSDHolder-protected (adminCount=1)")
+	}
+	if u, ok := uacOf(pre.Get("userAccountControl")); ok && u&uacDomainController != 0 {
+		r.add("目标是域控制器的计算机账户：移动/改名/删除会破坏该域控的复制与认证", "The target is a domain controller's computer account: moving/renaming/deleting it breaks that DC's replication and authentication")
+	}
+	if v := pre.Get("systemFlags"); len(v) > 0 {
+		if n, err := strconv.ParseInt(strings.TrimSpace(v[0]), 10, 64); err == nil {
+			f := uint32(n)
+			if (op == "delete" && f&sysFlagDisallowDelete != 0) || (op == "move" && f&sysFlagDisallowMove != 0) || (op == "rename" && f&sysFlagDisallowRename != 0) {
+				r.add("systemFlags 标明该对象禁止此操作（系统对象），服务器通常会拒绝", "systemFlags marks this object as disallowing this operation (a system object); the server will usually refuse")
+			}
+		}
 	}
 	return r
 }

@@ -82,6 +82,20 @@ describe("条目写操作入口", () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith("modify", expect.anything()));
   });
 
+  it("写入已执行但结果审计失败：成功返回并把 auditFailed 交给上层（不是错误，避免重复提交）", async () => {
+    const user = userEvent.setup();
+    m.AccessService!.state!.mockResolvedValue(state(false));
+    m.DirectoryService!.modifyEntry!.mockResolvedValue({ dn: entry.dn, risk: "low", changed: ["description"], auditFailed: true });
+    const onChanged = renderActions();
+    const edit = (await screen.findByRole("button", { name: "编辑属性" })) as HTMLButtonElement;
+    await waitFor(() => expect(edit.disabled).toBe(false));
+    await user.click(edit);
+    await user.type(await screen.findByLabelText("值"), "new");
+    await user.click(screen.getByRole("button", { name: "应用修改" }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith("modify", expect.objectContaining({ auditFailed: true })));
+    expect(m.DirectoryService!.modifyEntry).toHaveBeenCalledTimes(1);
+  });
+
   it("在系统确认框里取消：显示中性提示，不显示错误", async () => {
     const user = userEvent.setup();
     m.AccessService!.state!.mockResolvedValue(state(false));

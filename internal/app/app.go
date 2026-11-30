@@ -117,7 +117,7 @@ func (a *App) Start(ctx context.Context) error {
 	a.Settings.SetNotify(a.onSettingChanged)
 	a.Credentials = credential.New(db, a.Guard, a.Vault)
 	a.Security = security.New(a.Guard)
-	// 以只读启动：在任何服务可用之前先丢弃未到期的写模式（失败只记日志；判定本身按时间计算，不依赖它）。
+	// 以只读启动：在任何服务可用之前先丢弃未到期的写模式（审计写失败时 Guard 也会先落只读再报错，即 fail-closed；这里只记日志）。
 	if reverted, err := a.Security.ApplyStartupPolicy(ctx); err != nil {
 		a.log.Warn("启动时应用「以只读启动」策略失败", "err", redact.String(err.Error()))
 	} else if reverted {

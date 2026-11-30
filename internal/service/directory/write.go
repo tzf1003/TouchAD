@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -110,6 +111,8 @@ type WriteResult struct {
 	Deleted     int      `json:"deleted,omitempty"` // 删除的条目数（含子树；不含「更多」时的精确值见 DeletedMore）
 	WhenChanged string   `json:"whenChanged,omitempty"`
 	USNChanged  string   `json:"usnChanged,omitempty"`
+	// AuditFailed：写入已执行，但结果审计没能写入（审计不完整）。界面须提示「已执行」，不要让用户重复写。
+	AuditFailed bool `json:"auditFailed,omitempty"`
 }
 
 // plan 是一次写入的执行计划：校验、判定风险后交给 run 统一走 Guard/审计/并发检查/执行。
@@ -274,6 +277,20 @@ func (s *Service) checkNotRoot(ctx context.Context, actor access.Actor, domainID
 	return nil
 }
 
+// isNCRoot 报告 dn 是否为某个命名上下文的根；根信息未知时按「是」处理（fail closed，多弹一次确认比漏掉强）。
+func (s *Service) isNCRoot(domainID, dn string) bool {
+	root := s.rootOf(domainID)
+	if root.DefaultNamingContext == "" {
+		return true
+	}
+	for _, p := range append([]string{root.DefaultNamingContext, root.ConfigurationNamingContext, root.SchemaNamingContext, root.RootDomainNamingContext}, root.NamingContexts...) {
+		if p != "" && ldapx.SameDN(dn, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // location 判定目标位置带来的风险：Configuration/Schema 命名上下文里的改动影响整个林。
 func (s *Service) location(domainID, dn string) WriteRisk {
 	var r WriteRisk
@@ -362,6 +379,10 @@ func (s *Service) run(ctx context.Context, actor access.Actor, p *plan) (WriteRe
 				return ce
 			}
 		}
+		// 最后一道闸：Check 之后经过了确认框、建连与读取，期间写模式可能已到期；发出写请求前再复核一次。
+		if e := s.guard.StillWritable(ctx, p.action, p.domainID); e != nil {
+			return e
+		}
 		if e := p.exec(ctx, c); e != nil {
 			return e
 		}
@@ -389,7 +410,15 @@ func (s *Service) run(ctx context.Context, actor access.Actor, p *plan) (WriteRe
 		}
 	}
 	d := map[string]any{"dn": res.DN, "changes": p.changes, "extra": p.extra, "risk": res.Risk}
-	return res, gr.Finish(ctx, err, d)
+	ferr := gr.Finish(ctx, err, d)
+	var ao *access.AuditOutcomeError
+	if errors.As(ferr, &ao) {
+		// 写入已经生效，只是结果审计没写进去：不能当失败返回（用户会重复写），而是带标记交给界面。
+		slog.Warn("directory write applied but outcome audit failed", "action", p.action, "domain", p.domainID)
+		res.AuditFailed = true
+		return res, nil
+	}
+	return res, ferr
 }
 
 func riskName(high bool) string {
@@ -542,6 +571,9 @@ func (s *Service) ModifyEntry(ctx context.Context, actor access.Actor, in Modify
 	sens := s.sensMap(in.DomainID, names)
 	risk := classifyChanges(pre, changes, sens)
 	risk.merge(s.location(in.DomainID, dn))
+	if s.isNCRoot(in.DomainID, dn) {
+		risk.add("目标是命名上下文的根对象：改动会影响整个域/林的策略（如口令/锁定策略、MachineAccountQuota）", "The target is a naming-context root object: changes affect domain/forest-wide policy (password/lockout policy, MachineAccountQuota)")
+	}
 	touched := make([]string, 0, len(names))
 	for _, n := range names {
 		if !sens[attrKey(n)] {
@@ -706,7 +738,7 @@ func (s *Service) DeleteEntry(ctx context.Context, actor access.Actor, in Delete
 	}); err != nil {
 		return WriteResult{}, err
 	}
-	risk := classifyStructural(pre)
+	risk := classifyStructural(pre, "delete")
 	risk.merge(s.location(in.DomainID, dn))
 	risk.add("删除后无法撤销（除非域已启用回收站并由管理员恢复）", "Deletion cannot be undone (unless the AD Recycle Bin is enabled and an admin restores it)")
 	p := &plan{action: access.ActDirectoryDelete, domainID: in.DomainID, dn: dn, pre: pre, exists: true, expect: in.Expect,
@@ -804,7 +836,7 @@ func (s *Service) relocate(ctx context.Context, actor access.Actor, action, doma
 	if err := s.conflict(pre, pre, ex); err != nil {
 		return WriteResult{}, err
 	}
-	risk := classifyStructural(pre)
+	risk := classifyStructural(pre, kind)
 	risk.merge(s.location(domainID, dn))
 	risk.merge(s.location(domainID, newDN))
 	return s.run(ctx, actor, &plan{

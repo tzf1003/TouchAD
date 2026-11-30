@@ -461,6 +461,8 @@ export interface WriteResultDTO {
   deleted?: number;
   whenChanged?: string;
   usnChanged?: string;
+  /** 写入已执行但结果审计写入失败 */
+  auditFailed?: boolean;
 }
 
 // ---- Services ----

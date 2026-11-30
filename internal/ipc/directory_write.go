@@ -72,6 +72,7 @@ type WriteResultDTO struct {
 	Deleted     int      `json:"deleted,omitempty"`
 	WhenChanged string   `json:"whenChanged,omitempty"`
 	USNChanged  string   `json:"usnChanged,omitempty"`
+	AuditFailed bool     `json:"auditFailed,omitempty"` // 写入已执行但结果审计写入失败
 }
 
 func toExpect(e ExpectDTO) directory.Expect {
@@ -87,7 +88,7 @@ func toChanges(in []AttrChangeDTO) []directory.AttrChange {
 }
 
 func toWriteResult(r directory.WriteResult) WriteResultDTO {
-	return WriteResultDTO{DN: r.DN, Risk: r.Risk, Changed: r.Changed, Deleted: r.Deleted, WhenChanged: r.WhenChanged, USNChanged: r.USNChanged}
+	return WriteResultDTO{DN: r.DN, Risk: r.Risk, Changed: r.Changed, Deleted: r.Deleted, WhenChanged: r.WhenChanged, USNChanged: r.USNChanged, AuditFailed: r.AuditFailed}
 }
 
 // ModifyEntry 修改条目属性（写操作：Guard、审计、写模式；高风险修改会弹系统原生确认框）。

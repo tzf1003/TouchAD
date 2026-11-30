@@ -134,6 +134,8 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
   const saved = useQuery({ queryKey: ["ldap-queries", domainId], queryFn: () => DirectoryService.listQueries(domainId), enabled: !!domainId });
   const [qname, setQname] = useState("");
   const [msg, setMsg] = useState("");
+  // 写入已执行但结果审计没写进去：不是「失败」，要明确告诉用户，免得重复提交。
+  const [auditNotice, setAuditNotice] = useState(false);
   const save = useMutation({
     mutationFn: () => DirectoryService.saveQuery({ id: "", domainId, name: qname.trim(), baseDn: base, scope, filter, attributes: attrs }),
     onSuccess: (q) => {
@@ -189,6 +191,11 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
 
       {connect.error ? <ErrorState error={toAppError(connect.error)} /> : null}
       {err ? <ErrorState error={err} title={t("common.opFailed")} /> : null}
+      {auditNotice ? (
+        <p role="alert" className="text-sm text-danger">
+          {t("ldap.write.auditFailed")}
+        </p>
+      ) : null}
 
       <div className="space-y-2 rounded-lg border p-3">
         <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
@@ -346,6 +353,7 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
             onError={onError}
             onChanged={(kind, r) => {
               setEpoch((n) => n + 1);
+              setAuditNotice(!!r.auditFailed);
               if (kind === "delete") setSelected(parentDn(selected));
               else if (kind === "rename" || kind === "move") setSelected(r.dn);
             }}

@@ -241,6 +241,8 @@ export const en: Record<MessageKey, string> = {
   "ldap.write.recursive": "Also delete all child entries (tree delete)",
   "ldap.write.recursiveWarn": "Deletes the whole subtree under this entry in one request. The confirmation dialog lists how many entries are affected.",
   "ldap.write.confirmNote": "Writes are permission-checked and audited; high-risk actions are confirmed in a native dialog, never on this page.",
+  "ldap.write.auditFailed": "The write was applied, but its outcome could not be recorded in the audit log (the audit trail is incomplete). Do not submit it again — reload the entry to verify, and ask an administrator to check audit storage.",
+  "err.access.audit_outcome_failed": "The action was applied, but its outcome could not be recorded in the audit log. Do not repeat it.",
   "ldap.write.declined": "Cancelled; nothing was changed.",
   "ldap.write.failed": "Write failed",
   "ldap.write.reload": "Reload entry",

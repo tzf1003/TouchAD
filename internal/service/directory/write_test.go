@@ -91,6 +91,27 @@ func TestWriteDeniedAfterWriteModeExpires(t *testing.T) {
 	}
 }
 
+// 高风险写的确认框挂着期间写模式到期：确认后不得写入（复现评审 B1 的时序）。
+func TestWriteModeExpiresWhileConfirmDialogOpenWritesNothing(t *testing.T) {
+	e := setup(t, 0)
+	e.withAlice("512")
+	e.writable(t)
+	e.conf.during = func() { e.adv(access.DefaultWriteWindow + time.Hour) }
+	_, err := e.svc.ModifyEntry(context.Background(), local, ModifyRequest{DomainID: "d1", DN: aliceDN, Changes: []AttrChange{{Op: OpReplace, Attr: "userAccountControl", Values: []string{"514"}}}})
+	wantCode(t, err, "access.read_only")
+	if e.conf.n != 1 {
+		t.Fatalf("应弹出一次确认框: %d", e.conf.n)
+	}
+	if w := e.writes(); len(w) != 0 {
+		t.Fatalf("确认期间写模式到期后不得写入: %v", w)
+	}
+	for _, r := range e.auditFor(t, access.ActDirectoryModify) {
+		if r.Result == store.ResultAllowed {
+			t.Fatalf("不应有放行判定记录: %+v", r)
+		}
+	}
+}
+
 func TestModifyLowRiskTwoPhaseAudit(t *testing.T) {
 	e := setup(t, 0)
 	e.withAlice("512")
@@ -218,5 +239,29 @@ func TestAuditNeverContainsSensitiveValues(t *testing.T) {
 	}
 	if e.conf.n != 1 {
 		t.Fatalf("写敏感属性应视为高风险并确认一次: %d", e.conf.n)
+	}
+}
+
+// 意图审计写不进去：不得写入（先记账后动手）。
+func TestIntentAuditFailureWritesNothing(t *testing.T) {
+	e := setup(t, 0)
+	e.withAlice("512")
+	e.writable(t)
+	e.aud.failPhase = store.PhaseDecision
+	_, err := e.svc.ModifyEntry(context.Background(), local, ModifyRequest{DomainID: "d1", DN: aliceDN, Changes: setDesc("new")})
+	if err == nil || len(e.writes()) != 0 {
+		t.Fatalf("意图审计失败必须拒绝且不写入: err=%v writes=%v", err, e.writes())
+	}
+}
+
+// 结果审计写不进去：写入已生效，返回成功并带 AuditFailed，不能让用户以为失败而重复写。
+func TestOutcomeAuditFailureReportsAppliedWithFlag(t *testing.T) {
+	e := setup(t, 0)
+	e.withAlice("512")
+	e.writable(t)
+	e.aud.failPhase = store.PhaseOutcome
+	res, err := e.svc.ModifyEntry(context.Background(), local, ModifyRequest{DomainID: "d1", DN: aliceDN, Changes: setDesc("new")})
+	if err != nil || !res.AuditFailed || len(e.writes()) != 1 {
+		t.Fatalf("写入已执行，应返回成功并标记 AuditFailed: res=%+v err=%v writes=%v", res, err, e.writes())
 	}
 }
