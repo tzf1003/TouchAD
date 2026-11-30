@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Select, TextInput } from "@/components/ui/field";
 import { useI18n, type MessageKey, type Translate } from "@/i18n";
 import { toAppError, type AppError } from "@/lib/errors";
-import { download, entryValues, hasTruncatedValues, toCsv, toLdif } from "@/lib/export";
+import { download, entryValues, hasTruncatedValues, LIST_VALUES_PER_ATTR, toCsv, toLdif } from "@/lib/export";
 import { DirectoryService, DomainService, events, type DirEntryDTO, type DomainDTO, type DirConnectionDTO, type FilterCheckDTO } from "@/mygo";
 import { EntryPanel } from "./ldap/EntryPanel";
 import { DirTree } from "./ldap/Tree";
@@ -285,7 +285,7 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
               </Button>
             </div>
           </div>
-          {truncatedValues ? <div className="border-b border-warning-border bg-warning-subtle px-3 py-1.5 text-xs">{t("ldap.results.valuesTruncated", { n: 100 })}</div> : null}
+          {truncatedValues ? <div className="border-b border-warning-border bg-warning-subtle px-3 py-1.5 text-xs">{t("ldap.results.valuesTruncated", { n: LIST_VALUES_PER_ATTR })}</div> : null}
           {page?.truncated ? <div className="border-b border-warning-border bg-warning-subtle px-3 py-1.5 text-xs">{t("ldap.results.truncated", { n: MAX_RESULTS })}</div> : null}
           {!page ? (
             <div className="p-4 text-sm text-muted-foreground">{t("ldap.results.idle")}</div>

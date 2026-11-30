@@ -199,7 +199,7 @@ describe("LDAP 浏览器页面", () => {
     expect(m.DirectoryService!.closeCursor).toHaveBeenCalledWith("cur-1");
   });
 
-  it("复制明文后定时清除剪贴板，离开页面也清除", async () => {
+  it("复制明文后如实提示自行清除剪贴板，页面不自动清除", async () => {
     const writes: string[] = [];
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (x: string) => (writes.push(x), Promise.resolve()) } });
     const pc = entry(`CN=pc1,${BASE}`, { name: [val("pc1")], objectClass: [val("computer")] });
@@ -216,9 +216,9 @@ describe("LDAP 浏览器页面", () => {
     await screen.findByText("S3cret!");
     await userEvent.click(screen.getByRole("button", { name: /复制/ }));
     await waitFor(() => expect(writes).toEqual(["S3cret!"]));
-    expect(await screen.findByText(/30 秒后自动清除/)).toBeTruthy();
-    unmount(); // 离开页面：立即覆盖清除
-    expect(writes).toEqual(["S3cret!", ""]);
+    expect(await screen.findByText(/请自行清除剪贴板/)).toBeTruthy();
+    unmount(); // 离开页面也不碰剪贴板：不核对内容的清除会抹掉用户后来复制的东西
+    expect(writes).toEqual(["S3cret!"]);
   });
 
   it("保存查询：调用 SaveQuery 并带上当前过滤器/范围", async () => {

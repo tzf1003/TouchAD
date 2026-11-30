@@ -13,15 +13,36 @@ function csvCell(v: string): string {
   return s;
 }
 
+/** 列表结果里每个属性最多带多少个值（服务端 ListValuesPerAttr）。 */
+export const LIST_VALUES_PER_ATTR = 100;
+
+/** 属性描述的基名：去掉 `;option`（如 `member;range=0-1499` → `member`），小写。 */
+export function attrBase(name: string): string {
+  const i = name.indexOf(";");
+  return (i < 0 ? name : name.slice(0, i)).toLowerCase();
+}
+
+/** 按列名找属性：先精确（忽略大小写），再按基名——AD 范围检索会把 `member` 返回成 `member;range=0-1499`，不能因此变成空列。 */
+export function findAttr(e: DirEntryDTO, name: string): DirEntryDTO["attributes"][number] | undefined {
+  const n = name.toLowerCase();
+  return e.attributes.find((x) => x.name.toLowerCase() === n) ?? e.attributes.find((x) => attrBase(x.name) === attrBase(name));
+}
+
+/** 是 AD 范围检索的中间分段（末端不是 `*`）：值一定不全。 */
+function openRange(name: string): boolean {
+  const m = /;range=\d+-([^;]*)/i.exec(name);
+  return !!m && m[1] !== "*";
+}
+
 export function entryValues(e: DirEntryDTO, attr: string): string[] {
-  const a = e.attributes.find((x) => x.name.toLowerCase() === attr.toLowerCase());
+  const a = findAttr(e, attr);
   if (!a || a.masked) return [];
   return a.values.map((v) => (v.binary ? (v.base64 ?? v.raw) : v.raw));
 }
 
-/** 列表结果里每个属性最多带 100 个值（服务端 ListValuesPerAttr）：有属性被截断时，导出文件必须带标记，不能悄悄缺值。 */
-export function truncationMarker(shown: number, total: number): string {
-  return `[truncated: ${shown} of ${total} values]`;
+/** 列表结果里每个属性最多带 LIST_VALUES_PER_ATTR 个值：有属性被截断时，导出文件必须带标记，不能悄悄缺值。 */
+export function truncationMarker(shown: number, total: number, more = false): string {
+  return `[truncated: ${shown} of ${total}${more ? "+" : ""} values]`;
 }
 
 /** 结果集里是否有被截断的属性（界面据此在导出按钮旁提示）。 */
@@ -31,8 +52,8 @@ export function hasTruncatedValues(entries: DirEntryDTO[]): boolean {
 
 function csvValues(e: DirEntryDTO, attr: string): string[] {
   const vals = entryValues(e, attr);
-  const a = e.attributes.find((x) => x.name.toLowerCase() === attr.toLowerCase());
-  if (a?.truncated) vals.push(truncationMarker(a.values.length, a.count));
+  const a = findAttr(e, attr);
+  if (a && !a.masked && a.truncated) vals.push(truncationMarker(a.values.length, a.count, openRange(a.name)));
   return vals;
 }
 
@@ -67,7 +88,7 @@ export function toLdif(entries: DirEntryDTO[]): string {
     const lines = [ldifLine("dn", e.dn)];
     for (const a of e.attributes) {
       if (a.masked) continue;
-      if (a.truncated) lines.push(`# ${a.name}: ${truncationMarker(a.values.length, a.count)}`);
+      if (a.truncated) lines.push(`# ${a.name}: ${truncationMarker(a.values.length, a.count, openRange(a.name))}`);
       for (const v of a.values) {
         if (v.binary && (v.base64 ?? "") !== "") lines.push(ldifLine(a.name, v.base64 as string, true));
         else lines.push(ldifLine(a.name, v.raw));

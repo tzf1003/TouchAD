@@ -340,7 +340,7 @@ func (s *Service) shape(domainID string, e ldapx.Entry, maxValues int, truncated
 	for _, n := range names {
 		raw := e.Attributes[n]
 		a := Attr{Name: n, Count: len(raw)}
-		if _, cut := truncated[n]; cut {
+		if _, cut := truncated[n]; cut || isOpenRange(n) {
 			a.Truncated = true
 		}
 		if sens[n] {
@@ -460,4 +460,18 @@ func (s *Service) CloseCursor(ctx context.Context, actor access.Actor, token str
 		_, err := cn.SearchPage(cctx, ldapx.PageRequest{SearchRequest: ldapx.SearchRequest{BaseDN: c.base, Scope: c.scope, Filter: c.filter, Attributes: c.attrs}, PageSize: 0, Cookie: c.cookie})
 		return err
 	})
+}
+
+// isOpenRange 判断属性描述是否是 AD 范围检索的中间分段（`member;range=0-1499`，末端不是 `*`）：
+// 列表搜索不会自动取后续分段，这类属性的值一定不全，必须按「被截断」标出。
+func isOpenRange(name string) bool {
+	i := strings.Index(strings.ToLower(name), ";range=")
+	if i < 0 {
+		return false
+	}
+	r := name[i+len(";range="):]
+	if j := strings.IndexByte(r, ';'); j >= 0 {
+		r = r[:j]
+	}
+	return !strings.HasSuffix(r, "-*")
 }

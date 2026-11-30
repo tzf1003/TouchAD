@@ -1,4 +1,5 @@
 import type { AttrDTO, DirConnectionDTO, DirEntryDTO } from "@/mygo";
+import { findAttr } from "@/lib/export";
 
 /** 取 DN 的第一段（RDN）值作为显示名：`CN=Alice\, A,OU=x` → `Alice, A`。 */
 export function rdnName(dn: string): string {
@@ -17,8 +18,7 @@ export function rdnName(dn: string): string {
 }
 
 export function attrOf(e: DirEntryDTO, name: string): AttrDTO | undefined {
-  const n = name.toLowerCase();
-  return e.attributes.find((a) => a.name.toLowerCase() === n);
+  return findAttr(e, name);
 }
 
 /** 条目的显示名：优先 name 属性，其次 RDN。 */

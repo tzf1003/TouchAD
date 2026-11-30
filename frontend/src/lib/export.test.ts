@@ -48,4 +48,12 @@ describe("export", () => {
     expect(toCsv([e], ["member"])).toContain("CN=a; CN=b; [truncated: 2 of 250 values]");
     expect(toLdif([e])).toContain("# member: [truncated: 2 of 250 values]\nmember: CN=a");
   });
+
+  it("AD 范围检索的 member;range=… 属性按基名进入 CSV 列，并带截断标记", () => {
+    const e = entry({ attributes: [{ name: "member;range=0-1499", values: [{ raw: "CN=a", display: "CN=a", kind: "text" }], count: 1500, truncated: true }] });
+    const [, row = ""] = toCsv([e], ["member"]).trimEnd().split("\r\n");
+    expect(row).toContain("CN=a");
+    expect(row).toContain("[truncated: 1 of 1500+ values]");
+    expect(toLdif([e])).toContain("# member;range=0-1499: [truncated: 1 of 1500+ values]");
+  });
 });
