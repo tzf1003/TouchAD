@@ -73,3 +73,12 @@ export function mergeConn(base: DirConnectionDTO | undefined, live: DirConnectio
   if (live.generation < base.generation) return base;
   return { ...base, state: live.state, reason: live.reason, code: live.code, generation: live.generation, at: live.at };
 }
+
+/** 父条目的 DN（跳过被转义的逗号）；顶层返回空串。 */
+export function parentDn(dn: string): string {
+  for (let i = 0; i < dn.length; i++) {
+    if (dn[i] === "\\") i++;
+    else if (dn[i] === ",") return dn.slice(i + 1);
+  }
+  return "";
+}

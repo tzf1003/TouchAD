@@ -58,7 +58,7 @@ export function contexts(c: DirConnectionDTO | undefined): { key: string; dn: st
  */
 export function DirTree(props: TreeProps) {
   // 域/连接代数变化时整棵树重建（比在 effect 里手动清状态更不容易漏）
-  return <TreeInner key={`${props.domainId}|${props.conn?.generation ?? 0}`} {...props} />;
+  return <TreeInner key={`${props.domainId}|${props.conn?.generation ?? 0}|${props.epoch ?? 0}`} {...props} />;
 }
 
 interface TreeProps {
@@ -67,6 +67,8 @@ interface TreeProps {
   selected: string;
   onSelect: (dn: string) => void;
   onError: (e: AppError) => void;
+  /** 外部写操作后递增，整棵树重建重新加载（改名/移动/删除/新建会改变树的形状）。 */
+  epoch?: number;
 }
 
 function TreeInner({

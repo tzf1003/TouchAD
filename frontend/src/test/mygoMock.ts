@@ -29,8 +29,8 @@ export function createMygoMock() {
   return {
     SystemService: service("health", "info", "openExternal"),
     DomainService: service("create", "delete", "discover", "get", "list", "pinCertificate", "test", "testDraft", "unpinCertificate", "update"),
-    DirectoryService: service("acl", "children", "closeCursor", "connect", "connection", "deleteQuery", "disconnect", "entry", "gpOs", "listQueries", "revealSecret", "saveQuery", "schema", "search", "trusts", "validateFilter"),
-    AccessService: service("enableWriteMode", "setDistinctApprover", "setReadOnly", "state"),
+    DirectoryService: service("acl", "addEntry", "children", "closeCursor", "connect", "connection", "deleteEntry", "deleteQuery", "disconnect", "entry", "gpOs", "listQueries", "modifyEntry", "moveEntry", "renameEntry", "revealSecret", "saveQuery", "schema", "search", "trusts", "validateFilter"),
+    AccessService: service("enableWriteMode", "setDistinctApprover", "setReadOnly", "setStartReadOnly", "state"),
     CredentialService: service("create", "delete", "list", "update"),
     AuditService: service("list", "verify"),
     SettingsService: service("get", "list", "set"),

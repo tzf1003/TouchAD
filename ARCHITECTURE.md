@@ -146,7 +146,7 @@ Request{ Actor, Action, ProjectID, DomainID, TargetHost?, TargetDN?, Risk, Summa
 
 **风险只有两级（负责人已决定）。** `Risk` 取「普通写」与「高风险」两级，由 Go 侧的动作注册表定义，界面只展示、不能修改。普通写经 Guard（只读、范围、RBAC）并写审计，不弹确认框；高风险在此之上由原生确认框确认。高风险确认只有原生确认框这一种形式，不再叠加页面内的输入确认（例如让操作员输入对象名或数量）。页面可以在弹框之前展示审阅信息（目标清单、将要发送的变更），那是帮助核对，不算确认。Phase 1 实现里的枚举有 `low`/`medium`/`high` 三个值，其中 `medium` 没有独立行为，在 #17 收敛为两级。
 
-**写模式限时（负责人已决定）。** 全局默认只读，状态读不出来时按只读处理。开启写模式是高风险 Action（`AccessService.EnableWriteMode(minutes)`，原生确认框 + 审计），默认时限 45 分钟，可选 1 分钟到 8 小时。截止时间持久化，每次判定都拿截止时间与当前时间比较，不依赖定时器：到期后新的写类 Action 即被拒绝，已经放行、正在执行的动作不被打断，并补写一条 `system` 审计（`write_mode_expired`）。延长等于重新开启，同样要确认；随时可以手动回到只读（`AccessService.SetReadOnly()`），立即生效并写审计。标题栏显示剩余时间。域级只读（`domains.read_only`）是持久开关，不受时限影响；全局与域级任一生效，对该域的写就被拒绝。设计稿 Settings 里的「以只读启动」（默认开启：应用启动时丢弃未到期的写模式窗口；关闭它是高风险动作）随写类动作在 #17 落地，Phase 1 的实现只按持久化的截止时间判定。
+**写模式限时（负责人已决定）。** 全局默认只读，状态读不出来时按只读处理。开启写模式是高风险 Action（`AccessService.EnableWriteMode(minutes)`，原生确认框 + 审计），默认时限 45 分钟，可选 1 分钟到 8 小时。截止时间持久化，每次判定都拿截止时间与当前时间比较，不依赖定时器：到期后新的写类 Action 即被拒绝，已经放行、正在执行的动作不被打断，并补写一条 `system` 审计（`write_mode_expired`）。延长等于重新开启，同样要确认；随时可以手动回到只读（`AccessService.SetReadOnly()`），立即生效并写审计。标题栏显示剩余时间。域级只读（`domains.read_only`）是持久开关，不受时限影响；全局与域级任一生效，对该域的写就被拒绝。设计稿 Settings 里的「以只读启动」（默认开启：应用启动时丢弃未到期的写模式窗口；关闭它是高风险动作）已在 #17 落地。
 
 **审批人是否须不同于发起人（负责人已决定：可配置）。** 配置项「审批人须不同于发起人」默认**关闭**。关闭时是单操作者模式（Phase 1 起的默认形态）：高风险动作与多设备任务由本人在原生确认框里确认后直接执行，不产生审批请求。开启后，这些动作在发起人确认之后进入另一位操作者的审批列表，由后者经原生确认框批准；发起人批准自己的请求会被拒绝（`access.approver_required`）。开启是收紧，立即生效并写审计；关闭是高风险 Action，而且这一个动作允许本人确认，否则开启后没有人能关掉它。Phase 1 是全局配置项（`AccessService.SetDistinctApprover`，安全键 `sec.distinct_approver`），此时还没有第二个审批通道，开启后高风险动作一律被拒绝，所以只是预留；Phase 5（#37 #39 #40）提供多操作者与审批列表之后才有实际用途，并改为按项目配置，可批准的操作者不足两人时界面给出提示。有两种情况不受这个开关影响：MCP/AI 发起的写与执行始终只生成提案、由人批准（§8.4）；调用者不是本机操作者时没有确认框，直接拒绝。
 
@@ -693,7 +693,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 安全开关存储 | 读写状态、审批人约束等放在 `sec.` 前缀键，通用 `SettingsRepo` 拒绝读写该前缀；Guard 经专用仓储访问 | `internal/store` |
 | 默认只读、限时写 | 见 §3.1「写模式限时」 | `internal/access` |
 | 审批人约束 | 见 §3.1「审批人是否须不同于发起人」 | `internal/access` |
-| 确认只用原生框 | 见 §3.1「风险只有两级」；两级的收敛留给 #17 | `internal/platform/confirm.go` |
+| 确认只用原生框 | 见 §3.1「风险只有两级」；两级已在 #17 收敛 | `internal/platform/confirm.go` |
 | 界面语言 | 见 §10「界面语言」 | `frontend/src/i18n` |
 | Samba 靶场签名策略 | Samba 默认 `ldap server require strong auth = yes` 在 TLS 上也拒绝未签名 GSSAPI，go-ldap 的 Kerberos 路径因此在默认 Samba 上不可用；strict 域控用 `allow_sasl_over_tls`（明文拒绝、TLS 放行），lenient 用 `no`。这是 Samba 行为，不等于 Windows，Windows 上结论待 `winlab`（#21/#51） | `deploy/samba-ad` |
 | StartTLS 诊断 | go-ldap 的 `StartTLS` 用 `%v` 丢掉握手错误类型，诊断对该路径按文本兜底 | `internal/protocol/ldapx/errors.go` |
@@ -701,7 +701,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 凭据指纹 | 不存储、不返回口令的 SHA-256 之类指纹 | `internal/service/credential` |
 | 结果记录的写入 | 写操作经 `Grant.Finish` 写结果记录，写入失败时调用返回错误（动作已生效，但审计不完整要让操作员知道）；连接测试的结果照常返回 | `internal/access/guard.go`，`docs/ipc.md` |
 | 钥匙串不可用 | 只拒绝保存凭据，没有「本次会话内存凭据」形态（§8.2） | `internal/service/credential` |
-| 留给 #17 的两处差距 | 风险枚举仍是 `low`/`medium`/`high` 三值（`medium` 没有独立行为）；设计稿 Settings 的「以只读启动」未实现 | `internal/access/actions.go`，`internal/platform/confirm.go` |
+| #17 已补齐的两处差距 | 风险枚举收敛为「普通写 / 高风险」两级；Settings 的「以只读启动」已实现（默认开启，关闭它是高风险动作）。目录写：写前读取 `whenChanged`/`uSNChanged` 做乐观并发，冲突返回 `directory.write_conflict`；敏感属性写入只在审计里记属性名与值个数；`unicodePwd` 在通用属性编辑里被拒绝，只允许经专门的改密流程（#18，LDAPS/StartTLS）；写请求发出后连接断开记 `ldap.write.outcome_unknown`，不自动重试 | `internal/access/actions.go`，`internal/service/directory/write.go`，`internal/ipc/directory_write.go` |
 | 主题 token 与原生窗口外观（#62） | 设计系统 token 已落地，主题切换经 `mygo.Theme.SetSource` 同步原生窗口外观；窗口仍用系统原生标题栏，未实现设计稿 §7 的 hiddenInset 自绘标题栏（Windows/macOS 实机无法在 CI 验证，留待负责人决定）；原生外观同步与原生确认框英文文案未在 Windows/macOS 实机验证 | `frontend/src/styles/`，`internal/platform/uiprefs.go`，`internal/platform/confirm_i18n.go` |
 
 ## 14. 风险与待决事项

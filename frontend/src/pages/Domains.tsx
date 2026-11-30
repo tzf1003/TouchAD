@@ -78,6 +78,7 @@ function TestPanel({ stages, result, running, domain }: { stages: StageDTO[]; re
           {result.ok ? ` · ${result.secure ? t("domains.test.secure") : t("domains.test.insecure")}` : ""}
         </p>
       ) : null}
+      {result?.auditFailed ? <p role="alert" className="text-sm text-danger">{t("domains.test.auditFailed")}</p> : null}
       {result?.pinMismatch && domain ? <PinMismatchCard domain={domain} mismatch={result.pinMismatch} onChanged={() => undefined} /> : null}
       {domain && result && !result.ok && !result.pinMismatch && result.error?.code.startsWith("ldap.tls.") ? (
         <PinFromDiagnostics domain={domain} server={result.server} onChanged={() => undefined} />
