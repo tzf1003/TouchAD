@@ -212,8 +212,10 @@ type DomainRepo interface {
 	Get(ctx context.Context, id string) (Domain, error)
 	List(ctx context.Context, projectID string) ([]Domain, error)
 	Delete(ctx context.Context, id string) error
-	// SetTLSPins 整体替换该域的 pin 列表（只改 tls_pins 与 updated_at）。
-	SetTLSPins(ctx context.Context, id string, pins []TLSPin, at time.Time) error
+	// SetTLSPins 是按内容比较并交换（CAS）：仅当该域当前的 pin 列表与 expect 完全一致时，才整体替换为 pins
+	// （只改 tls_pins 与 updated_at）。期间被别处改过返回 ErrConflict，调用方应重读后重试；域不存在返回 ErrNotFound。
+	// 这样「读—改—写」之间的并发改动（含刷新快照复活已移除的 pin）不会被静默覆盖。
+	SetTLSPins(ctx context.Context, id string, expect, pins []TLSPin, at time.Time) error
 	// RecordTest 只更新最近一次连接测试的结果与发现到的命名上下文。
 	RecordTest(ctx context.Context, id string, at time.Time, status, errText string, namingContexts []string) error
 }

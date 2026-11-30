@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -38,10 +39,19 @@ type riskItems struct{ zh, en []string }
 
 func (r *riskItems) add(zh, en string) { r.zh, r.en = append(r.zh, zh), append(r.en, en) }
 
+// normHost 是 pin 匹配用的主机名规范化：去首尾空白、去掉末尾的点（FQDN 写法）、统一小写。
+// pin 按「主机名字面值」生效：短名、FQDN 与 IP 是不同的写法，不会被互相识别为同一台主机
+// （没法可靠判断它们是否指向同一台服务器，猜错等于放过 pin）——所以改写主机名会被当作新主机，不继承 pin。
+func normHost(h string) string {
+	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+}
+
+func sameHost(a, b string) bool { return normHost(a) == normHost(b) }
+
 func pinsOfHost(pins []store.TLSPin, host string) []store.TLSPin {
 	var out []store.TLSPin
 	for _, p := range pins {
-		if strings.EqualFold(p.Host, host) {
+		if sameHost(p.Host, host) {
 			out = append(out, p)
 		}
 	}
@@ -81,7 +91,7 @@ func pinnedHostRemoved(cur store.Domain, in Input) string {
 	for _, p := range cur.TLSPins {
 		found := false
 		for _, sv := range in.Servers {
-			if strings.EqualFold(sv.Host, p.Host) {
+			if sameHost(sv.Host, p.Host) {
 				found = true
 				break
 			}
@@ -109,30 +119,81 @@ func refreshFor(hostPins []store.TLSPin, host string, peer certpin.Info) *pinRef
 	return nil
 }
 
-// refreshPin 在连接成功后刷新被换发证书的记录，并写审计（动作 domain.tls_pin_refresh，低风险，不需要确认：公钥没变）。
-// 失败只记日志：连接测试本身的结论不受影响。
-func (s *Service) refreshPin(ctx context.Context, actor access.Actor, id string, r pinRefresh) {
-	d, err := s.st.Domains().Get(ctx, id)
-	if err != nil {
-		return
+// errPinGone 表示要刷新/改动的 pin 已不在（被并发移除）：此时什么都不写，更不会把它复活。
+var errPinGone = errors.New("domain: pin 已被移除")
+
+// casPins 在最新的域状态上改 pin：build 拿到刚读到的域、返回新的 pin 列表；写入用 CAS（SetTLSPins 的 expect 即读到的列表），
+// 被并发改动时重读重试，最多 5 次。build 返回错误则中止、不写。
+func (s *Service) casPins(ctx context.Context, id string, build func(cur store.Domain) ([]store.TLSPin, error)) error {
+	var err error
+	for i := 0; i < 5; i++ {
+		var cur store.Domain
+		if cur, err = s.load(ctx, id); err != nil {
+			return err
+		}
+		next, berr := build(cur)
+		if berr != nil {
+			return berr
+		}
+		if err = s.st.Domains().SetTLSPins(ctx, id, cur.TLSPins, next, store.Now()); !errors.Is(err, store.ErrConflict) {
+			return err
+		}
 	}
+	return errs.New(CodePinChanged, "固定状态被并发改动，请重试")
+}
+
+// pinOwners 列出持有 host 上公钥 spki 的 pin 的所有已保存域（pin 跟主机走：同一主机可能出现在多个域里）。
+func (s *Service) pinOwners(ctx context.Context, host, spki string) []string {
+	ds, err := s.st.Domains().List(ctx, store.DefaultProjectID)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, d := range ds {
+		for _, p := range d.TLSPins {
+			if sameHost(p.Host, host) && p.SPKISHA256 == spki {
+				out = append(out, d.ID)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// refreshPin 在连接成功后刷新被换发证书的记录（所有持有该主机该公钥的域），并写审计
+// （动作 domain.tls_pin_refresh，低风险，不需要确认：公钥没变）。失败只记日志：连接测试本身的结论不受影响。
+// 写入在 Guard 之后、对最新状态做 CAS，只改与 SPKI 匹配的那一项；期间被移除的 pin 不会被写回。
+func (s *Service) refreshPin(ctx context.Context, actor access.Actor, r pinRefresh) {
+	for _, id := range s.pinOwners(ctx, r.host, r.peer.SPKISHA256) {
+		s.refreshPinIn(ctx, actor, id, r)
+	}
+}
+
+func (s *Service) refreshPinIn(ctx context.Context, actor access.Actor, id string, r pinRefresh) {
 	gr, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActDomainTLSPinRefresh, TargetType: "domain", TargetID: id, DomainID: id,
-		TargetHost: r.host, Summary: "同钥换发证书，刷新已固定证书信息 " + r.host,
+		TargetHost: r.host, Summary: "同钥换发证书，刷新已固定证书信息 " + r.host, SummaryEN: "Same key, reissued certificate: refresh the pinned certificate record of " + r.host,
 		Detail: map[string]any{"host": r.host, "spki_sha256": r.peer.SPKISHA256, "old_cert_sha256": r.old.CertSHA256, "new_cert_sha256": r.peer.CertSHA256}})
 	if err != nil {
 		slog.Warn("domain: 刷新已固定证书信息被拒绝", "err", err)
 		return
 	}
-	pins := append([]store.TLSPin(nil), d.TLSPins...)
-	for i := range pins {
-		if strings.EqualFold(pins[i].Host, r.host) && pins[i].SPKISHA256 == r.peer.SPKISHA256 {
-			pins[i].CertSHA256, pins[i].Subject, pins[i].Issuer = r.peer.CertSHA256, r.peer.Subject, r.peer.Issuer
-			pins[i].NotBefore, pins[i].NotAfter = r.peer.NotBefore, r.peer.NotAfter
-			pins[i].ReissuedAt = store.Now()
+	werr := s.casPins(ctx, id, func(cur store.Domain) ([]store.TLSPin, error) {
+		pins := append([]store.TLSPin(nil), cur.TLSPins...)
+		hit := false
+		for i := range pins {
+			if sameHost(pins[i].Host, r.host) && pins[i].SPKISHA256 == r.peer.SPKISHA256 {
+				hit = true
+				pins[i].CertSHA256, pins[i].Subject, pins[i].Issuer = r.peer.CertSHA256, r.peer.Subject, r.peer.Issuer
+				pins[i].NotBefore, pins[i].NotAfter = r.peer.NotBefore, r.peer.NotAfter
+				pins[i].ReissuedAt = store.Now()
+			}
 		}
-	}
-	ferr := gr.Finish(ctx, s.st.Domains().SetTLSPins(ctx, id, pins, store.Now()), map[string]any{"host": r.host, "new_cert_sha256": r.peer.CertSHA256})
-	if ferr != nil {
+		if !hit {
+			return nil, errPinGone
+		}
+		return pins, nil
+	})
+	if ferr := gr.Finish(ctx, werr, map[string]any{"host": r.host, "new_cert_sha256": r.peer.CertSHA256}); ferr != nil {
 		slog.Warn("domain: 刷新已固定证书信息失败", "err", ferr)
 		return
 	}
@@ -174,7 +235,7 @@ func clipN(s string, n int) string {
 func matching(pins []store.TLSPin, host, norm string) []store.TLSPin {
 	var out []store.TLSPin
 	for _, p := range pins {
-		if strings.EqualFold(p.Host, host) && (norm == "" || p.SPKISHA256 == norm) {
+		if sameHost(p.Host, host) && (norm == "" || p.SPKISHA256 == norm) {
 			out = append(out, p)
 		}
 	}
@@ -212,7 +273,7 @@ func pinTarget(d store.Domain, host string) (Server, error) {
 		return Server{}, errs.New(CodePinNeedsTLS, "明文 LDAP 没有 TLS 握手，无法固定证书；请先把传输方式改为 LDAPS 或 StartTLS")
 	}
 	for _, sv := range d.Servers {
-		if strings.EqualFold(sv.Host, host) {
+		if sameHost(sv.Host, host) {
 			return Server{Host: sv.Host, Addr: sv.Addr}, nil
 		}
 	}
@@ -289,28 +350,26 @@ func (s *Service) PinCertificate(ctx context.Context, actor access.Actor, id, ho
 	}
 	// 确认框可能等了很久：写入前重读最新的域，在最新的 pin 列表上应用变更（期间的同钥换发刷新不会被旧快照覆盖），
 	// 并重新检查主机仍在服务器列表里、该主机的公钥集合没有被别处改动（否则操作员核对的不是现在的状态）。
-	d, err = s.load(ctx, id)
-	if err != nil {
-		return Info{}, gr.Finish(ctx, err, nil)
-	}
-	if _, terr := pinTarget(d, sv.Host); terr != nil {
-		return Info{}, gr.Finish(ctx, terr, nil)
-	}
-	if !sameKeys(hostPins, pinsOfHost(d.TLSPins, sv.Host)) {
-		return Info{}, gr.Finish(ctx, errs.New(CodePinChanged, "确认期间该服务器的固定状态已被改动，请重新操作"), nil)
-	}
+	// 重读到写入之间用 CAS 保证原子：被并发改动则重读重试，重试时同样重新检查。
 	now := store.Now()
 	np := store.TLSPin{Host: sv.Host, SPKISHA256: info.SPKISHA256, CertSHA256: info.CertSHA256, Subject: info.Subject, Issuer: info.Issuer,
 		NotBefore: info.NotBefore, NotAfter: info.NotAfter, PinnedAt: now}
-	var next []store.TLSPin
-	for _, p := range d.TLSPins {
-		if strings.EqualFold(p.Host, sv.Host) && mode == PinReplace {
-			continue
+	if werr := s.casPins(ctx, id, func(cur store.Domain) ([]store.TLSPin, error) {
+		if _, terr := pinTarget(cur, sv.Host); terr != nil {
+			return nil, terr
 		}
-		next = append(next, p)
-	}
-	next = append(next, np)
-	if werr := s.st.Domains().SetTLSPins(ctx, id, next, now); werr != nil {
+		if !sameKeys(hostPins, pinsOfHost(cur.TLSPins, sv.Host)) {
+			return nil, errs.New(CodePinChanged, "确认期间该服务器的固定状态已被改动，请重新操作")
+		}
+		var next []store.TLSPin
+		for _, p := range cur.TLSPins {
+			if sameHost(p.Host, sv.Host) && mode == PinReplace {
+				continue
+			}
+			next = append(next, p)
+		}
+		return append(next, np), nil
+	}); werr != nil {
 		return Info{}, gr.Finish(ctx, werr, nil)
 	}
 	fresh, gerr := s.load(ctx, id)
@@ -356,22 +415,19 @@ func (s *Service) UnpinCertificate(ctx context.Context, actor access.Actor, id, 
 	if err != nil {
 		return Info{}, err
 	}
-	d, err = s.load(ctx, id) // 同 PinCertificate：确认期间可能变过，在最新列表上应用
-	if err != nil {
-		return Info{}, gr.Finish(ctx, err, nil)
-	}
-	if !sameKeys(removed, matching(d.TLSPins, host, norm)) {
-		return Info{}, gr.Finish(ctx, errs.New(CodePinChanged, "确认期间该服务器的固定状态已被改动，请重新操作"), nil)
-	}
-	now := store.Now()
-	var next []store.TLSPin
-	for _, p := range d.TLSPins {
-		drop := strings.EqualFold(p.Host, host) && (norm == "" || p.SPKISHA256 == norm)
-		if !drop {
-			next = append(next, p)
+	// 同 PinCertificate：确认期间可能变过，在最新列表上应用，写入用 CAS。
+	if werr := s.casPins(ctx, id, func(cur store.Domain) ([]store.TLSPin, error) {
+		if !sameKeys(removed, matching(cur.TLSPins, host, norm)) {
+			return nil, errs.New(CodePinChanged, "确认期间该服务器的固定状态已被改动，请重新操作")
 		}
-	}
-	if werr := s.st.Domains().SetTLSPins(ctx, id, next, now); werr != nil {
+		var next []store.TLSPin
+		for _, p := range cur.TLSPins {
+			if !(sameHost(p.Host, host) && (norm == "" || p.SPKISHA256 == norm)) {
+				next = append(next, p)
+			}
+		}
+		return next, nil
+	}); werr != nil {
 		return Info{}, gr.Finish(ctx, werr, nil)
 	}
 	fresh, gerr := s.load(ctx, id)

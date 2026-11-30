@@ -11,7 +11,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | 分支 | PR | 内容 | 状态 |
 |---|---|---|---|
 | `claude/arch-design-followups` | #61（Closes #59） | 文档：证书固定设计、审批人约束默认值、`design/` 目录、负责人已定事项；并按已合并的 Phase 1 实现核对三份文档 | 草稿，已交叉评审（无阻塞项），已 rebase 到 Phase 1 合并后的 `master`；新 head 需重新评审后由协调者安排合并 |
-| `claude/dc-cert-pin` | #60（Closes #60） | 域控证书固定：`certpin` 包、`ldapx` 校验顺序、迁移 0002、`PinCertificate`/`UnpinCertificate`、原生确认文案、Domains 页与 Overview 提示、Samba 轮换靶场 `dc-rotate` 与集成测试 | 草稿 PR，待交叉评审 |
+| `claude/pin-hardening` | #67（Closes #67） | 证书固定加固：主机名规范化匹配 pin、`Test`/`TestDraft` pin 范围一致、pin 写入改为 CAS（`SetTLSPins(expect, pins)`）、刷新落在持有 pin 的域并补英文审计摘要、确认框风险项 sanitize 注释 | 草稿 PR，待交叉评审 |
 
 ## Phase 1 遗留（未完成）
 

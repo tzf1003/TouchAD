@@ -208,7 +208,7 @@ export const en: Record<MessageKey, string> = {
   "err.internal": "An internal error occurred; see the local log",
   "domains.status.tlsError": "Certificate mismatch",
   "pin.title": "Pinned server certificates",
-  "pin.hint": "Pin each server's certificate by public key (SPKI SHA-256). Once pinned, only that key is accepted: no fallback to the CA chain, and “skip verification” does not override it. At most 2 per server (current + spare). Pinning, replacing and removing each show a system confirmation dialog and are audited.",
+  "pin.hint": "Pin each server's certificate by public key (SPKI SHA-256). Once pinned, only that key is accepted: no fallback to the CA chain, and “skip verification” does not override it. At most 2 per server (current + spare). Pinning, replacing and removing each show a system confirmation dialog and are audited. A pin applies to the server host name as written (case and a trailing dot are ignored): a short name, an FQDN and an IP are different hosts, so rewriting the host name means a new host that does not inherit the pin.",
   "pin.none": "Not pinned",
   "pin.pinThis": "Pin current certificate by fingerprint",
   "pin.replace": "Replace after verifying",
