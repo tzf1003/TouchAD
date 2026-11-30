@@ -56,7 +56,7 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 		return Opened{}, err
 	}
 	in := toInput(d)
-	gr, err := s.guard.Check(ctx, connectRequest(actor, access.ActDirectoryConnect, domainID, in, "连接目录 "+d.Name))
+	gr, err := s.guard.Check(ctx, connectRequest(actor, access.ActDirectoryConnect, domainID, in, d.TLSPins, "连接目录 "+d.Name, "Connect to directory "+d.Name))
 	if err != nil {
 		return Opened{}, err
 	}
@@ -69,7 +69,8 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 	}
 	defer plan.zero()
 
-	var lastErr error
+	var lastErr, pinErr error
+	var refresh *pinRefresh
 	var res Opened
 	for _, sv := range in.Servers {
 		var last diag.StageResult
@@ -78,9 +79,13 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 				last = r
 			}
 		}
-		conn, derr := s.dialer.Dial(ctx, endpoint(in, sv), plan.auth, report)
+		ep := endpoint(in, sv, d.TLSPins)
+		conn, derr := s.dialer.Dial(ctx, ep, plan.auth, report)
 		if derr != nil {
-			lastErr = &OpenError{Err: derr, Stage: last.Stage, Code: errCode(derr)}
+			lastErr = &OpenError{Err: derr, Stage: last.Stage, Code: errCodeOf(derr)}
+			if errCodeOf(derr) == ldapx.CodePinMismatch && pinErr == nil {
+				pinErr = lastErr // pin 不符是安全信号：保留第一次，最终没连上时以它为准（与连接测试一致）
+			}
 			if ctx.Err() != nil {
 				break
 			}
@@ -89,12 +94,18 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 		root, derr := conn.RootDSE(ctx)
 		if derr != nil {
 			_ = conn.Close()
-			lastErr = &OpenError{Err: derr, Stage: diag.StageRootDSE, Code: errCode(derr)}
+			lastErr = &OpenError{Err: derr, Stage: diag.StageRootDSE, Code: errCodeOf(derr)}
 			continue
 		}
 		res = Opened{Conn: conn, Server: sv.Host, Secure: conn.Secure(), Root: root}
-		lastErr = nil
+		lastErr, pinErr = nil, nil
+		if peer, ok := ep.TLS.Observer.Peer(); ok {
+			refresh = refreshFor(pinsOfHost(d.TLSPins, sv.Host), sv.Host, peer)
+		}
 		break
+	}
+	if pinErr != nil && res.Conn == nil {
+		lastErr = pinErr
 	}
 	if lastErr == nil && res.Conn == nil {
 		lastErr = ctx.Err()
@@ -106,13 +117,16 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 	if derr := gr.Done(ctx, lastErr, detail); derr != nil {
 		slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDirectoryConnect, "err", derr)
 	}
+	if refresh != nil {
+		s.refreshPin(ctx, actor, domainID, *refresh)
+	}
 	if lastErr != nil {
 		return Opened{}, lastErr
 	}
 	return res, nil
 }
 
-func errCode(err error) string {
+func errCodeOf(err error) string {
 	if de, ok := diag.As(err); ok {
 		return de.Code
 	}

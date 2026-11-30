@@ -10,6 +10,8 @@ import (
 	"io"
 	"sync"
 	"time"
+
+	"github.com/tzf1003/touchad/internal/redact"
 )
 
 // State 是连接状态机的状态。
@@ -303,6 +305,17 @@ func (m *Manager[C]) Generation(key string) (uint64, bool) {
 	return 0, false
 }
 
+// Peek 返回 key 当前已建立的连接，不拨号、不刷新空闲计时、不改状态；没有连接时 ok=false。
+// 用于「尽力而为」的收尾动作（如放弃分页游标），避免为此新建连接。
+func (m *Manager[C]) Peek(key string) (Lease[C], bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if it := m.items[key]; it != nil && it.has {
+		return Lease[C]{Conn: it.conn, Generation: it.gen}, true
+	}
+	return Lease[C]{}, false
+}
+
 // Close 关闭全部连接并拒绝后续 Get。
 func (m *Manager[C]) Close() {
 	m.mu.Lock()
@@ -345,7 +358,7 @@ func errText(err error) string {
 	if err == nil {
 		return ""
 	}
-	s := err.Error()
+	s := redact.String(err.Error()) // 错误文本可能带 URL 用户信息、令牌等；脱敏后才进状态事件与日志
 	if len(s) > 200 {
 		s = s[:200]
 	}

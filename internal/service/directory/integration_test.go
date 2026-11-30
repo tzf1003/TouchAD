@@ -11,9 +11,14 @@ package directory
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"fmt"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -29,6 +34,7 @@ import (
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/access/accesstest"
 	"github.com/tzf1003/touchad/internal/audit"
+	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
 	"github.com/tzf1003/touchad/internal/secret"
 	"github.com/tzf1003/touchad/internal/service/credential"
@@ -483,4 +489,149 @@ func TestLabAutoReconnectAfterServerDrop(t *testing.T) {
 	if degraded == 0 || connected < 2 {
 		t.Fatalf("应有 degraded 与再次 connected 状态事件: %v", states)
 	}
+}
+
+// 评审 #65：目录连接池接入证书固定。pin 优先于 CA 链；取消固定后旧连接被回收；服务器换证书（这里用 lenient 的另一把证书）时拒绝连接。
+func TestLabPinnedDirectoryConnection(t *testing.T) {
+	lb := newLab(t, labAdmin, adminPass, 10636, "")
+	op := access.Local("lab")
+	ctx := context.Background()
+	host := "dc1.lab.touchad.test"
+	search := func() error {
+		_, err := lb.svc.Search(ctx, op, SearchRequest{DomainID: lb.domID, BaseDN: "OU=Users,OU=Corp," + labBase, Scope: ScopeOne, Filter: "(sAMAccountName=alice)"})
+		return err
+	}
+	if err := search(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lb.dom.PinCertificate(ctx, op, lb.domID, host, domain.PinReplace); err != nil {
+		t.Fatal(err)
+	}
+	// 固定后连接被回收，下一次读取重新拨号（带 pin），仍然成功。
+	before := lb.opener.count()
+	if err := search(); err != nil {
+		t.Fatalf("固定后应能读取: %v", err)
+	}
+	if lb.opener.count() != before+1 {
+		t.Fatalf("pin 变更后应重建连接：Open %d → %d", before, lb.opener.count())
+	}
+	if err := search(); err != nil || lb.opener.count() != before+1 {
+		t.Fatalf("同一连接应继续复用: %v opens=%d", err, lb.opener.count())
+	}
+	// 取消固定同样回收连接。
+	if _, err := lb.dom.UnpinCertificate(ctx, op, lb.domID, host, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := search(); err != nil || lb.opener.count() != before+2 {
+		t.Fatalf("取消固定后应重建连接: %v opens=%d", err, lb.opener.count())
+	}
+
+	// 服务器换证书：重新固定靶场证书，再把域指到另一个用不同密钥自签名的 TLS 端点（同主机名），Open 必须以 pin 不匹配失败。
+	// 握手在 pin 校验处就会中止，所以端点不需要说 LDAP。
+	port := otherKeyTLSListener(t, host)
+	if _, err := lb.dom.PinCertificate(ctx, op, lb.domID, host, domain.PinReplace); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := lb.dom.Get(ctx, op, lb.domID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := domain.Input{Name: cur.Name, DNSName: cur.DNSName, BaseDN: cur.BaseDN, NetBIOSName: cur.NetBIOSName, Servers: cur.Servers, Port: port, Transport: cur.Transport,
+		AuthType: cur.AuthType, CredentialID: cur.CredentialID, TLSCAPEM: cur.TLSCAPEM, ReadOnly: cur.ReadOnly, TimeoutSec: cur.TimeoutSec}
+	if _, err := lb.dom.Update(ctx, op, lb.domID, in); err != nil {
+		t.Fatal(err)
+	}
+	err = search()
+	if err == nil {
+		t.Fatal("服务器证书与 pin 不一致时必须拒绝连接")
+	}
+	if de, ok := diag.As(err); !ok || de.Code != ldapx.CodePinMismatch {
+		t.Fatalf("错误应为 %s: %v", ldapx.CodePinMismatch, err)
+	}
+	// 不回退：开启「跳过证书校验」也不放行（pin 优先于一切，ARCHITECTURE.md §6.1）。
+	in.TLSSkipVerify = true
+	if _, err := lb.dom.Update(ctx, op, lb.domID, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := search(); err == nil {
+		t.Fatal("跳过证书校验不得绕过 pin")
+	}
+}
+
+// 评审 #65：敏感属性的各种写法（选项、大小写、数字 OID）在请求与返回两侧都被屏蔽，MCP 不能用它们过滤。
+func TestLabSensitiveAttributeVariantsAndOIDs(t *testing.T) {
+	lb := newLab(t, labAdmin, adminPass, 10636, "")
+	op := access.Local("lab")
+	ctx := context.Background()
+	alice := "CN=Alice Anderson,OU=Users,OU=Corp," + labBase
+	for _, filter := range []string{"(1.2.840.113556.1.4.90=*)", "(UNICODEPWD=*)", "(unicodePwd;binary=*)", "(&(cn=x)(oid.1.2.840.113556.1.4.90=*))", "(|(cn=x)(2.5.4.35=*))"} {
+		_, err := lb.svc.Search(ctx, access.MCP("claude"), SearchRequest{DomainID: lb.domID, Filter: filter})
+		var de *access.DeniedError
+		if err == nil || !asDenied(err, &de) || de.Code != CodeSensitiveQuery {
+			t.Errorf("MCP 过滤器 %s 应被拒绝: %v", filter, err)
+		}
+	}
+	r, err := lb.svc.ReadEntry(ctx, op, lb.domID, alice, []string{"cn", "1.2.840.113556.1.4.90", "UNICODEPWD;binary", "supplementalCredentials;binary", "1.2.840.113556.1.4.94"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range r.Entry.Attributes {
+		if !IsSensitiveStatic(a.Name) && !strings.EqualFold(a.Name, "cn") {
+			continue
+		}
+		if IsSensitiveStatic(a.Name) {
+			if !a.Masked {
+				t.Errorf("%s 应被屏蔽", a.Name)
+			}
+			for _, v := range a.Values {
+				if v.Raw != "" || v.Display != MaskText {
+					t.Errorf("%s 泄露: %+v", a.Name, v)
+				}
+			}
+		}
+	}
+	// 请求里点名敏感属性（任何写法）= 敏感读取，审计 detail 不得含值。
+	pg, err := lb.svc.Search(ctx, op, SearchRequest{DomainID: lb.domID, BaseDN: alice, Scope: ScopeBase, Filter: "(objectClass=*)", Attributes: []string{"1.2.840.113556.1.4.90", "cn"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range pg.Entries {
+		for _, a := range e.Attributes {
+			for _, v := range a.Values {
+				if IsSensitiveStatic(a.Name) && v.Raw != "" {
+					t.Errorf("搜索泄露 %s", a.Name)
+				}
+			}
+		}
+	}
+}
+
+// otherKeyTLSListener 在回环上起一个 TLS 端点：证书用新生成的密钥自签名，SAN 含 host。返回端口。
+func otherKeyTLSListener(t *testing.T, host string) int {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{SerialNumber: big.NewInt(77), Subject: pkix.Name{CommonName: host}, DNSNames: []string{host},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _ = c.(*tls.Conn).Handshake(); _ = c.Close() }()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port
 }

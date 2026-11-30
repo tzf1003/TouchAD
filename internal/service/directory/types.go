@@ -27,9 +27,11 @@ const (
 	MaxPageSize       = 1000 // AD 的 MaxPageSize 默认值
 	DefaultMaxResults = 10000
 	HardMaxResults    = 100000
-	MaxValuesPerAttr  = 5000
+	MaxValuesPerAttr  = 5000 // 读单个条目时每个属性最多返回的值数（超出打截断标志）
+	ListValuesPerAttr = 100  // 列表搜索每个属性最多返回的值数：整页条目都带大属性（member 等）会拖垮界面；看全量请打开条目
 	maxCursorsPerConn = 8
 	cursorIdle        = 5 * time.Minute
+	searchTimeLimit   = 60 * time.Second // 发给服务器的单次搜索时限
 )
 
 // 错误码。

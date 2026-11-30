@@ -96,7 +96,7 @@ func (s *Service) Search(ctx context.Context, actor access.Actor, in SearchReque
 	s.ensureConfidential(ctx, actor, in.DomainID)
 	filterSens := s.sensitiveNames(in.DomainID, filterAttrs)
 	if actor.Kind() == "mcp" && len(filterSens) > 0 {
-		return Page{}, s.guard.Reject(ctx, s.req(actor, access.ActDirectoryRead, in.DomainID, "目录搜索被拒绝：过滤器引用了敏感属性", in.BaseDN,
+		return Page{}, s.guard.Reject(ctx, s.req(actor, access.ActDirectoryRead, in.DomainID, "目录搜索被拒绝：过滤器引用了敏感属性", "Directory search rejected: the filter references sensitive attributes", in.BaseDN,
 			map[string]any{"attributes": filterSens}), CodeSensitiveQuery, "MCP 调用方不能按敏感属性过滤搜索（可能被用来逐字猜出口令类属性）")
 	}
 	reqSens := s.sensitiveNames(in.DomainID, append(append([]string{}, filterAttrs...), in.Attributes...))
@@ -109,7 +109,7 @@ func (s *Service) Search(ctx context.Context, actor access.Actor, in SearchReque
 		detail["filter"] = filter // 不含敏感属性名时记录过滤器，便于排查；含时只记属性名
 	}
 	base := strings.TrimSpace(in.BaseDN)
-	gr, err := s.guard.Check(ctx, s.req(actor, action, in.DomainID, "搜索目录", base, detail))
+	gr, err := s.guard.Check(ctx, s.req(actor, action, in.DomainID, "搜索目录", "Search the directory", base, detail))
 	if err != nil {
 		return Page{}, err
 	}
@@ -153,7 +153,7 @@ func (s *Service) nextPage(ctx context.Context, actor access.Actor, in SearchReq
 	if len(s.sensitiveNames(cur.domainID, append(append([]string{}, cur.attrs...), filterAttrsOf(cur.filter)...))) > 0 {
 		action = access.ActDirectoryReadSensitive
 	}
-	gr, err := s.guard.Check(ctx, s.req(actor, action, cur.domainID, "继续目录分页", cur.base, nil))
+	gr, err := s.guard.Check(ctx, s.req(actor, action, cur.domainID, "继续目录分页", "Continue directory paging", cur.base, nil))
 	if err != nil {
 		return Page{}, err
 	}
@@ -168,6 +168,7 @@ func (s *Service) nextPage(ctx context.Context, actor access.Actor, in SearchReq
 	})
 	if err != nil {
 		s.dropCursor(in.Cursor)
+		go s.abandon(cur) // 连接还活着（非连接类错误）时让服务器释放这条游标
 		return Page{}, gr.Finish(ctx, err, nil)
 	}
 	if page.Done {
@@ -195,18 +196,25 @@ func (s *Service) dropCursor(tok string) {
 func (s *Service) fetch(ctx context.Context, c ldapx.Conn, cur *cursor) (Page, error) {
 	started := time.Now()
 	size := cur.pageSize
-	if left := cur.maxResults - cur.returned; left < size {
-		size = left
+	left := cur.maxResults - cur.returned
+	// 最后一页多要一条：多出来的那条只用来判断「是否真的还有更多」，不返回；结果数恰好等于上限时不会误报截断。
+	probe := left <= size
+	if probe {
+		size = left + 1
 	}
 	res, err := c.SearchPage(ctx, ldapx.PageRequest{
-		SearchRequest: ldapx.SearchRequest{BaseDN: cur.base, Scope: cur.scope, Filter: cur.filter, Attributes: cur.attrs},
+		SearchRequest: ldapx.SearchRequest{BaseDN: cur.base, Scope: cur.scope, Filter: cur.filter, Attributes: cur.attrs, TimeLimit: searchTimeLimit},
 		PageSize:      size, Cookie: cur.cookie})
 	if err != nil {
 		return Page{}, err
 	}
+	more := false
+	if probe && len(res.Entries) > left {
+		res.Entries, more = res.Entries[:left], true
+	}
 	page := Page{BaseDN: cur.base, Entries: make([]Entry, 0, len(res.Entries))}
 	for _, e := range res.Entries {
-		page.Entries = append(page.Entries, s.shape(cur.domainID, e, MaxValuesPerAttr, nil))
+		page.Entries = append(page.Entries, s.shape(cur.domainID, e, ListValuesPerAttr, nil))
 	}
 	cur.returned += len(res.Entries)
 	cur.cookie, cur.last = res.Cookie, s.now()
@@ -215,8 +223,8 @@ func (s *Service) fetch(ctx context.Context, c ldapx.Conn, cur *cursor) (Page, e
 	if res.SizeLimited {
 		page.Truncated, page.Reason = true, "服务器限制了结果集大小（MaxResultSetSize），结果不完整"
 	}
-	if !res.Done && cur.returned >= cur.maxResults {
-		// 达到总量上限：放弃游标，释放服务端状态。
+	if cur.returned >= cur.maxResults && (more || !res.Done) {
+		// 达到总量上限且确有更多（或服务器仍保留游标）：放弃游标，释放服务端状态。
 		_, _ = c.SearchPage(ctx, ldapx.PageRequest{SearchRequest: ldapx.SearchRequest{BaseDN: cur.base, Scope: cur.scope, Filter: cur.filter, Attributes: cur.attrs}, PageSize: 0, Cookie: res.Cookie})
 		page.Done, page.Truncated = true, true
 		page.Reason = fmt.Sprintf("结果超过上限 %d 条，已截断", cur.maxResults)
@@ -240,7 +248,7 @@ func (s *Service) ReadEntry(ctx context.Context, actor access.Actor, domainID, d
 		action = access.ActDirectoryReadSensitive
 		detail["sensitive_attributes"] = sens
 	}
-	gr, err := s.guard.Check(ctx, s.req(actor, action, domainID, "读取目录条目", dn, detail))
+	gr, err := s.guard.Check(ctx, s.req(actor, action, domainID, "读取目录条目", "Read a directory entry", dn, detail))
 	if err != nil {
 		return EntryResult{}, err
 	}
@@ -272,7 +280,7 @@ func (s *Service) ReadSecret(ctx context.Context, actor access.Actor, domainID, 
 	}
 	gr, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActDirectoryReadSecret, TargetType: "domain", TargetID: domainID,
 		DomainID: domainID, TargetDN: dn, Risk: access.RiskHigh, Targets: []string{dn},
-		Summary: fmt.Sprintf("读取 %s 的敏感属性 %s 的明文值", dn, attr), Detail: map[string]any{"dn": dn, "attr": attr}})
+		Summary: fmt.Sprintf("读取 %s 的敏感属性 %s 的明文值", dn, attr), SummaryEN: fmt.Sprintf("Read the plaintext value of sensitive attribute %s on %s", attr, dn), Detail: map[string]any{"dn": dn, "attr": attr}})
 	if err != nil {
 		return SecretValue{}, err
 	}
@@ -287,7 +295,8 @@ func (s *Service) ReadSecret(ctx context.Context, actor access.Actor, domainID, 
 		}
 		out = SecretValue{DN: r.Entry.DN, Attr: attr}
 		for k, v := range r.Entry.Attributes {
-			if attrKey(k) == attrKey(attr) {
+			// 请求写成 OID 时，服务器按 lDAPDisplayName 返回；只请求了一个属性，所以唯一一个返回项就是它。
+			if attrKey(k) == attrKey(attr) || len(r.Entry.Attributes) == 1 {
 				out.Attr = k
 				out.Values = adattr.Decode(k, v)
 			}

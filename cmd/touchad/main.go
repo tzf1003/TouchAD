@@ -52,6 +52,9 @@ func main() {
 			log.Fatalf("启动失败: %v", err)
 		}
 		win.Store(platform.OpenMainWindow())
+		// 锁屏/休眠：回收全部目录连接，避免已认证的会话在无人看管时继续存活（ARCHITECTURE.md §3.3）。
+		mygo.Power.OnLockScreen(func() { a.RecycleConnections("屏幕已锁定，已断开目录连接") })
+		mygo.Power.OnSuspend(func() { a.RecycleConnections("系统休眠，已断开目录连接") })
 	})
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = a.Close() })
 

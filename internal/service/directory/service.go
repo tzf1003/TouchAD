@@ -14,6 +14,7 @@ import (
 	"github.com/tzf1003/touchad/internal/protocol/adattr"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
+	"github.com/tzf1003/touchad/internal/redact"
 	"github.com/tzf1003/touchad/internal/service/domain"
 	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/session"
@@ -111,7 +112,7 @@ func (s *Service) onStatus(st session.Status) {
 	fn := s.notify
 	s.mu.Unlock()
 	if fn != nil {
-		fn(Status{DomainID: domainOf(st.Key), State: st.State, Reason: st.Reason, Code: st.Code, Generation: st.Generation, At: st.At})
+		fn(Status{DomainID: domainOf(st.Key), State: st.State, Reason: redact.String(st.Reason), Code: st.Code, Generation: st.Generation, At: st.At})
 	}
 }
 
@@ -257,25 +258,31 @@ func (s *Service) rootOf(domainID string) ldapx.RootDSE {
 
 // ---- Guard 请求 ----
 
-func (s *Service) req(actor access.Actor, action, domainID, summary, dn string, detail map[string]any) access.Request {
+func (s *Service) req(actor access.Actor, action, domainID, summary, summaryEN, dn string, detail map[string]any) access.Request {
 	return access.Request{Actor: actor, Action: action, TargetType: "domain", TargetID: domainID, DomainID: domainID, TargetDN: dn,
-		Summary: summary, Detail: detail}
+		Summary: summary, SummaryEN: summaryEN, Detail: detail}
 }
 
-// sensitiveNames 返回 names 里的敏感属性（静态清单 + 该域架构里的 CONFIDENTIAL 属性），去重、保持首次出现顺序。
+// sensitiveNames 返回 names 里的敏感属性，去重（按原样写法，大小写不敏感）、保持首次出现顺序。
+// 逐个属性描述判断，不按基名合并：`ms-Mcs-AdmPwd` 与 `ms-Mcs-AdmPwd;range=0-*` 都要出现在结果里，
+// 否则 shape 里按返回名查表时会漏掉带选项的写法。
+// 判断依据：静态清单（名字与 OID，internal/redact）、该域架构里的 CONFIDENTIAL 属性（名字与 attributeID）；
+// 数字 OID 且机密属性集还没载入成功时按敏感处理（无法确认它不是机密属性）。
 func (s *Service) sensitiveNames(domainID string, names []string) []string {
 	s.mu.Lock()
 	sc := s.schemas[domainID]
 	s.mu.Unlock()
+	known := sc != nil && !sc.confLoaded.IsZero()
 	var out []string
 	seen := map[string]bool{}
 	for _, n := range names {
-		k := attrKey(n)
-		if seen[k] {
+		l := strings.ToLower(strings.TrimSpace(n))
+		if l == "" || seen[l] {
 			continue
 		}
-		if IsSensitiveStatic(n) || (sc != nil && sc.confidential[k]) {
-			seen[k] = true
+		k := attrKey(n)
+		if IsSensitiveStatic(n) || (sc != nil && sc.confidential[k]) || (isNumericOID(n) && !known) {
+			seen[l] = true
 			out = append(out, n)
 		}
 	}
@@ -349,8 +356,27 @@ func (s *Service) reapCursors() {
 	for t, c := range s.cursors {
 		if now.Sub(c.last) > cursorIdle {
 			delete(s.cursors, t)
+			go s.abandon(c)
 		}
 	}
+}
+
+// abandon 通知服务器释放游标的分页状态（空 cookie 的分页请求 = 放弃，RFC 2696 §5）。
+// 尽力而为：只在建立游标的那条连接还活着时发送，不为此新建连接；失败静默（连接回收时服务器本来就会释放）。
+func (s *Service) abandon(c *cursor) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.cookie) == 0 {
+		return
+	}
+	l, ok := s.pool.Peek(poolKey(c.domainID))
+	if !ok || l.Generation != c.gen {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = l.Conn.SearchPage(ctx, ldapx.PageRequest{SearchRequest: ldapx.SearchRequest{BaseDN: c.base, Scope: c.scope, Filter: c.filter, Attributes: c.attrs}, PageSize: 0, Cookie: c.cookie})
+	c.cookie = nil
 }
 
 // registerCursor 登记游标；同一连接上超过上限时放弃最旧的（AD 对单连接的并发分页数有上限）。
@@ -366,6 +392,7 @@ func (s *Service) registerCursor(c *cursor) string {
 	if len(mine) >= maxCursorsPerConn {
 		sort.Slice(mine, func(i, j int) bool { return s.cursors[mine[i]].last.Before(s.cursors[mine[j]].last) })
 		for _, t := range mine[:len(mine)-maxCursorsPerConn+1] {
+			go s.abandon(s.cursors[t])
 			delete(s.cursors, t)
 		}
 	}

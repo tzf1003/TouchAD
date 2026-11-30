@@ -176,7 +176,7 @@ func setup(t *testing.T, users int) *env {
 			"cn": {"pc1"}, laps: {lapsVal}, "objectSid": {string(sid)}, "userAccountControl": {"514"}, "msDS-ManagedPassword": {"\x01\x02"}, "secretish": {"conf-value"},
 		}},
 	}, schema: []ldapx.Entry{
-		{DN: "CN=secretish," + schemaNC, Attributes: map[string][]string{"lDAPDisplayName": {"secretish"}, "searchFlags": {"128"}, "attributeSyntax": {"2.5.5.12"}, "isSingleValued": {"TRUE"}}},
+		{DN: "CN=secretish," + schemaNC, Attributes: map[string][]string{"lDAPDisplayName": {"secretish"}, "attributeID": {"1.2.3.4.5"}, "searchFlags": {"128"}, "attributeSyntax": {"2.5.5.12"}, "isSingleValued": {"TRUE"}}},
 		{DN: "CN=cn," + schemaNC, Attributes: map[string][]string{"lDAPDisplayName": {"cn"}, "searchFlags": {"1"}, "attributeSyntax": {"2.5.5.12"}, "isSingleValued": {"TRUE"}}},
 	}}
 	op := &fakeOpener{fp: "v1"}

@@ -14,9 +14,13 @@ import (
 
 const schemaTTL = 15 * time.Minute
 
+// confRetry 是机密属性集载入失败后再次尝试的间隔。
+const confRetry = 30 * time.Second
+
 type schemaCache struct {
 	loaded       time.Time // 完整架构载入时间（零值 = 尚未载入完整架构）
 	confLoaded   time.Time // 机密属性集载入时间
+	confFailed   time.Time // 机密属性集上次载入失败的时间（失败后一段时间内不重试，避免每次读取都多一次失败往返）
 	attrs        []AttrSchema
 	confidential map[string]bool
 }
@@ -37,6 +41,7 @@ func (s *Service) ensureSchema(ctx context.Context, actor access.Actor, domainID
 		return nil
 	}
 	var attrs []AttrSchema
+	confOIDs := map[string]bool{} // CONFIDENTIAL 属性的 attributeID（数字 OID 写法）
 	err := s.do(ctx, actor, domainID, 0, func(c ldapx.Conn, _ uint64) error {
 		nc := s.rootOf(domainID).SchemaNamingContext
 		if nc == "" {
@@ -46,7 +51,7 @@ func (s *Service) ensureSchema(ctx context.Context, actor access.Actor, domainID
 		for {
 			res, err := c.SearchPage(ctx, ldapx.PageRequest{SearchRequest: ldapx.SearchRequest{BaseDN: nc, Scope: ldapx.ScopeOne,
 				Filter:     "(objectClass=attributeSchema)",
-				Attributes: []string{"lDAPDisplayName", "attributeSyntax", "isSingleValued", "systemOnly", "searchFlags"}}, PageSize: MaxPageSize, Cookie: cookie})
+				Attributes: []string{"lDAPDisplayName", "attributeSyntax", "isSingleValued", "systemOnly", "searchFlags", "attributeID"}}, PageSize: MaxPageSize, Cookie: cookie})
 			if err != nil {
 				return err
 			}
@@ -60,8 +65,18 @@ func (s *Service) ensureSchema(ctx context.Context, actor access.Actor, domainID
 				attrs = append(attrs, AttrSchema{Name: name, SyntaxOID: oid, Syntax: syntaxNames[oid],
 					SingleValued: strings.EqualFold(first(e, "isSingleValued"), "TRUE"), SystemOnly: strings.EqualFold(first(e, "systemOnly"), "TRUE"),
 					Confidential: flags&0x80 != 0})
+				if flags&0x80 != 0 {
+					if o := first(e, "attributeID"); o != "" {
+						confOIDs[attrKey(o)] = true
+					}
+				}
 			}
-			if res.Done || len(attrs) >= 20000 {
+			if res.Done {
+				return nil
+			}
+			if len(attrs) >= 20000 {
+				// 超过上限：放弃分页，让服务器释放游标。
+				_, _ = c.SearchPage(ctx, ldapx.PageRequest{SearchRequest: ldapx.SearchRequest{BaseDN: nc, Scope: ldapx.ScopeOne, Filter: "(objectClass=attributeSchema)"}, PageSize: 0, Cookie: res.Cookie})
 				return nil
 			}
 			cookie = res.Cookie
@@ -76,6 +91,9 @@ func (s *Service) ensureSchema(ctx context.Context, actor access.Actor, domainID
 		if a.Confidential {
 			conf[attrKey(a.Name)] = true
 		}
+	}
+	for o := range confOIDs {
+		conf[o] = true
 	}
 	s.mu.Lock()
 	s.schemas[domainID] = &schemaCache{loaded: s.now(), confLoaded: s.now(), attrs: attrs, confidential: conf}
@@ -92,6 +110,9 @@ func (s *Service) ensureConfidential(ctx context.Context, actor access.Actor, do
 	if sc != nil && !sc.confLoaded.IsZero() && s.now().Sub(sc.confLoaded) < schemaTTL {
 		return
 	}
+	if sc != nil && !sc.confFailed.IsZero() && s.now().Sub(sc.confFailed) < confRetry {
+		return
+	}
 	conf := map[string]bool{}
 	err := s.do(ctx, actor, domainID, 0, func(c ldapx.Conn, _ uint64) error {
 		nc := s.rootOf(domainID).SchemaNamingContext
@@ -102,13 +123,17 @@ func (s *Service) ensureConfidential(ctx context.Context, actor access.Actor, do
 		for {
 			res, err := c.SearchPage(ctx, ldapx.PageRequest{SearchRequest: ldapx.SearchRequest{BaseDN: nc, Scope: ldapx.ScopeOne,
 				Filter:     "(&(objectClass=attributeSchema)(searchFlags:1.2.840.113556.1.4.803:=128))",
-				Attributes: []string{"lDAPDisplayName"}}, PageSize: MaxPageSize, Cookie: cookie})
+				Attributes: []string{"lDAPDisplayName", "attributeID"}}, PageSize: MaxPageSize, Cookie: cookie})
 			if err != nil {
 				return err
 			}
 			for _, e := range res.Entries {
 				if n := first(e, "lDAPDisplayName"); n != "" {
 					conf[attrKey(n)] = true
+				}
+				// 同一属性也可以用 attributeID（数字 OID）写在 attributes/过滤器里，两种写法都登记。
+				if o := first(e, "attributeID"); o != "" {
+					conf[attrKey(o)] = true
 				}
 			}
 			if res.Done {
@@ -118,11 +143,18 @@ func (s *Service) ensureConfidential(ctx context.Context, actor access.Actor, do
 		}
 	})
 	if err != nil {
+		s.mu.Lock()
+		if sc = s.schemas[domainID]; sc != nil {
+			sc.confFailed = s.now()
+		} else {
+			s.schemas[domainID] = &schemaCache{confFailed: s.now()}
+		}
+		s.mu.Unlock()
 		return
 	}
 	s.mu.Lock()
 	if sc = s.schemas[domainID]; sc != nil {
-		sc.confidential, sc.confLoaded = conf, s.now()
+		sc.confidential, sc.confLoaded, sc.confFailed = conf, s.now(), time.Time{}
 	} else {
 		s.schemas[domainID] = &schemaCache{confLoaded: s.now(), confidential: conf}
 	}
@@ -138,7 +170,7 @@ func first(e ldapx.Entry, name string) string {
 
 // Schema 返回架构里的属性摘要（语法、单/多值、systemOnly、是否 CONFIDENTIAL）。结果缓存 15 分钟。
 func (s *Service) Schema(ctx context.Context, actor access.Actor, domainID string) ([]AttrSchema, error) {
-	gr, err := s.guard.Check(ctx, s.req(actor, access.ActDirectoryRead, domainID, "读取目录架构", "", nil))
+	gr, err := s.guard.Check(ctx, s.req(actor, access.ActDirectoryRead, domainID, "读取目录架构", "Read the directory schema", "", nil))
 	if err != nil {
 		return nil, err
 	}

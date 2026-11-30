@@ -486,8 +486,9 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 - 全局只读模式与每域只读：只读生效时所有写类 Action 在 Guard 层被拒绝，而非依赖 UI 隐藏按钮。全局默认只读；开启写模式是高风险 Action 且限时（默认 45 分钟，到期自动回到只读），只能经 `AccessService.EnableWriteMode`（§3.1），不能经通用设置接口。
 - 高风险动作（删除/移动目录对象、重置密码、终止进程、停服务、删文件、跳过 TLS 校验、允许明文绑定、固定或替换域控证书、开启写模式、关闭审批人约束、读取敏感属性等）由原生确认框二次确认（§3.1）；风险只分普通写与高风险两级。多设备任务需要审批；审批人是否须不同于发起人可配置，默认关闭时由本人经原生确认框确认（§3.1）。
 - 审计（两段式）：Guard 写**判定**记录（允许/拒绝及原因）；动作结束后调用方经 `Grant.Finish` 追加**结果**记录（它包了一层 `Grant.Done`：动作本身成功但结果记录写不进审计时，向调用方返回错误而不是静默吞掉）（成功/失败/取消、错误码、耗时）。两条记录以 `request_id` 关联；只有判定、没有结果的（例如应用中途退出）在界面上标为「结果未知」。覆盖范围：域增删改、连接测试、目录写操作、远程连接与执行、文件传输、审批、凭据使用、安全开关与设置变更、MCP 调用，均记录 `actor/action/target/result/risk/detail`；详情已脱敏；哈希链。
-- 敏感属性（清单由 `service/directory` 维护，P2 #15 落地，变更需评审）：
+- 敏感属性（**唯一清单**在 `internal/redact`（`SensitiveAttributes` 与 `sensitiveOIDs`），日志、审计、MCP、界面共用，变更需评审；`service/directory` 只引用它，不另存一份）：
   - 清单：口令与密钥类 `unicodePwd`、`userPassword`、`unixUserPassword`、`msSFU30Password`、`dBCSPwd`、`ntPwdHistory`、`lmPwdHistory`、`supplementalCredentials`、`trustAuthIncoming`、`trustAuthOutgoing`、`initialAuthIncoming`、`initialAuthOutgoing`、`currentValue`、`priorValue`；LAPS `ms-Mcs-AdmPwd`、`msLAPS-Password`、`msLAPS-EncryptedPassword`、`msLAPS-EncryptedPasswordHistory`、`msLAPS-EncryptedDSRMPassword`、`msLAPS-EncryptedDSRMPasswordHistory`；BitLocker `msFVE-RecoveryPassword`、`msFVE-KeyPackage`；gMSA `msDS-ManagedPassword`；以及 schema 中 `searchFlags` 带机密位（`0x80`）的属性。
+  - 匹配规则：按 LDAP 属性描述的**基名**判断，大小写不敏感，去掉 `;option`（如 `unicodePwd;binary`、`ms-Mcs-AdmPwd;range=0-*`）与 `oid.` 前缀；数字 OID（`1.2.840.113556.1.4.90` = `unicodePwd`）与名字等价——静态清单带已知 OID，机密属性集同时登记 `attributeID`；机密属性集尚未载入成功时，未知的数字 OID 一律按敏感处理（宁可多屏蔽）。请求与返回两侧都用同一个判断。到期时间类属性（`ms-Mcs-AdmPwdExpirationTime`、`msLAPS-PasswordExpirationTime`）不是秘密，不在清单里。
   - MCP：结果里一律剔除值（只返回属性名与「已屏蔽」标记）；过滤条件引用敏感属性的查询直接拒绝，防止用子串匹配逐位探测。
   - 界面：默认遮蔽。查看单个值走 `DirectoryService.RevealSecret` → Guard `directory.read_secret`（高风险、原生确认）并写审计；值不进前端缓存，离开页面即清除。
   - 导出：LDIF 等导出默认排除；要包含它们同样需要 `directory.read_secret`。

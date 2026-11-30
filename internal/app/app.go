@@ -166,9 +166,18 @@ func (a *App) sweepWriteMode(ctx context.Context) {
 				a.log.Warn("写模式到期处理失败", "err", redact.String(err.Error()))
 			} else if expired {
 				a.log.Info("写模式已到期，自动回到只读")
+				a.RecycleConnections("写模式已到期，已断开目录连接")
 				ipc.BroadcastAccess(ctx, a.Security)
 			}
 		}
+	}
+}
+
+// RecycleConnections 回收全部目录连接并清空游标与缓存（锁屏、休眠、写模式回只读；ARCHITECTURE.md §3.3）。
+// 下次读取会按需重新建立连接（重新走 Guard 与审计）。
+func (a *App) RecycleConnections(reason string) {
+	if a.Directory != nil {
+		a.Directory.RecycleAll(reason)
 	}
 }
 
