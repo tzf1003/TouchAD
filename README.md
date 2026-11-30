@@ -1,2 +1,91 @@
 # TouchAD
-Agentless Active Directory 集中管理平台（域控与域内设备管理）
+
+开源、现代化的 **Agentless Active Directory 集中管理平台**，面向**授权的网络安全演练**与**企业运维**。
+
+TouchAD 是一个桌面程序（Windows / macOS），只通过标准协议——LDAP/LDAPS/StartTLS/全局编录、Kerberos、WinRM/PSRP、SMB、SSH——连接域控制器与域内设备，把目录管理、资产台账、远程运维、任务调度、审计与 MCP Server 放在同一个界面里。被管设备上不需要安装任何 Agent。
+
+> **项目状态：立项阶段（Phase 0）。** 仓库目前只有设计文档，尚无可运行的程序。进度见 [ROADMAP.md](ROADMAP.md) 与 [Issues](https://github.com/tzf1003/TouchAD/issues)。
+
+## 定位与授权使用声明
+
+TouchAD 是管理工具，不是攻击工具：
+
+- **遵循目标环境原有的认证与权限**：它能做的事情，等于你提供的域账号本来就能做的事情。
+- **不做认证绕过，不做漏洞利用**，不提供横向移动、持久化、凭据窃取类能力；这类功能的需求与贡献不会被接受。
+- 远程管理只针对操作者明确加入**授权清单**的设备；批量操作需要确认目标清单，高风险操作需要二次确认或审批；所有写操作与远程操作都会写入审计日志。
+- AI（通过 MCP Server）默认只读，任何执行、改文件、改目录的动作都只能以「提案」形式提交，由人工审批后执行。
+
+**只能在你拥有或已获得明确书面授权的环境中使用 TouchAD。** 在未授权的系统上使用可能违反当地法律；使用者自行承担由此产生的全部责任。仓库里的 Samba AD 实验环境与测试账号仅用于隔离的开发与测试，不得指向真实生产域。
+
+## 规划中的功能
+
+| 模块 | 内容 | Phase |
+|---|---|---|
+| 域连接管理 | 多域；LDAP/LDAPS/StartTLS/GC；域账号与 Kerberos；自动识别 Base DN、域名与命名上下文；分阶段连接诊断（DNS/TCP/TLS/认证/RootDSE）；凭据加密 | 1 |
+| 域目录管理 | 目录树；用户/计算机/组/OU 管理；属性查看与编辑；LDAP Filter 查询；LDIF 导入导出；信任关系、ACL、GPO 查看 | 2 |
+| 资产台账 | 主机信息、在线状态、远程管理服务状态、标签/备注/收藏、授权管理状态；区分 LDAP 计算机对象与实际在线设备 | 3 |
+| 远程设备管理 | WinRM/PSRP、SSH；交互式终端、PowerShell、系统信息；进程、服务、文件、事件日志、网络与磁盘 | 3–4 |
+| 任务中心 | 单设备与经审批的多设备任务；队列、并发限制、实时输出、超时、取消、失败诊断、历史 | 5 |
+| 权限与审计 | RBAC、项目/演练范围隔离、授权白名单、只读模式、完整审计（哈希链） | 1–5 |
+| MCP Server | 只读查询工具 + `propose_management_task`（仅提案，需人工审批） | 6 |
+
+## 技术栈
+
+- **Go** + [**MyGo**](https://github.com/egoist/mygo)：纯 Go、无 cgo 的桌面框架，使用系统 WebView（macOS WKWebView / Windows WebView2），前端通过 typed IPC 与流式通道调用 Go 服务。
+- **前端**：React + TypeScript + Vite + Tailwind CSS + shadcn/ui；终端使用 xterm.js。
+- **数据库**：SQLite（`modernc.org/sqlite`，纯 Go），仓储接口预留 PostgreSQL。
+- **协议**：`go-ldap/ldap`、`jcmturner/gokrb5`、`masterzen/winrm`、`golang.org/x/crypto/ssh`、`hirochachacha/go-smb2`。
+- **凭据**：AES-256-GCM 信封加密，主密钥保存在系统钥匙串（macOS Keychain / Windows Credential Manager）；明文不入库、不进日志。
+- **MCP**：`modelcontextprotocol/go-sdk`。
+
+选型理由、分层与安全设计见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+## 支持的平台
+
+| 平台 | 说明 |
+|---|---|
+| Windows 10 / 11 | Windows 10 需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 自带） |
+| macOS | Apple Silicon 与 Intel |
+
+不提供 Linux 桌面版、网页版或 Docker 部署形态。Docker 只用于运行隔离的 AD 实验环境以做集成测试。
+
+## 构建与开发
+
+> 占位：以下命令在 Phase 1 的工程骨架（[#2](https://github.com/tzf1003/TouchAD/issues/2)、[#3](https://github.com/tzf1003/TouchAD/issues/3)）合并后可用，届时本节会补充完整的环境要求与步骤。
+
+预期的环境要求：Go ≥ 1.27.3、[Bun](https://bun.sh)；集成测试另需 Docker。
+
+```sh
+bun install            # 安装前端与 MyGo CLI 依赖
+bun run dev            # 开发运行（热重载）
+bun run build          # 构建当前平台的应用产物（Windows 安装包 / macOS app、dmg）
+
+go vet ./... && go test ./...        # Go 检查与单元测试
+
+# 对隔离的 Samba AD 实验环境运行集成测试
+docker compose -f deploy/samba-ad/compose.yaml up -d --wait
+go test -tags integration ./internal/protocol/... ./internal/service/...
+docker compose -f deploy/samba-ad/compose.yaml down -v
+```
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 架构、分层、数据模型、协议层、IPC 清单、安全设计、需求追踪表 |
+| [ROADMAP.md](ROADMAP.md) | Phase 1–6 的范围、验收标准与对应 issue |
+| [AGENTS.md](AGENTS.md) | 协作规范（issue → 分支 → 草稿 PR → 交叉评审 → 合并） |
+| [HANDOFF.md](HANDOFF.md) | 在飞状态快照 |
+| `docs/design/` | 设计系统与界面设计稿（进行中，[#14](https://github.com/tzf1003/TouchAD/issues/14)） |
+
+## 参与贡献
+
+所有改动从 issue 开始，流程与工程约定见 [AGENTS.md](AGENTS.md)。请特别注意：不提交任何密钥或真实域凭据；产品代码路径里不返回伪造数据；来自目标环境的数据一律按纯文本渲染。
+
+## 安全问题报告
+
+如果发现安全漏洞，请不要在公开 issue 里贴出细节或利用方式。私密报告渠道尚未建立（将在首个可用版本发布前补上 `SECURITY.md`）；在此之前请先开一个不含细节的 issue 请维护者联系你。
+
+## 许可证
+
+尚未确定（待项目负责人决定，见 ARCHITECTURE.md §14）。在许可证文件加入仓库之前，默认保留所有权利。
