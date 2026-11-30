@@ -71,7 +71,6 @@ var highRiskAttrs = map[string][2]string{
 	"gpcfilesyspath":                {"gPCFileSysPath：改变 GPO 的 SYSVOL 路径（可劫持组策略内容）", "gPCFileSysPath: changes the GPO's SYSVOL path (can hijack Group Policy content)"},
 	"dnshostname":                   {"dNSHostName：改变计算机的 DNS 主机名（证书/Kerberos 冒充风险）", "dNSHostName: changes the computer's DNS host name (certificate/Kerberos impersonation risk)"},
 	"msds-groupmsamembership":       {"msDS-GroupMSAMembership：决定谁能取回 gMSA 口令", "msDS-GroupMSAMembership: controls who can retrieve the gMSA password"},
-	"grouptype":                     {"groupType：改变组的类型与作用域（安全组/通讯组）", "groupType: changes the group's type and scope (security/distribution)"},
 	"msds-hostserviceaccount":       {"msDS-HostServiceAccount：把服务账户关联到主机", "msDS-HostServiceAccount: associates a service account with the host"},
 	"userparameters":                {"userParameters：旧式用户参数（终端服务等）", "userParameters: legacy user parameters (Terminal Services etc.)"},
 	"profilepath":                   {"profilePath：用户配置文件路径（UNC 路径劫持）", "profilePath: user profile path (UNC path hijacking)"},
@@ -80,6 +79,7 @@ var highRiskAttrs = map[string][2]string{
 
 // highRiskOnModify 是只在「修改已有对象」时算高风险的属性：新建用户时设置它们是常规操作，不必每次都弹框。
 var highRiskOnModify = map[string][2]string{
+	"grouptype":         {"groupType：改变组的类型与作用域（安全组/通讯组）", "groupType: changes the group's type and scope (security/distribution)"},
 	"userprincipalname": {"userPrincipalName：改变已有账户的登录名（证书映射冒充风险）", "userPrincipalName: changes an existing account's logon name (certificate-mapping impersonation risk)"},
 }
 
@@ -193,6 +193,10 @@ func classifyChanges(pre ldapx.Entry, changes []ldapx.Change, sensitive map[stri
 					r.add("新置位 "+d.zh, "Newly set "+d.en)
 				}
 			}
+			// 启用一个仍带 PASSWD_NOTREQD 的账户：可能得到可用空口令登录的启用账户（类型化的启用会先清除该位或拒绝）。
+			if oldV&uacDisabled != 0 && newV&uacDisabled == 0 && newV&uacPasswdNotReq != 0 && oldV&uacPasswdNotReq != 0 {
+				r.add("启用的账户仍带 PASSWD_NOTREQD：它可能没有口令，启用后可用空口令登录", "Enabling an account that still has PASSWD_NOTREQD: it may have no password and could sign in with an empty one")
+			}
 		case "member":
 			if isPrivileged(pre) {
 				r.add("修改特权组/受保护组的成员（会授予或收回管理权限）", "Changing membership of a privileged/protected group (grants or revokes administrative rights)")
@@ -229,6 +233,9 @@ func classifyStructural(pre ldapx.Entry, op string) WriteRisk {
 	}
 	if isPrivileged(pre) {
 		r.add("目标是特权组或受 AdminSDHolder 保护（adminCount=1）的对象", "The target is a privileged group or AdminSDHolder-protected (adminCount=1)")
+	}
+	if strings.EqualFold(strings.TrimSpace(first(pre, "isCriticalSystemObject")), "TRUE") {
+		r.add("目标是关键系统对象（isCriticalSystemObject=TRUE，如内置账户/组）：改动可能破坏域的基本功能", "The target is a critical system object (isCriticalSystemObject=TRUE, e.g. built-in accounts/groups): changing it can break core domain functions")
 	}
 	if u, ok := uacOf(pre.Get("userAccountControl")); ok && u&uacDomainController != 0 {
 		r.add("目标是域控制器的计算机账户：移动/改名/删除会破坏该域控的复制与认证", "The target is a domain controller's computer account: moving/renaming/deleting it breaks that DC's replication and authentication")

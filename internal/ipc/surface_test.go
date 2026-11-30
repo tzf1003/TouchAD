@@ -17,6 +17,7 @@ func TestBoundServicesExportedSurface(t *testing.T) {
 	}{
 		"DomainService":     {NewDomainService(m), []string{"Create", "Delete", "Discover", "Get", "List", "PinCertificate", "Test", "TestDraft", "UnpinCertificate", "Update"}},
 		"DirectoryService":  {NewDirectoryService(m), []string{"ACL", "AddEntry", "Children", "CloseCursor", "Connect", "Connection", "DeleteEntry", "DeleteQuery", "Disconnect", "Entry", "GPOs", "ListQueries", "ModifyEntry", "MoveEntry", "RenameEntry", "RevealSecret", "SaveQuery", "Schema", "Search", "Trusts", "ValidateFilter"}},
+		"ObjectService":     {NewObjectService(m), []string{"AddMembers", "ChangePassword", "CreateComputer", "CreateGroup", "CreateOU", "CreateUser", "Delete", "Get", "List", "Move", "RemoveMembers", "Rename", "ResetPassword", "SetEnabled", "Unlock", "Update"}},
 		"AccessService":     {NewAccessService(m), []string{"EnableWriteMode", "SetDistinctApprover", "SetReadOnly", "SetStartReadOnly", "State"}},
 		"CredentialService": {NewCredentialService(m), []string{"Create", "Delete", "List", "Update"}},
 		"AuditService":      {NewAuditService(m), []string{"List", "Verify"}},
@@ -55,6 +56,12 @@ func TestServicesNotReadyBeforeAttach(t *testing.T) {
 	}
 	if _, err := NewDirectoryService(m).GPOs(ctx, "d"); !errors.Is(err, ErrNotReady) {
 		t.Errorf("DirectoryService.GPOs: %v", err)
+	}
+	if _, err := NewObjectService(m).List(ctx, ObjectListDTO{}); !errors.Is(err, ErrNotReady) {
+		t.Errorf("ObjectService.List: %v", err)
+	}
+	if _, err := NewObjectService(m).ResetPassword(ctx, PasswordResetDTO{}); !errors.Is(err, ErrNotReady) {
+		t.Errorf("ObjectService.ResetPassword: %v", err)
 	}
 	if _, err := NewAccessService(m).State(ctx); !errors.Is(err, ErrNotReady) {
 		t.Errorf("AccessService.State: %v", err)

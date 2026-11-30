@@ -99,6 +99,11 @@ const (
 	ActDirectoryDelete = "directory.delete"
 	ActDirectoryMove   = "directory.move"
 	ActDirectoryRename = "directory.rename"
+
+	// 口令类写入（#18）：只能经专门流程（unicodePwd，仅 LDAPS/StartTLS 等已加密连接），永远是高风险并走原生确认；
+	// 通用属性写入不接受口令类属性。重置 = 管理员 Replace；修改 = 已知旧口令的 Delete+Add。审计与确认框里不含口令。
+	ActDirectoryResetPassword  = "directory.reset_password"
+	ActDirectoryChangePassword = "directory.change_password"
 )
 
 // DefaultActions 是 P1 的动作注册表。
@@ -142,5 +147,8 @@ func DefaultActions() map[string]ActionSpec {
 		ActDirectoryDelete: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryMove:   {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryRename: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
+		// 口令：写类 + 改变目标 + 恒为高风险。
+		ActDirectoryResetPassword:  {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},
+		ActDirectoryChangePassword: {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},
 	}
 }

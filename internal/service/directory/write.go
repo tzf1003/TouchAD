@@ -36,7 +36,7 @@ const (
 const writeTimeout = 60 * time.Second
 
 // preflightAttrs 是写前读取的固定属性：用于风险判定与乐观并发（全部非敏感）。
-var preflightAttrs = []string{"objectClass", "objectSid", "adminCount", "userAccountControl", "whenChanged", "uSNChanged", "systemFlags", "name"}
+var preflightAttrs = []string{"objectClass", "objectSid", "adminCount", "userAccountControl", "whenChanged", "uSNChanged", "systemFlags", "isCriticalSystemObject", "name"}
 
 // Expect 是乐观并发的期望值：UI 打开条目时读到的 whenChanged / uSNChanged。任一非空且与当前不同即视为冲突。
 type Expect struct {
@@ -93,6 +93,8 @@ type MoveRequest struct {
 	DN          string `json:"dn"`
 	NewParentDN string `json:"newParentDn"`
 	Expect      Expect `json:"expect"`
+	// ForceHigh 由类型化管理层（用户/计算机/组/OU）设置：移动一律按高风险走原生确认。通用写入 IPC 不暴露它。
+	ForceHigh bool `json:"-"`
 }
 
 // RenameRequest 改名（改 RDN，父容器不变）。
@@ -793,7 +795,7 @@ func (s *Service) MoveEntry(ctx context.Context, actor access.Actor, in MoveRequ
 		return WriteResult{}, errs.Wrap(errs.CodeInvalidArgument, "目标容器格式不正确", err)
 	}
 	return s.relocate(ctx, actor, access.ActDirectoryMove, in.DomainID, dn, rdn, parent, newDN, in.Expect,
-		fmt.Sprintf("移动 %s 到 %s", dn, parent), fmt.Sprintf("Move %s to %s", dn, parent), "move")
+		fmt.Sprintf("移动 %s 到 %s", dn, parent), fmt.Sprintf("Move %s to %s", dn, parent), "move", in.ForceHigh)
 }
 
 // RenameEntry 改名（RDN）。
@@ -818,10 +820,10 @@ func (s *Service) RenameEntry(ctx context.Context, actor access.Actor, in Rename
 	}
 	rdn, _ := ldapx.FirstRDN(newDN)
 	return s.relocate(ctx, actor, access.ActDirectoryRename, in.DomainID, dn, rdn, "", newDN, in.Expect,
-		fmt.Sprintf("把 %s 改名为 %s", dn, rdn), fmt.Sprintf("Rename %s to %s", dn, rdn), "rename")
+		fmt.Sprintf("把 %s 改名为 %s", dn, rdn), fmt.Sprintf("Rename %s to %s", dn, rdn), "rename", false)
 }
 
-func (s *Service) relocate(ctx context.Context, actor access.Actor, action, domainID, dn, newRDN, newParent, newDN string, ex Expect, summary, summaryEN, kind string) (WriteResult, error) {
+func (s *Service) relocate(ctx context.Context, actor access.Actor, action, domainID, dn, newRDN, newParent, newDN string, ex Expect, summary, summaryEN, kind string, forceHigh bool) (WriteResult, error) {
 	if err := s.readOnlyGate(ctx, actor, action, domainID, dn, summary, summaryEN); err != nil {
 		return WriteResult{}, err
 	}
@@ -839,6 +841,9 @@ func (s *Service) relocate(ctx context.Context, actor access.Actor, action, doma
 	risk := classifyStructural(pre, kind)
 	risk.merge(s.location(domainID, dn))
 	risk.merge(s.location(domainID, newDN))
+	if forceHigh {
+		risk.add("移动会改变对象适用的组策略与继承的权限委派", "Moving changes the Group Policy that applies to the object and the permissions it inherits")
+	}
 	return s.run(ctx, actor, &plan{
 		action: action, domainID: domainID, dn: dn, pre: pre, exists: true, risk: risk, expect: ex, resultDN: newDN,
 		summary: summary, summaryEN: summaryEN, digest: digestOf(dn, kind, newDN),
