@@ -1,0 +1,992 @@
+package directory
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/protocol/ldapx"
+	"github.com/tzf1003/touchad/internal/protocol/ldif"
+	"github.com/tzf1003/touchad/internal/service/errs"
+)
+
+// LDIF 导入的上限。
+const (
+	MaxImportBytes   int64 = 64 << 20 // 单个文件大小上限
+	MaxImportRecords       = 20000    // 单个文件的记录数上限（含语法错误的记录）
+
+	maxImportItems    = 1000 // 预览里「问题记录」与「正常记录」各最多列出多少条
+	maxItemLines      = 12   // 单条记录预览的最多行数
+	maxItemLineRunes  = 160  // 预览里单行的最大字符数
+	maxImportFailures = 500  // 结果里最多列出多少条失败明细
+	maxBatchTargets   = 20   // 确认框里列出的 DN 个数
+	childProbePage    = 50   // 删除前探测子对象时看的条数
+)
+
+// 记录检查结果。
+const (
+	ImportOK      = "ok"      // 可导入
+	ImportSkip    = "skip"    // 将跳过（新增的对象已存在）
+	ImportInvalid = "invalid" // 无法导入
+)
+
+// ImportSource 打开 LDIF 内容。每遍处理调用一次，调用方负责保证两次读到的是同一份内容（否则校验失败而中止）。
+type ImportSource func() (io.ReadCloser, error)
+
+// ImportOptions 是导入选项。
+type ImportOptions struct {
+	// PlanDigest 是预览返回的 PlanDigest。真正导入必须带上：服务端会重新分析并核对，
+	// 文件或目录状态与预览时不一致则拒绝（要求重新预览）。
+	PlanDigest string `json:"planDigest"`
+	// SkipInvalid：跳过检查未通过的记录继续导入；否则存在检查未通过的记录时拒绝开始。
+	SkipInvalid bool `json:"skipInvalid"`
+	// ContinueOnError：遇到服务器错误时继续后面的记录；默认遇到第一个错误就停止。
+	ContinueOnError bool `json:"continueOnError"`
+}
+
+// ImportCounts 是预览的统计。
+type ImportCounts struct {
+	Total    int `json:"total"`
+	Add      int `json:"add"`
+	Modify   int `json:"modify"`
+	Delete   int `json:"delete"`
+	Rename   int `json:"rename"` // modrdn（改名或移动）
+	Invalid  int `json:"invalid"`
+	Skipped  int `json:"skipped"`
+	HighRisk int `json:"highRisk"`
+}
+
+// ImportItem 是预览里的一条记录。Lines 是写出内容的纯文本摘要（敏感值已屏蔽，只当文本显示）。
+type ImportItem struct {
+	Index    int      `json:"index"` // 记录序号，从 1 起
+	Line     int      `json:"line"`  // 记录在文件里的起始行号
+	DN       string   `json:"dn"`
+	Type     string   `json:"type"` // add | modify | delete | modrdn；语法错误为空
+	Status   string   `json:"status"`
+	Reason   string   `json:"reason,omitempty"`
+	HighRisk bool     `json:"highRisk,omitempty"`
+	Lines    []string `json:"lines,omitempty"`
+}
+
+// ImportRisk 是聚合后的高风险原因及涉及的记录数。
+type ImportRisk struct {
+	Text   string `json:"text"`
+	TextEN string `json:"textEn"`
+	Count  int    `json:"count"`
+}
+
+// ImportPlan 是预览（试运行）结果：完整的变更清单与风险，不写目录。
+type ImportPlan struct {
+	DomainID string `json:"domainId"`
+	// Digest 是文件内容的 SHA-256（十六进制）；确认框与页面都只展示前 12 位用于核对。
+	Digest string `json:"digest"`
+	// PlanDigest 在 Digest 之外还覆盖逐条检查结果；真正导入时用它保证「所见即所写」。
+	PlanDigest     string       `json:"planDigest"`
+	Bytes          int64        `json:"bytes"`
+	Counts         ImportCounts `json:"counts"`
+	Items          []ImportItem `json:"items"`
+	ItemsTruncated bool         `json:"itemsTruncated,omitempty"`
+	Risks          []ImportRisk `json:"risks"`
+	// Secure：当前连接已加密。未加密连接上目录写入一律拒绝（明文不发送凭据与口令）。
+	Secure bool `json:"secure"`
+	// Writable：当前不处于只读模式；只读时只能预览。
+	Writable bool `json:"writable"`
+}
+
+// ImportFailure 是一条失败（或未能执行）的记录。
+type ImportFailure struct {
+	Index   int    `json:"index"`
+	Line    int    `json:"line"`
+	DN      string `json:"dn"`
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// ImportResult 是真正导入的结果：已执行/未执行都要讲清楚。
+type ImportResult struct {
+	Digest      string          `json:"digest"`
+	Total       int             `json:"total"`
+	Succeeded   int             `json:"succeeded"`
+	Failed      int             `json:"failed"`
+	Skipped     int             `json:"skipped"` // 检查阶段跳过（已存在/未通过且选择跳过）与执行时发现已存在
+	NotExecuted int             `json:"notExecuted"`
+	Stopped     bool            `json:"stopped"`
+	StopReason  string          `json:"stopReason,omitempty"`
+	AuditFailed int             `json:"auditFailed,omitempty"` // 写入成功但结果审计落盘失败的条数
+	Failures    []ImportFailure `json:"failures"`
+	// FailuresTruncated：失败明细超过上限被截断（计数仍然准确）。
+	FailuresTruncated bool `json:"failuresTruncated,omitempty"`
+}
+
+// ImportProgress 是导入进度。
+type ImportProgress struct {
+	Done    int `json:"done"`
+	Total   int `json:"total"`
+	Failed  int `json:"failed"`
+	Skipped int `json:"skipped"`
+}
+
+type ldifVerdict struct {
+	line   int
+	typ    ldif.ChangeType
+	hash   [32]byte
+	status string
+	high   bool
+}
+
+type ldifAnalysis struct {
+	plan     ImportPlan
+	verdicts []ldifVerdict
+	targets  []string // 将执行的记录里前若干条的 DN（供确认框）
+}
+
+var errImportTooLarge = errors.New("ldif: 文件过大")
+
+// limitReader 在读取量超过上限时报错（而不是静默截断）。
+type limitReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (l *limitReader) Read(p []byte) (int, error) {
+	if l.left <= 0 {
+		var b [1]byte
+		n, err := l.r.Read(b[:])
+		if n > 0 {
+			return 0, errImportTooLarge
+		}
+		return 0, err
+	}
+	if int64(len(p)) > l.left {
+		p = p[:l.left]
+	}
+	n, err := l.r.Read(p)
+	l.left -= int64(n)
+	return n, err
+}
+
+func ldifParseErr(err error) error {
+	if errors.Is(err, errImportTooLarge) {
+		return errs.New(CodeWriteInvalid, fmt.Sprintf("LDIF 文件超过 %d MiB 上限", MaxImportBytes>>20))
+	}
+	return errs.Wrap(CodeWriteInvalid, "读取 LDIF 文件失败", err)
+}
+
+// ---- 预览（试运行）----
+
+// PreviewLDIF 解析文件并对照目录的当前状态逐条检查，返回完整的变更清单；不写目录。
+// 只读模式下也可用（只读目录）。
+func (s *Service) PreviewLDIF(ctx context.Context, actor access.Actor, domainID string, src ImportSource) (ImportPlan, error) {
+	if domainID == "" || src == nil {
+		return ImportPlan{}, errs.New(errs.CodeInvalidArgument, "缺少域或 LDIF 文件")
+	}
+	gr, err := s.guard.Check(ctx, s.req(actor, access.ActDirectoryRead, domainID, "预览 LDIF 导入", "Preview an LDIF import", "", map[string]any{"purpose": "ldif_preview"}))
+	if err != nil {
+		return ImportPlan{}, err
+	}
+	a, err := s.analyzeLDIF(ctx, actor, domainID, src)
+	var detail map[string]any
+	if err == nil {
+		detail = map[string]any{"records": a.plan.Counts.Total, "digest": a.plan.Digest}
+	}
+	if ferr := gr.Finish(ctx, err, detail); err == nil && ferr != nil {
+		// 读审计失败不挡预览（预览不写目录）。
+		_ = ferr
+	}
+	if err != nil {
+		return ImportPlan{}, err
+	}
+	return a.plan, nil
+}
+
+type ldifEnt struct {
+	ent     ldapx.Entry
+	exists  bool
+	virtual bool // 由本文件里前面的记录新建，服务器上还没有
+}
+
+type ldifState struct {
+	s        *Service
+	ctx      context.Context
+	c        ldapx.Conn
+	domainID string
+	cache    map[string]*ldifEnt
+	deleted  map[string]bool
+	schema   map[string]bool // 小写属性名；nil 表示架构未载入（不做未知属性检查）
+}
+
+func (st *ldifState) key(dn string) string {
+	k, err := ldapx.NormalizeDN(dn)
+	if err != nil {
+		return strings.ToLower(strings.TrimSpace(dn))
+	}
+	return strings.ToLower(k)
+}
+
+func (st *ldifState) lookup(dn string) (*ldifEnt, error) {
+	k := st.key(dn)
+	if e, ok := st.cache[k]; ok {
+		return e, nil
+	}
+	r, ok, err := ldapx.ReadEntry(st.ctx, st.c, dn, preflightAttrs, MaxValuesPerAttr)
+	if err != nil {
+		// 真实服务器对不存在的 base 对象返回 noSuchObject（而不是空结果）。
+		if ldapx.ResultKind(err) != "no_such_object" {
+			return nil, err
+		}
+		ok = false
+	}
+	e := &ldifEnt{ent: r.Entry, exists: ok}
+	st.cache[k] = e
+	return e, nil
+}
+
+func (st *ldifState) inScope(dn string) bool {
+	root := st.s.rootOf(st.domainID)
+	for _, nc := range []string{root.DefaultNamingContext, root.ConfigurationNamingContext, root.SchemaNamingContext} {
+		if nc != "" && (ldapx.SameDN(dn, nc) || ldapx.UnderDN(dn, nc)) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasForeignChildren 报告 dn 下是否还有不会被本文件前面的删除清掉的子对象（LDIF 的 delete 不递归）。
+func (st *ldifState) hasForeignChildren(dn string) (bool, error) {
+	res, err := st.c.SearchPage(st.ctx, ldapx.PageRequest{SearchRequest: ldapx.SearchRequest{BaseDN: dn, Scope: ldapx.ScopeOne,
+		Filter: "(objectClass=*)", Attributes: []string{"1.1"}}, PageSize: childProbePage})
+	if err != nil {
+		if ldapx.ResultKind(err) == "no_such_object" {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, e := range res.Entries {
+		if !st.deleted[st.key(e.DN)] {
+			return true, nil
+		}
+	}
+	return !res.Done && len(res.Cookie) > 0, nil
+}
+
+type riskAgg struct {
+	en    string
+	count int
+}
+
+func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID string, src ImportSource) (*ldifAnalysis, error) {
+	// 架构与机密属性集先载入（失败不影响分析，只是少了「未知属性」检查）。放在占用连接之前，避免嵌套租用。
+	s.ensureConfidential(ctx, actor, domainID)
+	var schemaNames map[string]bool
+	if err := s.ensureSchema(ctx, actor, domainID); err == nil {
+		schemaNames = map[string]bool{}
+		s.mu.Lock()
+		if sc := s.schemas[domainID]; sc != nil {
+			for _, a := range sc.attrs {
+				schemaNames[strings.ToLower(a.Name)] = true
+			}
+		}
+		s.mu.Unlock()
+	}
+	ro, err := s.guard.GlobalReadOnly(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var out *ldifAnalysis
+	err = s.do(ctx, actor, domainID, 0, func(c ldapx.Conn, _ uint64) error {
+		out = nil // 连接中断重试时从头再来
+		rc, err := src()
+		if err != nil {
+			return errs.Wrap(CodeWriteInvalid, "无法打开 LDIF 文件", err)
+		}
+		defer rc.Close()
+		fh := sha256.New()
+		lr := &limitReader{r: io.TeeReader(rc, fh), left: MaxImportBytes}
+		p := ldif.NewParser(lr, ldif.DefaultLimits())
+		st := &ldifState{s: s, ctx: ctx, c: c, domainID: domainID, cache: map[string]*ldifEnt{}, deleted: map[string]bool{}, schema: schemaNames}
+		a := &ldifAnalysis{}
+		a.plan.DomainID, a.plan.Secure, a.plan.Writable = domainID, c.Secure(), !ro
+		agg := map[string]*riskAgg{}
+		var problems, regular []ImportItem
+		pd := sha256.New()
+		pd.Write([]byte(domainID))
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			rec, perr := p.Next()
+			if perr == io.EOF {
+				break
+			}
+			idx := len(a.verdicts) + 1
+			if idx > MaxImportRecords {
+				return errs.New(CodeWriteInvalid, fmt.Sprintf("记录数超过 %d 条的上限，请拆分文件", MaxImportRecords))
+			}
+			var item ImportItem
+			var v ldifVerdict
+			if perr != nil {
+				se, ok := ldif.IsSyntax(perr)
+				if !ok {
+					return ldifParseErr(perr)
+				}
+				v = ldifVerdict{line: se.Line, status: ImportInvalid}
+				item = ImportItem{Index: idx, Line: se.Line, Status: ImportInvalid, Reason: se.Error()}
+			} else {
+				var risk WriteRisk
+				item, v, risk = st.check(idx, rec, a.plan.Secure)
+				for i, r := range risk.Risks {
+					g := agg[r]
+					if g == nil {
+						g = &riskAgg{en: risk.RisksEN[i]}
+						agg[r] = g
+					}
+					g.count++
+				}
+			}
+			a.verdicts = append(a.verdicts, v)
+			fmt.Fprintf(pd, "%d|%s|%s|%t|%x\n", idx, v.status, v.typ, v.high, v.hash)
+			countVerdict(&a.plan.Counts, v)
+			if v.status == ImportOK && len(a.targets) < maxBatchTargets {
+				a.targets = append(a.targets, item.DN)
+			}
+			if v.status == ImportOK {
+				if len(regular) < maxImportItems {
+					regular = append(regular, item)
+				} else {
+					a.plan.ItemsTruncated = true
+				}
+			} else if len(problems) < maxImportItems {
+				problems = append(problems, item)
+			} else {
+				a.plan.ItemsTruncated = true
+			}
+		}
+		// 问题记录排前面；正常记录里高风险的排在普通的前面。
+		sort.SliceStable(regular, func(i, j int) bool { return regular[i].HighRisk && !regular[j].HighRisk })
+		a.plan.Items = append(problems, regular...)
+		a.plan.Digest = hex.EncodeToString(fh.Sum(nil))
+		fmt.Fprintf(pd, "file|%s", a.plan.Digest)
+		a.plan.PlanDigest = hex.EncodeToString(pd.Sum(nil))
+		a.plan.Bytes = MaxImportBytes - lr.left
+		a.plan.Risks = make([]ImportRisk, 0, len(agg))
+		for zh, g := range agg {
+			a.plan.Risks = append(a.plan.Risks, ImportRisk{Text: zh, TextEN: g.en, Count: g.count})
+		}
+		sort.Slice(a.plan.Risks, func(i, j int) bool {
+			if a.plan.Risks[i].Count != a.plan.Risks[j].Count {
+				return a.plan.Risks[i].Count > a.plan.Risks[j].Count
+			}
+			return a.plan.Risks[i].Text < a.plan.Risks[j].Text
+		})
+		out = a
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return nil, errs.New(CodeReadFailed, "分析 LDIF 失败")
+	}
+	return out, nil
+}
+
+func countVerdict(c *ImportCounts, v ldifVerdict) {
+	c.Total++
+	switch v.status {
+	case ImportInvalid:
+		c.Invalid++
+	case ImportSkip:
+		c.Skipped++
+	}
+	if v.status != ImportInvalid {
+		switch v.typ {
+		case ldif.Add:
+			c.Add++
+		case ldif.Modify:
+			c.Modify++
+		case ldif.Delete:
+			c.Delete++
+		case ldif.ModRDN:
+			c.Rename++
+		}
+		if v.high && v.status == ImportOK {
+			c.HighRisk++
+		}
+	}
+}
+
+func b64Values(vals []string) []string {
+	out := make([]string, len(vals))
+	for i, v := range vals {
+		out[i] = base64.StdEncoding.EncodeToString([]byte(v))
+	}
+	return out
+}
+
+// addRequestOf 把 add 记录转成 AddRequest。值一律按 base64 传入，以便二进制与 NUL 原样写出。
+func addRequestOf(domainID string, rec *ldif.Record) (AddRequest, error) {
+	rdn, err := ldapx.FirstRDN(rec.DN)
+	if err != nil {
+		return AddRequest{}, errs.New(errs.CodeInvalidArgument, "DN 格式不正确")
+	}
+	parent, err := ldapx.ParentDN(rec.DN)
+	if err != nil || parent == "" {
+		return AddRequest{}, errs.New(errs.CodeInvalidArgument, "DN 缺少父容器")
+	}
+	req := AddRequest{DomainID: domainID, ParentDN: parent, RDN: rdn}
+	for _, a := range rec.Attrs {
+		if strings.EqualFold(a.Name, "objectClass") {
+			req.ObjectClasses = append(req.ObjectClasses, a.Values...)
+			continue
+		}
+		req.Attributes = append(req.Attributes, AttrChange{Op: OpAdd, Attr: a.Name, Values: b64Values(a.Values), Base64: true})
+	}
+	if len(req.ObjectClasses) == 0 {
+		return AddRequest{}, errs.New(CodeWriteInvalid, "新增记录缺少 objectClass")
+	}
+	return req, nil
+}
+
+func modifyRequestOf(domainID string, rec *ldif.Record) ModifyRequest {
+	req := ModifyRequest{DomainID: domainID, DN: rec.DN}
+	for _, m := range rec.Mods {
+		op := OpReplace
+		switch m.Op {
+		case ldif.OpAdd:
+			op = OpAdd
+		case ldif.OpDelete:
+			op = OpDelete
+		}
+		req.Changes = append(req.Changes, AttrChange{Op: op, Attr: m.Attr, Values: b64Values(m.Values), Base64: true})
+	}
+	return req
+}
+
+// modrdnPlan 校验 modrdn 记录并算出新 DN；分析与执行共用，保证两边判定一致。
+func (s *Service) modrdnPlan(domainID string, rec *ldif.Record) (dn, newRDN, newParent, newDN string, moving bool, err error) {
+	if dn, err = s.needTarget(domainID, rec.DN); err != nil {
+		return
+	}
+	cur, perr := ldapx.ParentDN(dn)
+	if perr != nil || cur == "" {
+		err = errs.New(errs.CodeInvalidArgument, "DN 格式不正确")
+		return
+	}
+	newParent = cur
+	if rec.HasNewSuperior {
+		if newParent, err = s.needTarget(domainID, rec.NewSuperior); err != nil {
+			return
+		}
+	}
+	if newDN, err = ldapx.JoinDN(strings.TrimSpace(rec.NewRDN), newParent); err != nil {
+		err = errs.Wrap(errs.CodeInvalidArgument, "新名称（RDN）或新父容器格式不正确", err)
+		return
+	}
+	if ldapx.SameDN(dn, newDN) {
+		err = errs.New(CodeWriteInvalid, "新名称与位置和原来相同")
+		return
+	}
+	if ldapx.SameDN(newParent, dn) || ldapx.UnderDN(newParent, dn) {
+		err = errs.New(CodeWriteInvalid, "不能把对象移到它自己或它的子孙之下")
+		return
+	}
+	newRDN, _ = ldapx.FirstRDN(newDN)
+	moving = !ldapx.SameDN(cur, newParent)
+	return
+}
+
+func (s *Service) importModRDN(ctx context.Context, actor access.Actor, domainID string, rec *ldif.Record) (WriteResult, error) {
+	dn, newRDN, newParent, newDN, moving, err := s.modrdnPlan(domainID, rec)
+	if err != nil {
+		return WriteResult{}, err
+	}
+	if err := s.checkNotRoot(ctx, actor, domainID, dn); err != nil {
+		return WriteResult{}, err
+	}
+	if moving {
+		return s.relocateOpt(ctx, actor, access.ActDirectoryMove, domainID, dn, newRDN, newParent, newDN, Expect{},
+			fmt.Sprintf("移动 %s 到 %s", dn, newDN), fmt.Sprintf("Move %s to %s", dn, newDN), "move", rec.DeleteOldRDN)
+	}
+	return s.relocateOpt(ctx, actor, access.ActDirectoryRename, domainID, dn, newRDN, "", newDN, Expect{},
+		fmt.Sprintf("把 %s 改名为 %s", dn, newRDN), fmt.Sprintf("Rename %s to %s", dn, newRDN), "rename", rec.DeleteOldRDN)
+}
+
+var unicodePwdRisk = WriteRisk{High: true,
+	Risks:   []string{"设置账号口令（unicodePwd）：值不会显示，也不会写入日志与审计"},
+	RisksEN: []string{"Sets an account password (unicodePwd): the value is never displayed, logged or audited"}}
+
+// check 检查一条记录对照目录当前状态（含本文件前面记录的效果）是否可导入，返回预览条目、判定和风险。
+func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, ldifVerdict, WriteRisk) {
+	s := st.s
+	item := ImportItem{Index: idx, Line: rec.Line, DN: rec.DN, Type: string(rec.Type), Status: ImportOK}
+	v := ldifVerdict{line: rec.Line, typ: rec.Type, hash: rec.Hash, status: ImportOK}
+	var risk WriteRisk
+	invalid := func(reason string) (ImportItem, ldifVerdict, WriteRisk) {
+		item.Status, item.Reason = ImportInvalid, reason
+		v.status = ImportInvalid
+		return item, v, WriteRisk{}
+	}
+	fail := func(err error) (ImportItem, ldifVerdict, WriteRisk) {
+		msg := err.Error()
+		var u interface{ UserMessage() string }
+		if errors.As(err, &u) {
+			msg = u.UserMessage()
+		}
+		return invalid(msg)
+	}
+
+	dn := strings.TrimSpace(rec.DN)
+	if _, err := ldapx.NormalizeDN(dn); err != nil {
+		return invalid("DN 格式不正确")
+	}
+	if !st.inScope(dn) {
+		return invalid("不在该域的命名上下文之内")
+	}
+	if !secure {
+		return invalid("当前连接未加密，不允许写入")
+	}
+
+	var names []string
+	switch rec.Type {
+	case ldif.Add:
+		for _, a := range rec.Attrs {
+			names = append(names, a.Name)
+		}
+	case ldif.Modify:
+		for _, m := range rec.Mods {
+			names = append(names, m.Attr)
+		}
+	}
+	for _, n := range names {
+		if IsPasswordAttribute(n) && !strings.EqualFold(n, "unicodePwd") {
+			return invalid("口令类属性只能经专门的重置口令流程写入：" + n)
+		}
+		if st.schema != nil && validateName(n) == nil && !st.schema[strings.ToLower(n)] {
+			return invalid("架构里没有这个属性：" + n)
+		}
+	}
+	sens := s.sensMap(st.domainID, names)
+	item.Lines = previewLines(rec, sens)
+
+	touchesPwd := false
+	for _, n := range names {
+		if strings.EqualFold(n, "unicodePwd") {
+			touchesPwd = true
+		}
+	}
+	if touchesPwd {
+		risk.merge(unicodePwdRisk)
+	}
+
+	switch rec.Type {
+	case ldif.Add:
+		req, err := addRequestOf(st.domainID, rec)
+		if err != nil {
+			return fail(err)
+		}
+		attrs := []AttrChange{{Op: OpAdd, Attr: "objectClass", Values: req.ObjectClasses}}
+		attrs = append(attrs, req.Attributes...)
+		changes, err := s.toLDAPChanges(attrs, true)
+		if err != nil {
+			return fail(err)
+		}
+		cur, err := st.lookup(dn)
+		if err != nil {
+			return fail(err)
+		}
+		if cur.exists {
+			item.Status, item.Reason = ImportSkip, "对象已存在，将跳过"
+			v.status = ImportSkip
+			return item, v, WriteRisk{}
+		}
+		parent, err := st.lookup(req.ParentDN)
+		if err != nil {
+			return fail(err)
+		}
+		if !parent.exists {
+			return invalid("父容器不存在（或当前账号看不到它）")
+		}
+		var rest []ldapx.Change
+		for _, c := range changes {
+			if !strings.EqualFold(c.Attr, "objectClass") {
+				rest = append(rest, c)
+			}
+		}
+		risk.merge(classifyChanges(ldapx.Entry{}, rest, sens))
+		risk.merge(s.location(st.domainID, dn))
+		for _, oc := range req.ObjectClasses {
+			if l := strings.ToLower(oc); l == "attributeschema" || l == "classschema" {
+				risk.add("新建架构对象（不可逆，影响整个林）", "Creating a schema object (irreversible, forest-wide)")
+			}
+		}
+		st.cache[st.key(dn)] = &ldifEnt{ent: ldapx.Entry{DN: dn}, exists: true, virtual: true}
+	case ldif.Modify:
+		req := modifyRequestOf(st.domainID, rec)
+		changes, err := s.toLDAPChanges(req.Changes, true)
+		if err != nil {
+			return fail(err)
+		}
+		cur, err := st.lookup(dn)
+		if err != nil {
+			return fail(err)
+		}
+		if !cur.exists {
+			return invalid("对象不存在（或当前账号看不到它）")
+		}
+		risk.merge(classifyChanges(cur.ent, changes, sens))
+		risk.merge(s.location(st.domainID, dn))
+		if s.isNCRoot(st.domainID, dn) {
+			risk.add("目标是命名上下文的根对象：改动会影响整个域/林的策略（如口令/锁定策略、MachineAccountQuota）", "The target is a naming-context root object: changes affect domain/forest-wide policy (password/lockout policy, MachineAccountQuota)")
+		}
+	case ldif.Delete:
+		if s.isNCRoot(st.domainID, dn) {
+			return invalid("命名上下文的根不能被删除")
+		}
+		cur, err := st.lookup(dn)
+		if err != nil {
+			return fail(err)
+		}
+		if !cur.exists {
+			return invalid("对象不存在（或当前账号看不到它）")
+		}
+		if !cur.virtual {
+			if foreign, err := st.hasForeignChildren(dn); err != nil {
+				return fail(err)
+			} else if foreign {
+				return invalid("对象下还有子对象：LDIF 的 delete 不递归，请先在文件里删除子对象")
+			}
+		}
+		risk.merge(classifyStructural(cur.ent, "delete"))
+		risk.merge(s.location(st.domainID, dn))
+		risk.add("删除后无法撤销（除非域已启用回收站并由管理员恢复）", "Deletion cannot be undone (unless the AD Recycle Bin is enabled and an admin restores it)")
+		cur.exists = false
+		st.deleted[st.key(dn)] = true
+	case ldif.ModRDN:
+		_, _, newParent, newDN, moving, err := s.modrdnPlan(st.domainID, rec)
+		if err != nil {
+			return fail(err)
+		}
+		if s.isNCRoot(st.domainID, dn) {
+			return invalid("命名上下文的根不能被移动或改名")
+		}
+		if !st.inScope(newDN) {
+			return invalid("新位置不在该域的命名上下文之内")
+		}
+		cur, err := st.lookup(dn)
+		if err != nil {
+			return fail(err)
+		}
+		if !cur.exists {
+			return invalid("对象不存在（或当前账号看不到它）")
+		}
+		if moving {
+			np, err := st.lookup(newParent)
+			if err != nil {
+				return fail(err)
+			}
+			if !np.exists {
+				return invalid("新的父容器不存在（或当前账号看不到它）")
+			}
+		}
+		target, err := st.lookup(newDN)
+		if err != nil {
+			return fail(err)
+		}
+		if target.exists {
+			return invalid("新名称已被同一容器里的另一个对象占用")
+		}
+		kind := "rename"
+		if moving {
+			kind = "move"
+		}
+		risk.merge(classifyStructural(cur.ent, kind))
+		risk.merge(s.location(st.domainID, dn))
+		risk.merge(s.location(st.domainID, newDN))
+		cur.exists = false
+		st.deleted[st.key(dn)] = true
+		moved := *cur
+		moved.exists = true
+		moved.ent.DN = newDN
+		st.cache[st.key(newDN)] = &moved
+	default:
+		return invalid("不支持的变更类型")
+	}
+	if risk.High {
+		item.HighRisk, v.high = true, true
+	}
+	return item, v, risk
+}
+
+// ---- 预览文本 ----
+
+func cleanText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+func clipRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:n]) + "…"
+}
+
+func previewValue(name, v string, masked bool) string {
+	if masked || IsPasswordAttribute(name) {
+		return "***"
+	}
+	if !utf8.ValidString(v) || strings.IndexFunc(v, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) >= 0 {
+		return fmt.Sprintf("<二进制 %d 字节>", len(v))
+	}
+	return clipRunes(cleanText(v), maxItemLineRunes)
+}
+
+// previewLines 把记录写成 LDIF 风格的纯文本行（敏感与口令类值以 *** 代替），仅供页面当文本显示。
+func previewLines(rec *ldif.Record, sens map[string]bool) []string {
+	var lines []string
+	val := func(name string, vals []string) {
+		for _, v := range vals {
+			lines = append(lines, name+": "+previewValue(name, v, sens[attrKey(name)]))
+		}
+	}
+	switch rec.Type {
+	case ldif.Add:
+		for _, a := range rec.Attrs {
+			val(a.Name, a.Values)
+		}
+	case ldif.Modify:
+		for _, m := range rec.Mods {
+			lines = append(lines, string(m.Op)+": "+clipRunes(cleanText(m.Attr), maxItemLineRunes))
+			val(m.Attr, m.Values)
+		}
+	case ldif.ModRDN:
+		lines = append(lines, "newrdn: "+clipRunes(cleanText(rec.NewRDN), maxItemLineRunes))
+		if rec.DeleteOldRDN {
+			lines = append(lines, "deleteoldrdn: 1")
+		} else {
+			lines = append(lines, "deleteoldrdn: 0")
+		}
+		if rec.HasNewSuperior {
+			lines = append(lines, "newsuperior: "+clipRunes(cleanText(rec.NewSuperior), maxItemLineRunes))
+		}
+	}
+	if len(lines) > maxItemLines {
+		n := len(lines)
+		lines = append(lines[:maxItemLines], fmt.Sprintf("…（共 %d 行）", n))
+	}
+	return lines
+}
+
+// ---- 真正导入 ----
+
+func (a *ldifAnalysis) executable() int {
+	n := 0
+	for _, v := range a.verdicts {
+		if v.status == ImportOK {
+			n++
+		}
+	}
+	return n
+}
+
+// ImportLDIF 真正导入。流程：只读闸门 → 重新分析并核对 PlanDigest → 整个批次一次 Guard 判定
+// （高风险：Go 侧原生确认框，写明记录数、操作类型分布、风险项与内容摘要）→ 逐条经现有写入服务执行，
+// 每条各有 Guard 判定与两段式审计；遇到错误按选项停止或继续，结果里写明已执行/未执行。
+func (s *Service) ImportLDIF(ctx context.Context, actor access.Actor, domainID string, src ImportSource, opts ImportOptions, progress func(ImportProgress)) (ImportResult, error) {
+	if domainID == "" || src == nil {
+		return ImportResult{}, errs.New(errs.CodeInvalidArgument, "缺少域或 LDIF 文件")
+	}
+	if strings.TrimSpace(opts.PlanDigest) == "" {
+		return ImportResult{}, errs.New(errs.CodeInvalidArgument, "缺少预览摘要：请先预览（试运行）再导入")
+	}
+	const sumZH, sumEN = "导入 LDIF 文件", "Import an LDIF file"
+	if err := s.readOnlyGate(ctx, actor, access.ActDirectoryImport, domainID, "", sumZH, sumEN); err != nil {
+		return ImportResult{}, err
+	}
+	a, err := s.analyzeLDIF(ctx, actor, domainID, src)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	if a.plan.PlanDigest != opts.PlanDigest {
+		return ImportResult{}, errs.New(CodeWriteConflict, "文件或目录的状态与预览时不一致，已放弃导入").WithHint("请重新预览，确认清单后再导入")
+	}
+	if !a.plan.Secure {
+		return ImportResult{}, errs.New(CodeWriteDenied, "当前连接未加密，不允许写入")
+	}
+	c := a.plan.Counts
+	if c.Invalid > 0 && !opts.SkipInvalid {
+		return ImportResult{}, errs.New(CodeWriteInvalid, fmt.Sprintf("有 %d 条记录检查未通过，不能导入", c.Invalid)).WithHint("修正文件，或勾选「跳过检查失败的记录」")
+	}
+	todo := a.executable()
+	if todo == 0 {
+		return ImportResult{}, errs.New(CodeWriteInvalid, "没有可导入的记录")
+	}
+
+	var risksZH, risksEN []string
+	for _, r := range a.plan.Risks {
+		risksZH = append(risksZH, fmt.Sprintf("%s（%d 条记录）", r.Text, r.Count))
+		risksEN = append(risksEN, fmt.Sprintf("%s (%d records)", r.TextEN, r.Count))
+	}
+	dist := fmt.Sprintf("新增 %d、修改 %d、删除 %d、改名/移动 %d", c.Add, c.Modify, c.Delete, c.Rename)
+	distEN := fmt.Sprintf("add %d, modify %d, delete %d, rename/move %d", c.Add, c.Modify, c.Delete, c.Rename)
+	req := s.req(actor, access.ActDirectoryImport, domainID,
+		fmt.Sprintf("导入 LDIF：%d 条记录（%s）", todo, dist), fmt.Sprintf("Import LDIF: %d records (%s)", todo, distEN), "",
+		map[string]any{"records": todo, "total": c.Total, "add": c.Add, "modify": c.Modify, "delete": c.Delete, "rename": c.Rename,
+			"high_risk": c.HighRisk, "invalid": c.Invalid, "skipped": c.Skipped, "skip_invalid": opts.SkipInvalid,
+			"continue_on_error": opts.ContinueOnError, "digest": a.plan.Digest, "bytes": a.plan.Bytes})
+	req.Risk = access.RiskHigh
+	req.Risks = append([]string{"批量写入目录：每条记录各自写审计；高风险记录不再逐条弹框，以这次确认为准"}, risksZH...)
+	req.RisksEN = append([]string{"Bulk write: every record is audited on its own; high-risk records are not confirmed one by one — this confirmation covers them"}, risksEN...)
+	req.Targets = a.targets
+	req.Digest = a.plan.Digest
+	gr, err := s.guard.Check(ctx, req)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	res := s.runImport(withLDIFBatch(ctx, gr), actor, domainID, src, a, opts, progress)
+	res.Digest = a.plan.Digest
+	var ferr error
+	if res.Stopped || res.Failed > 0 {
+		ferr = errs.New(CodeWriteFailed, fmt.Sprintf("导入未全部完成：成功 %d、失败 %d、未执行 %d", res.Succeeded, res.Failed, res.NotExecuted))
+	}
+	if aerr := gr.Finish(ctx, ferr, map[string]any{"succeeded": res.Succeeded, "failed": res.Failed, "skipped": res.Skipped,
+		"not_executed": res.NotExecuted, "stopped": res.Stopped, "audit_failed": res.AuditFailed}); aerr != nil {
+		res.AuditFailed++
+	}
+	return res, nil
+}
+
+func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID string, src ImportSource, a *ldifAnalysis, opts ImportOptions, progress func(ImportProgress)) ImportResult {
+	total := len(a.verdicts)
+	res := ImportResult{Total: total, Failures: []ImportFailure{}}
+	done := 0
+	report := func() {
+		if progress != nil {
+			progress(ImportProgress{Done: done, Total: total, Failed: res.Failed, Skipped: res.Skipped})
+		}
+	}
+	addFail := func(f ImportFailure) {
+		if len(res.Failures) < maxImportFailures {
+			res.Failures = append(res.Failures, f)
+		} else {
+			res.FailuresTruncated = true
+		}
+	}
+	stop := func(reason string) {
+		res.Stopped, res.StopReason = true, reason
+		res.NotExecuted = total - done
+	}
+
+	rc, err := src()
+	if err != nil {
+		stop("无法重新打开 LDIF 文件：" + err.Error())
+		return res
+	}
+	defer rc.Close()
+	p := ldif.NewParser(&limitReader{r: rc, left: MaxImportBytes}, ldif.DefaultLimits())
+	for i := 0; i < total; i++ {
+		if err := ctx.Err(); err != nil {
+			stop("已取消")
+			return res
+		}
+		rec, perr := p.Next()
+		v := a.verdicts[i]
+		if perr != nil {
+			if se, ok := ldif.IsSyntax(perr); ok && v.status == ImportInvalid && se.Line == v.line {
+				res.Skipped++
+				done++
+				continue
+			}
+			stop("文件在预览之后发生了变化，已中止")
+			return res
+		}
+		if rec.Hash != v.hash || rec.Type != v.typ || rec.Line != v.line {
+			stop(fmt.Sprintf("文件在预览之后发生了变化（第 %d 行附近），已中止", rec.Line))
+			return res
+		}
+		if v.status != ImportOK {
+			res.Skipped++
+			done++
+			report()
+			continue
+		}
+		wr, err := s.execLDIFRecord(ctx, actor, domainID, rec)
+		done++
+		if err != nil {
+			if errs.Code(err) == CodeWriteExists && rec.Type == ldif.Add {
+				res.Skipped++
+				report()
+				continue
+			}
+			res.Failed++
+			f := ImportFailure{Index: i + 1, Line: rec.Line, DN: rec.DN, Type: string(rec.Type), Code: errs.Code(err), Message: userMessage(err)}
+			addFail(f)
+			report()
+			var de *access.DeniedError
+			switch {
+			case errors.As(err, &de):
+				stop("写入被拒绝：" + de.Reason)
+				return res
+			case errors.Is(err, context.Canceled):
+				stop("已取消")
+				return res
+			case !opts.ContinueOnError:
+				stop(fmt.Sprintf("第 %d 条记录失败，已按设置停止", i+1))
+				return res
+			}
+			continue
+		}
+		res.Succeeded++
+		if wr.AuditFailed {
+			res.AuditFailed++
+		}
+		report()
+	}
+	return res
+}
+
+func userMessage(err error) string {
+	var u interface{ UserMessage() string }
+	if errors.As(err, &u) {
+		return u.UserMessage()
+	}
+	var de *access.DeniedError
+	if errors.As(err, &de) {
+		return de.Reason
+	}
+	return "写入失败"
+}
+
+func (s *Service) execLDIFRecord(ctx context.Context, actor access.Actor, domainID string, rec *ldif.Record) (WriteResult, error) {
+	switch rec.Type {
+	case ldif.Add:
+		req, err := addRequestOf(domainID, rec)
+		if err != nil {
+			return WriteResult{}, err
+		}
+		return s.AddEntry(ctx, actor, req)
+	case ldif.Modify:
+		return s.ModifyEntry(ctx, actor, modifyRequestOf(domainID, rec))
+	case ldif.Delete:
+		return s.DeleteEntry(ctx, actor, DeleteRequest{DomainID: domainID, DN: rec.DN})
+	case ldif.ModRDN:
+		return s.importModRDN(ctx, actor, domainID, rec)
+	}
+	return WriteResult{}, errs.New(CodeWriteInvalid, "不支持的变更类型")
+}

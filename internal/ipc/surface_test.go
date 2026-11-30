@@ -17,6 +17,7 @@ func TestBoundServicesExportedSurface(t *testing.T) {
 	}{
 		"DomainService":     {NewDomainService(m), []string{"Create", "Delete", "Discover", "Get", "List", "PinCertificate", "Test", "TestDraft", "UnpinCertificate", "Update"}},
 		"DirectoryService":  {NewDirectoryService(m), []string{"ACL", "AddEntry", "Children", "CloseCursor", "Connect", "Connection", "DeleteEntry", "DeleteQuery", "Disconnect", "Entry", "GPOs", "ListQueries", "ModifyEntry", "MoveEntry", "RenameEntry", "RevealSecret", "SaveQuery", "Schema", "Search", "Trusts", "ValidateFilter"}},
+		"LdifService":       {NewLdifService(m), []string{"CancelImport", "Export", "Import", "PickFile", "Preview", "ReleaseFile"}},
 		"AccessService":     {NewAccessService(m), []string{"EnableWriteMode", "SetDistinctApprover", "SetReadOnly", "SetStartReadOnly", "State"}},
 		"CredentialService": {NewCredentialService(m), []string{"Create", "Delete", "List", "Update"}},
 		"AuditService":      {NewAuditService(m), []string{"List", "Verify"}},
@@ -55,6 +56,9 @@ func TestServicesNotReadyBeforeAttach(t *testing.T) {
 	}
 	if _, err := NewDirectoryService(m).GPOs(ctx, "d"); !errors.Is(err, ErrNotReady) {
 		t.Errorf("DirectoryService.GPOs: %v", err)
+	}
+	if _, err := NewLdifService(m).Preview(ctx, "d", "h"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("LdifService.Preview: %v", err)
 	}
 	if _, err := NewAccessService(m).State(ctx); !errors.Is(err, ErrNotReady) {
 		t.Errorf("AccessService.State: %v", err)

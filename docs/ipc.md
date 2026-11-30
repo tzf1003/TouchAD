@@ -95,6 +95,20 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 敏感属性（ARCHITECTURE §8.3）在所有读取路径上都被替换为遮蔽标记（`masked:true`，值为「已屏蔽」），不进日志与审计。
 事件 `domain:connection`（`DirConnectionDTO`）：连接状态变化（connecting/connected/degraded/…）时广播。
 
+### LdifService（#19）
+LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统原生对话框选取，页面只持有不透明句柄（最多 8 个，LRU 淘汰）；不存在「页面传路径」的方法。
+
+| 方法 | 说明 |
+|---|---|
+| `PickFile()` | 原生「打开文件」对话框；返回 `LdifFileDTO{handle,name,size}`，取消时 `handle` 为空（不是错误） |
+| `ReleaseFile(handle)` | 丢弃句柄（幂等） |
+| `Preview(domainId, handle)` | 试运行：解析并对照目录当前状态逐条检查，返回 `LdifPlanDTO{digest,planDigest,counts,items,risks,secure,writable}`；**不写目录**，只读模式下也可用。语法错误按行号定位；记录里的 control 一律拒绝；`;range=` 之类带选项的属性名只允许出现在导出里 |
+| `Import(domainId, handle, {planDigest,skipInvalid,continueOnError})` | 必须带预览返回的 `planDigest`；服务端重新分析并核对，文件或目录状态变了就拒绝（`directory.write_conflict`）。写模式 + 加密连接才行；整个批次一次 Guard 判定（高风险，Go 侧原生确认框，列出记录数、变更类型分布、风险项与文件摘要），随后逐条经现有写服务执行、各自两段式审计。默认遇到第一个错误即停止；`LdifResultDTO` 写明成功/失败/跳过/未执行。进度走事件 `ldif:progress` |
+| `CancelImport()` | 取消正在进行的导入（已执行的不回滚，未执行的计入 `notExecuted`） |
+| `Export({domainId,baseDn,scope,filter,attributes,maxResults})` | 先弹原生「保存」对话框（取消则不搜索、不写文件），再分页搜索并写成 LDIF（临时文件 + 原子改名，权限 0600）。敏感属性（ARCHITECTURE §8.3）与口令类属性**一律不导出**，没有「包含敏感属性」的选项；被排除的属性名写在文件头注释与返回值里。动作 `directory.export`，审计范围/条数/被排除的属性名。MCP 不可用 |
+
+事件 `ldif:progress`（`LdifProgressDTO{done,total,failed,skipped}`）。
+
 ### AccessService
 | 方法 | 说明 |
 |---|---|

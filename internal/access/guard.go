@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tzf1003/touchad/internal/audit"
@@ -60,6 +61,10 @@ type Request struct {
 	// 允许时风险一律提升为 high（须原生确认，且审计 risk=high）。ldapx 在协议层还会再拒绝一次（纵深防御）。
 	Plaintext        bool
 	PlaintextAllowed bool
+	// Covered 让一个高风险请求由「已经过原生确认的批次请求」覆盖：不再单独弹框，但仍照常判定只读、策略与审计，
+	// 并在判定记录里写明所属批次。只有 Go 侧业务代码能构造（Grant 不可由页面持有）；要求被覆盖的批次是
+	// ActDirectoryImport、已确认、尚未结束，且发起者与域相同——否则拒绝（fail closed）。
+	Covered *Grant
 	// Detail 写入审计（会脱敏）。
 	Detail any
 }
@@ -210,6 +215,8 @@ type Grant struct {
 	risk      Risk
 	audited   bool
 	once      sync.Once
+	confirmed bool        // 已经过原生确认（只在 check 里、返回前写入）
+	finished  atomic.Bool // Done 已调用
 }
 
 // RequestID 返回关联判定与结果记录的请求 ID。
@@ -256,6 +263,7 @@ func (e *AuditOutcomeError) IsRetryable() bool { return false }
 // 返回审计写入错误（调用方应记录日志，但不应因此回滚已完成的动作）。
 func (gr *Grant) Done(ctx context.Context, err error, detail any) error {
 	var werr error
+	gr.finished.Store(true)
 	gr.once.Do(func() {
 		if !gr.audited {
 			return
@@ -374,6 +382,7 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 		gr.risk = RiskHigh
 	}
 	// 4. 风险：高风险须 Go 侧确认；MCP 永不能确认（只能走提案/审批，P6）。
+	coveredBy := ""
 	if gr.risk == RiskHigh {
 		if req.Actor.Kind() == "mcp" {
 			return deny("access.confirm_required", "高风险操作不能由 MCP 直接发起，请提交提案由操作员审批")
@@ -382,21 +391,29 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 			// 已要求审批人不同于发起人，但 Phase 1 只有本机单操作者，没有第二个审批通道（Phase 5/6）。fail closed。
 			return deny("access.approver_required", "已配置「审批人须不同于发起人」，当前没有可用的审批通道；单人使用请在设置里关闭该约束")
 		}
-		c := g.getConfirmer()
-		if c == nil {
-			return deny("access.confirm_required", "高风险操作需要操作员确认，但当前环境无法弹出确认框")
-		}
-		slot, code, reason := g.acquireConfirm(req.Action)
-		if slot == nil {
-			return deny(code, reason)
-		}
-		ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, SummaryEN: req.SummaryEN, Risks: req.Risks, RisksEN: req.RisksEN, Targets: req.Targets, Digest: req.Digest})
-		slot.release(ok, err)
-		if err != nil {
-			return deny("access.confirm_required", "无法获得操作员确认")
-		}
-		if !ok {
-			return deny("access.confirm_declined", "操作员取消了高风险操作")
+		if cov := req.Covered; cov != nil {
+			if cov.g != g || !cov.confirmed || cov.finished.Load() || cov.req.Action != ActDirectoryImport ||
+				cov.req.Actor != req.Actor || cov.req.DomainID != req.DomainID {
+				return deny("access.policy", "高风险操作声明由批次确认覆盖，但批次无效、未确认或已结束")
+			}
+			coveredBy = cov.requestID
+		} else {
+			c := g.getConfirmer()
+			if c == nil {
+				return deny("access.confirm_required", "高风险操作需要操作员确认，但当前环境无法弹出确认框")
+			}
+			slot, code, reason := g.acquireConfirm(req.Action)
+			if slot == nil {
+				return deny(code, reason)
+			}
+			ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, SummaryEN: req.SummaryEN, Risks: req.Risks, RisksEN: req.RisksEN, Targets: req.Targets, Digest: req.Digest})
+			slot.release(ok, err)
+			if err != nil {
+				return deny("access.confirm_required", "无法获得操作员确认")
+			}
+			if !ok {
+				return deny("access.confirm_declined", "操作员取消了高风险操作")
+			}
 		}
 		// 确认之后、判定审计与实际执行之前再判一次只读：确认框期间写模式到期（或被手动切回只读）不得被绕过。
 		if code, reason, err := readOnlyCode(); err != nil {
@@ -413,11 +430,15 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 		}
 		if gr.risk == RiskHigh {
 			d["confirmed"] = true
+			if coveredBy != "" {
+				d["covered_by"] = coveredBy
+			}
 		}
 		if _, err := g.rec.Append(ctx, gr.entry(store.PhaseDecision, store.ResultAllowed, d)); err != nil {
 			return nil, fmt.Errorf("access: 判定记录写入审计失败，操作未执行: %w", err)
 		}
 	}
+	gr.confirmed = gr.risk == RiskHigh
 	return gr, nil
 }
 

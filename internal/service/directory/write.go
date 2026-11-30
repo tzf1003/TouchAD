@@ -245,7 +245,7 @@ func (s *Service) toLDAPChanges(in []AttrChange, requireOp bool) ([]ldapx.Change
 func (s *Service) rejectPasswordAttrs(ctx context.Context, actor access.Actor, action, domainID, dn string, names []string) error {
 	var bad []string
 	for _, n := range names {
-		if IsPasswordAttribute(n) {
+		if IsPasswordAttribute(n) && !importAllows(ctx, n) {
 			bad = append(bad, n)
 		}
 	}
@@ -359,6 +359,7 @@ func (s *Service) run(ctx context.Context, actor access.Actor, p *plan) (WriteRe
 		req.Risks, req.RisksEN = p.risk.Risks, p.risk.RisksEN
 	}
 	req.Detail = map[string]any{"dn": p.dn, "changes": p.changes, "extra": p.extra, "risk": riskName(p.risk.High)}
+	req.Covered = importCover(ctx) // LDIF 导入批次已整体确认过的高风险记录不再逐条弹框（仍逐条审计）
 	gr, err := s.guard.Check(ctx, req)
 	if err != nil {
 		return WriteResult{}, err
@@ -822,6 +823,11 @@ func (s *Service) RenameEntry(ctx context.Context, actor access.Actor, in Rename
 }
 
 func (s *Service) relocate(ctx context.Context, actor access.Actor, action, domainID, dn, newRDN, newParent, newDN string, ex Expect, summary, summaryEN, kind string) (WriteResult, error) {
+	return s.relocateOpt(ctx, actor, action, domainID, dn, newRDN, newParent, newDN, ex, summary, summaryEN, kind, true)
+}
+
+// relocateOpt 同 relocate，可指定是否删除旧 RDN 值（LDIF modrdn 的 deleteoldrdn）。
+func (s *Service) relocateOpt(ctx context.Context, actor access.Actor, action, domainID, dn, newRDN, newParent, newDN string, ex Expect, summary, summaryEN, kind string, deleteOld bool) (WriteResult, error) {
 	if err := s.readOnlyGate(ctx, actor, action, domainID, dn, summary, summaryEN); err != nil {
 		return WriteResult{}, err
 	}
@@ -843,6 +849,8 @@ func (s *Service) relocate(ctx context.Context, actor access.Actor, action, doma
 		action: action, domainID: domainID, dn: dn, pre: pre, exists: true, risk: risk, expect: ex, resultDN: newDN,
 		summary: summary, summaryEN: summaryEN, digest: digestOf(dn, kind, newDN),
 		extra: map[string]any{"new_dn": newDN},
-		exec:  func(ctx context.Context, c ldapx.Conn) error { return c.ModifyDN(ctx, dn, newRDN, newParent, true) },
+		exec: func(ctx context.Context, c ldapx.Conn) error {
+			return c.ModifyDN(ctx, dn, newRDN, newParent, deleteOld)
+		},
 	})
 }

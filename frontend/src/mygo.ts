@@ -450,6 +450,120 @@ export interface HealthDTO {
   components: HealthComponentDTO[];
 }
 
+/** LdifCountsDTO 是预览的统计。 */
+export interface LdifCountsDTO {
+  total: number;
+  add: number;
+  modify: number;
+  delete: number;
+  rename: number;
+  invalid: number;
+  skipped: number;
+  highRisk: number;
+}
+
+/** LdifExportDTO 是导出条件。 */
+export interface LdifExportDTO {
+  domainId: string;
+  baseDn: string;
+  scope: string;
+  filter: string;
+  attributes: string[];
+  maxResults: number;
+}
+
+/** LdifExportResultDTO 是导出结果。cancelled=true 表示操作员在保存对话框里取消了（没有搜索、没有写文件）。 */
+export interface LdifExportResultDTO {
+  cancelled: boolean;
+  name: string;
+  entries: number;
+  bytes: number;
+  excludedAttributes: string[];
+  truncated: boolean;
+  truncatedReason?: string;
+}
+
+/** LdifFailureDTO 是一条失败的记录。 */
+export interface LdifFailureDTO {
+  index: number;
+  line: number;
+  dn: string;
+  type: string;
+  code: string;
+  message: string;
+}
+
+/** LdifFileDTO 是已选定的导入文件：页面只拿到句柄、文件名与大小，拿不到路径。 */
+export interface LdifFileDTO {
+  /** 空表示操作员取消了选择 */
+  handle: string;
+  name: string;
+  size: number;
+}
+
+/** LdifImportOptionsDTO 是导入选项。 */
+export interface LdifImportOptionsDTO {
+  planDigest: string;
+  skipInvalid: boolean;
+  continueOnError: boolean;
+}
+
+/** LdifItemDTO 是预览里的一条记录；lines 是纯文本摘要（敏感值已屏蔽）。 */
+export interface LdifItemDTO {
+  index: number;
+  line: number;
+  dn: string;
+  type: string;
+  status: string;
+  reason?: string;
+  highRisk: boolean;
+  lines: string[];
+}
+
+/** LdifPlanDTO 是预览（试运行）结果。 */
+export interface LdifPlanDTO {
+  domainId: string;
+  digest: string;
+  planDigest: string;
+  bytes: number;
+  counts: LdifCountsDTO;
+  items: LdifItemDTO[];
+  itemsTruncated: boolean;
+  risks: LdifRiskDTO[];
+  secure: boolean;
+  writable: boolean;
+}
+
+/** LdifProgressDTO 是导入进度。 */
+export interface LdifProgressDTO {
+  done: number;
+  total: number;
+  failed: number;
+  skipped: number;
+}
+
+/** LdifResultDTO 是导入结果：已执行与未执行都写明。 */
+export interface LdifResultDTO {
+  digest: string;
+  total: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  notExecuted: number;
+  stopped: boolean;
+  stopReason?: string;
+  auditFailed: number;
+  failures: LdifFailureDTO[];
+  failuresTruncated: boolean;
+}
+
+/** LdifRiskDTO 是聚合后的高风险原因。 */
+export interface LdifRiskDTO {
+  text: string;
+  textEn: string;
+  count: number;
+}
+
 /** PinDTO 是一把已固定的服务器证书公钥（SPKI SHA-256，ARCHITECTURE.md §6.1）。公钥指纹不是秘密。 */
 export interface PinDTO {
   host: string;
@@ -736,6 +850,28 @@ export const DirectoryService = {
 } as const;
 
 /**
+ * LdifService 是 LDIF 导入导出的绑定适配层。
+ * 写入全部经 directory.Service 的写入路径（Guard + 两段式审计 + 批次级原生确认）；本层不做任何授权判断。
+ */
+export const LdifService = {
+  /** CancelImport 请求停止正在运行的导入：已执行的记录保留，未执行的记录在结果里报告（幂等）。 */
+  cancelImport: bind<[], void>("LdifService.CancelImport", () => []),
+  /** Export 先弹出系统原生「保存文件」对话框，再按条件搜索并写出 LDIF。敏感属性默认排除（见结果里的 excludedAttributes）。 */
+  export: bind<[LdifExportDTO], LdifExportResultDTO>("LdifService.Export", (in_: LdifExportDTO) => [in_]),
+  /**
+   * Import 真正导入。必须带预览返回的 planDigest；高风险时由 Go 侧弹原生确认框（页面无法代答）。
+   * 同一时间只允许一个导入在运行。
+   */
+  import: bind<[string, string, LdifImportOptionsDTO], LdifResultDTO>("LdifService.Import", (domainID: string, handle: string, opts: LdifImportOptionsDTO) => [domainID, handle, opts]),
+  /** PickFile 弹出系统原生「打开文件」对话框选择 LDIF 文件。取消时返回空句柄（不是错误）。 */
+  pickFile: bind<[], LdifFileDTO>("LdifService.PickFile", () => []),
+  /** Preview 解析并检查所选文件（试运行）：返回完整变更清单与风险，不写目录。 */
+  preview: bind<[string, string], LdifPlanDTO>("LdifService.Preview", (domainID: string, handle: string) => [domainID, handle]),
+  /** ReleaseFile 丢弃一个文件句柄（关闭对话框时调用；幂等）。 */
+  releaseFile: bind<[string], void>("LdifService.ReleaseFile", (handle: string) => [handle]),
+} as const;
+
+/**
  * AccessService 是访问控制开关的专用入口：安全设置不走通用 SettingsService。
  * 放松（开启写模式、取消审批人约束）会弹系统原生确认框，页面无法绕过。
  */
@@ -797,4 +933,6 @@ export const events = {
   domainConnection: event<DirConnectionDTO>("domain:connection"),
   /** DomainStatusEvent 在域的连接状态变化（测试完成）后广播。 */
   domainStatus: event<DomainDTO>("domain:status"),
+  /** LdifProgressEvent 在 LDIF 导入过程中广播进度。 */
+  ldifProgress: event<LdifProgressDTO>("ldif:progress"),
 } as const;

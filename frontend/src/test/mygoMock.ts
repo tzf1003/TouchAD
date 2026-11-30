@@ -30,10 +30,11 @@ export function createMygoMock() {
     SystemService: service("health", "info", "openExternal"),
     DomainService: service("create", "delete", "discover", "get", "list", "pinCertificate", "test", "testDraft", "unpinCertificate", "update"),
     DirectoryService: service("acl", "addEntry", "children", "closeCursor", "connect", "connection", "deleteEntry", "deleteQuery", "disconnect", "entry", "gpOs", "listQueries", "modifyEntry", "moveEntry", "renameEntry", "revealSecret", "saveQuery", "schema", "search", "trusts", "validateFilter"),
+    LdifService: service("cancelImport", "export", "import", "pickFile", "preview", "releaseFile"),
     AccessService: service("enableWriteMode", "setDistinctApprover", "setReadOnly", "setStartReadOnly", "state"),
     CredentialService: service("create", "delete", "list", "update"),
     AuditService: service("list", "verify"),
     SettingsService: service("get", "list", "set"),
-    events: { accessChanged: event(), auditAppended: event(), domainStatus: event(), domainConnection: event() },
+    events: { accessChanged: event(), auditAppended: event(), domainStatus: event(), domainConnection: event(), ldifProgress: event() },
   };
 }

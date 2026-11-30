@@ -44,6 +44,7 @@ func main() {
 		KeyStore:  platform.KeyStore{},
 		Confirmer: platform.NativeConfirmer{Parent: win.Load, Lang: ui.Language},
 		UI:        ui,
+		Files:     platform.FilePicker{Parent: win.Load, Lang: ui.Language},
 	}, logger)
 	mygo.Bind(a.Bindings()...)
 

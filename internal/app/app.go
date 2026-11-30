@@ -35,6 +35,7 @@ type Deps struct {
 	KeyStore  secret.KeyStore  // 系统钥匙串
 	Confirmer access.Confirmer // 原生确认对话框
 	UI        UIPrefs          // 原生窗口外观与原生对话框语言（可为 nil：无窗口环境）
+	Files     ipc.FilePicker   // 原生文件对话框（LDIF 导入导出；可为 nil：无窗口环境）
 }
 
 // UIPrefs 把界面偏好同步到原生层：窗口外观（深浅色）随 ui.theme，原生确认框语言随 ui.language。
@@ -53,6 +54,7 @@ type App struct {
 	System      *ipc.SystemService
 	Domains     *ipc.DomainService
 	DirectoryIP *ipc.DirectoryService
+	LdifIP      *ipc.LdifService
 	Access      *ipc.AccessService
 	Credential  *ipc.CredentialService
 	AuditSvc    *ipc.AuditService
@@ -85,13 +87,13 @@ func New(env system.Env, deps Deps, log *slog.Logger) *App {
 	}
 	m := ipc.NewMapper(log, redact.String)
 	return &App{log: log, env: env, deps: deps,
-		System: ipc.NewSystemService(m), Domains: ipc.NewDomainService(m), DirectoryIP: ipc.NewDirectoryService(m), Access: ipc.NewAccessService(m),
+		System: ipc.NewSystemService(m), Domains: ipc.NewDomainService(m), DirectoryIP: ipc.NewDirectoryService(m), LdifIP: ipc.NewLdifService(m), Access: ipc.NewAccessService(m),
 		Credential: ipc.NewCredentialService(m), AuditSvc: ipc.NewAuditService(m), SettingsIP: ipc.NewSettingsService(m)}
 }
 
 // Bindings 返回要交给 mygo.Bind 的服务。
 func (a *App) Bindings() []any {
-	return []any{a.System, a.Domains, a.DirectoryIP, a.Access, a.Credential, a.AuditSvc, a.SettingsIP}
+	return []any{a.System, a.Domains, a.DirectoryIP, a.LdifIP, a.Access, a.Credential, a.AuditSvc, a.SettingsIP}
 }
 
 // Start 在 App.WhenReady 之后调用：打开数据库（含迁移）、装配 Guard 与业务服务。
@@ -151,6 +153,7 @@ func (a *App) Start(ctx context.Context) error {
 	ipc.AttachSystem(a.System, sys)
 	ipc.AttachDomain(a.Domains, a.Domain, actor)
 	ipc.AttachDirectory(a.DirectoryIP, a.Directory, queries, actor)
+	ipc.AttachLdif(a.LdifIP, a.Directory, a.deps.Files, actor)
 	ipc.AttachAccess(a.Access, a.Security, actor)
 	ipc.AttachCredential(a.Credential, a.Credentials, actor)
 	ipc.AttachAudit(a.AuditSvc, a.AuditLog, actor)

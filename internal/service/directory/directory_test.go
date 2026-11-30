@@ -85,6 +85,11 @@ func (c *fakeConn) Search(ctx context.Context, r ldapx.SearchRequest) ([]ldapx.E
 	if e, ok := c.byDN[r.BaseDN]; ok {
 		return []ldapx.Entry{e}, nil
 	}
+	for dn, e := range c.byDN { // DN 比较忽略大小写（与真实服务器一致）
+		if ldapx.SameDN(dn, r.BaseDN) {
+			return []ldapx.Entry{e}, nil
+		}
+	}
 	return nil, nil
 }
 
