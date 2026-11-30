@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 
@@ -36,14 +37,18 @@ func main() {
 	}
 	mygo.App.SetName("TouchAD")
 
-	a := app.New(platform.Env{}, slog.Default())
+	var win atomic.Pointer[mygo.Window] // 对话框在其它 goroutine 读取父窗口
+	a := app.New(platform.Env{}, app.Deps{
+		KeyStore:  platform.KeyStore{},
+		Confirmer: platform.NativeConfirmer{Parent: win.Load},
+	}, slog.Default())
 	mygo.Bind(a.Bindings()...)
 
 	mygo.App.WhenReady(func() {
 		if err := a.Start(context.Background()); err != nil {
 			log.Fatalf("启动失败: %v", err)
 		}
-		platform.OpenMainWindow()
+		win.Store(platform.OpenMainWindow())
 	})
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { _ = a.Close() })
 

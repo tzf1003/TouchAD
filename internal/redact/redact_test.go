@@ -1,0 +1,97 @@
+package redact
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+)
+
+func TestStringPatterns(t *testing.T) {
+	cases := []struct{ name, in, leak string }{
+		{"key=value", "bind failed password=hunter2 for user", "hunter2"},
+		{"冒号", `pwd: "Sup3r Secret"`, "Sup3r"},
+		{"json", `{"password":"p@ss","user":"a"}`, "p@ss"},
+		{"url 口令", "ldap://admin:Zz9!x@dc1.corp.example:389", "Zz9!x"},
+		{"bearer", "Authorization: Bearer abcdef0123456789.token", "abcdef0123456789"},
+		{"negotiate", "Negotiate YIIGhgYGKwYBBQUCoIIGejCCBnagDTALBgkqhkiG9xIBAgKhBAMCAQ6i", "YIIGhgYG"},
+		{"私钥", "x\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\ny", "MIIEpAIBAAKCAQEA"},
+		{"私钥截断", "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkq", "MIIEvQIBADANBgkq"},
+		{"unicodePwd", "unicodePwd=\"AAAA\"", "AAAA"},
+		{"gss base64", "ticket " + "YII" + strings.Repeat("A", 80), strings.Repeat("A", 80)},
+	}
+	for _, c := range cases {
+		got := String(c.in)
+		if strings.Contains(got, c.leak) {
+			t.Errorf("%s: 仍含明文 %q: %q", c.name, c.leak, got)
+		}
+		if !strings.Contains(got, Mask) {
+			t.Errorf("%s: 应含占位符: %q", c.name, got)
+		}
+	}
+	if got := String("connected to dc1.corp.example in 12ms"); got != "connected to dc1.corp.example in 12ms" {
+		t.Errorf("普通文本不应被改动: %q", got)
+	}
+}
+
+func TestValueNested(t *testing.T) {
+	in := map[string]any{
+		"host":  "dc1",
+		"auth":  map[string]any{"Password": "p1", "bind-pw": "p2", "user": "u"},
+		"list":  []any{map[string]any{"api_key": "k"}, "token=zzz", 3},
+		"attrs": map[string]any{"ms-Mcs-AdmPwd": "laps!", "msLAPS-EncryptedPassword;range=0-1": "x", "cn": "pc1"},
+		"err":   errors.New("password=oops"),
+	}
+	out := Value(in)
+	b, _ := json.Marshal(out)
+	s := string(b)
+	for _, leak := range []string{"p1", "p2", `"k"`, "zzz", "laps!", "oops", `"x"`} {
+		if strings.Contains(s, leak) {
+			t.Errorf("嵌套结构仍含 %q: %s", leak, s)
+		}
+	}
+	for _, keep := range []string{"dc1", `"u"`, "pc1"} {
+		if !strings.Contains(s, keep) {
+			t.Errorf("不应遮蔽 %q: %s", keep, s)
+		}
+	}
+	// 不修改入参。
+	if in["auth"].(map[string]any)["Password"] != "p1" {
+		t.Error("Value 不应修改入参")
+	}
+}
+
+func TestSensitiveAttributes(t *testing.T) {
+	for _, a := range []string{"ms-Mcs-AdmPwd", "msLAPS-Password", "msLAPS-EncryptedPassword", "msFVE-RecoveryPassword", "msDS-ManagedPassword", "unicodePwd", "userPassword", "msLAPS-Password;range=0-0"} {
+		if !IsSensitiveAttribute(a) {
+			t.Errorf("%s 应被识别为敏感属性", a)
+		}
+	}
+	for _, a := range []string{"cn", "sAMAccountName", "memberOf", "description"} {
+		if IsSensitiveAttribute(a) {
+			t.Errorf("%s 不应敏感", a)
+		}
+	}
+}
+
+func TestHandler(t *testing.T) {
+	var buf bytes.Buffer
+	l := slog.New(NewHandler(slog.NewJSONHandler(&buf, nil))).With("token", "t0k3n")
+	l.Info("login password=abc123", "user", "alice", "password", "hunter2",
+		slog.Group("req", slog.String("Authorization", "Bearer xxxxxxxxxxxx"), slog.String("path", "/x")),
+		"err", errors.New("bind: secret=s3"),
+		slog.Any("headers", map[string]string{"Cookie": "sid=1", "Accept": "a"}))
+	out := buf.String()
+	for _, leak := range []string{"t0k3n", "abc123", "hunter2", "xxxxxxxxxxxx", "s3\"", "sid=1"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("日志仍含 %q: %s", leak, out)
+		}
+	}
+	for _, keep := range []string{"alice", "/x"} {
+		if !strings.Contains(out, keep) {
+			t.Errorf("不应遮蔽 %q: %s", keep, out)
+		}
+	}
+}
