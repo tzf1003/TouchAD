@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	goldap "github.com/go-ldap/ldap/v3"
 
@@ -40,13 +39,7 @@ type NewAttr struct {
 // CodeWriteOutcomeUnknown 表示写请求发出后连接中断或被取消：不知道目录是否已应用。调用方不得盲目重试，应先读回核对。
 const CodeWriteOutcomeUnknown = "ldap.write.outcome_unknown"
 
-// passwordAttrs 是只允许经「专门的改密流程」写入的属性（口令类）。
-// ldapx 层只负责「必须在已加密连接上」这一条（RejectPlainUnicodePwd）；是否开放给通用写入由服务层决定。
-func isUnicodePwd(attr string) bool {
-	base, _, _ := strings.Cut(strings.TrimSpace(attr), ";")
-	return strings.EqualFold(base, "unicodePwd")
-}
-
+// guardPwd：unicodePwd 只允许在已加密连接上写（RejectPlainUnicodePwd）；是否开放给通用写入由服务层决定。
 func (c *conn) guardPwd(attrs []string) error {
 	return RejectPlainUnicodePwd(c.secure, attrs)
 }

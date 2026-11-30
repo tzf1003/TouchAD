@@ -172,6 +172,26 @@ func ResultKind(err error) string {
 		return "operations_error"
 	case goldap.IsErrorWithCode(err, goldap.LDAPResultUnwillingToPerform):
 		return "unwilling"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultEntryAlreadyExists):
+		return "entry_exists"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultConstraintViolation):
+		return "constraint"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultNotAllowedOnNonLeaf):
+		return "not_leaf"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultNoSuchAttribute):
+		return "no_such_attribute"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultAttributeOrValueExists):
+		return "value_exists"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultUndefinedAttributeType):
+		return "undefined_attribute"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultInvalidAttributeSyntax):
+		return "invalid_syntax"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultObjectClassViolation):
+		return "object_class_violation"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultNamingViolation):
+		return "naming_violation"
+	case goldap.IsErrorWithCode(err, goldap.LDAPResultNotAllowedOnRDN):
+		return "not_allowed_on_rdn"
 	}
 	return ""
 }

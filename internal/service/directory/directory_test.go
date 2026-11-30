@@ -40,6 +40,33 @@ type fakeConn struct {
 	breakAt  int         // >0：第 n 次 SearchPage 起返回连接错误
 	pages    int
 	reqs     []ldapx.PageRequest
+	// 写操作：按调用顺序记录（"add|dn"、"modify|dn"、"delete|dn"、"deletetree|dn"、"moddn|dn|rdn|sup"）。
+	writes   []string
+	writeErr error // 非空：所有写操作返回它
+}
+
+func (c *fakeConn) recordWrite(op string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.writeErr != nil {
+		return c.writeErr
+	}
+	c.writes = append(c.writes, op)
+	return nil
+}
+
+func (c *fakeConn) Add(_ context.Context, dn string, _ []ldapx.NewAttr) error {
+	return c.recordWrite("add|" + dn)
+}
+func (c *fakeConn) Modify(_ context.Context, dn string, _ []ldapx.Change) error {
+	return c.recordWrite("modify|" + dn)
+}
+func (c *fakeConn) Delete(_ context.Context, dn string) error { return c.recordWrite("delete|" + dn) }
+func (c *fakeConn) DeleteTree(_ context.Context, dn string) error {
+	return c.recordWrite("deletetree|" + dn)
+}
+func (c *fakeConn) ModifyDN(_ context.Context, dn, rdn, sup string, _ bool) error {
+	return c.recordWrite("moddn|" + dn + "|" + rdn + "|" + sup)
 }
 
 func (c *fakeConn) RootDSE(context.Context) (ldapx.RootDSE, error) {
