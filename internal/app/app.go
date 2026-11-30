@@ -55,6 +55,7 @@ type App struct {
 	Domains     *ipc.DomainService
 	DirectoryIP *ipc.DirectoryService
 	LdifIP      *ipc.LdifService
+	Objects     *ipc.ObjectService
 	Access      *ipc.AccessService
 	Credential  *ipc.CredentialService
 	AuditSvc    *ipc.AuditService
@@ -87,13 +88,13 @@ func New(env system.Env, deps Deps, log *slog.Logger) *App {
 	}
 	m := ipc.NewMapper(log, redact.String)
 	return &App{log: log, env: env, deps: deps,
-		System: ipc.NewSystemService(m), Domains: ipc.NewDomainService(m), DirectoryIP: ipc.NewDirectoryService(m), LdifIP: ipc.NewLdifService(m), Access: ipc.NewAccessService(m),
+		System: ipc.NewSystemService(m), Domains: ipc.NewDomainService(m), DirectoryIP: ipc.NewDirectoryService(m), Objects: ipc.NewObjectService(m), LdifIP: ipc.NewLdifService(m), Access: ipc.NewAccessService(m),
 		Credential: ipc.NewCredentialService(m), AuditSvc: ipc.NewAuditService(m), SettingsIP: ipc.NewSettingsService(m)}
 }
 
 // Bindings 返回要交给 mygo.Bind 的服务。
 func (a *App) Bindings() []any {
-	return []any{a.System, a.Domains, a.DirectoryIP, a.LdifIP, a.Access, a.Credential, a.AuditSvc, a.SettingsIP}
+	return []any{a.System, a.Domains, a.DirectoryIP, a.Objects, a.LdifIP, a.Access, a.Credential, a.AuditSvc, a.SettingsIP}
 }
 
 // Start 在 App.WhenReady 之后调用：打开数据库（含迁移）、装配 Guard 与业务服务。
@@ -154,6 +155,7 @@ func (a *App) Start(ctx context.Context) error {
 	ipc.AttachDomain(a.Domains, a.Domain, actor)
 	ipc.AttachDirectory(a.DirectoryIP, a.Directory, queries, actor)
 	ipc.AttachLdif(a.LdifIP, a.Directory, a.deps.Files, actor)
+	ipc.AttachObjects(a.Objects, a.Directory, actor)
 	ipc.AttachAccess(a.Access, a.Security, actor)
 	ipc.AttachCredential(a.Credential, a.Credentials, actor)
 	ipc.AttachAudit(a.AuditSvc, a.AuditLog, actor)

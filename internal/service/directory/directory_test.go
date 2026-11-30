@@ -42,7 +42,9 @@ type fakeConn struct {
 	reqs     []ldapx.PageRequest
 	// 写操作：按调用顺序记录（"add|dn"、"modify|dn"、"delete|dn"、"deletetree|dn"、"moddn|dn|rdn|sup"）。
 	writes   []string
-	writeErr error // 非空：所有写操作返回它
+	writeErr error       // 非空：所有写操作返回它
+	insecure atomic.Bool // true：Secure() 返回 false（明文连接）
+	changes  [][]ldapx.Change
 	// afterWrite 非空：每次写成功后（锁外）调用，参数是该次写的记录；用来模拟「第 n 条写完时写模式到期」等时序。
 	afterWrite func(op string)
 }
@@ -65,7 +67,10 @@ func (c *fakeConn) recordWrite(op string) error {
 func (c *fakeConn) Add(_ context.Context, dn string, _ []ldapx.NewAttr) error {
 	return c.recordWrite("add|" + dn)
 }
-func (c *fakeConn) Modify(_ context.Context, dn string, _ []ldapx.Change) error {
+func (c *fakeConn) Modify(_ context.Context, dn string, ch []ldapx.Change) error {
+	c.mu.Lock()
+	c.changes = append(c.changes, ch)
+	c.mu.Unlock()
 	return c.recordWrite("modify|" + dn)
 }
 func (c *fakeConn) Delete(_ context.Context, dn string) error { return c.recordWrite("delete|" + dn) }
@@ -157,7 +162,7 @@ func (c *fakeConn) SearchPage(ctx context.Context, r ldapx.PageRequest) (ldapx.P
 }
 
 func (c *fakeConn) Alive() bool  { return !c.dead.Load() }
-func (c *fakeConn) Secure() bool { return true }
+func (c *fakeConn) Secure() bool { return !c.insecure.Load() }
 func (c *fakeConn) Close() error { c.dead.Store(true); return nil }
 
 type fakeOpener struct {

@@ -557,10 +557,10 @@ func (s *Service) importModRDN(ctx context.Context, actor access.Actor, domainID
 	}
 	if moving {
 		return s.relocateOpt(ctx, actor, access.ActDirectoryMove, domainID, dn, newRDN, newParent, newDN, Expect{},
-			fmt.Sprintf("移动 %s 到 %s", dn, newDN), fmt.Sprintf("Move %s to %s", dn, newDN), "move", rec.DeleteOldRDN)
+			fmt.Sprintf("移动 %s 到 %s", dn, newDN), fmt.Sprintf("Move %s to %s", dn, newDN), "move", true, rec.DeleteOldRDN)
 	}
 	return s.relocateOpt(ctx, actor, access.ActDirectoryRename, domainID, dn, newRDN, "", newDN, Expect{},
-		fmt.Sprintf("把 %s 改名为 %s", dn, newRDN), fmt.Sprintf("Rename %s to %s", dn, newRDN), "rename", rec.DeleteOldRDN)
+		fmt.Sprintf("把 %s 改名为 %s", dn, newRDN), fmt.Sprintf("Rename %s to %s", dn, newRDN), "rename", false, rec.DeleteOldRDN)
 }
 
 // check 检查一条记录对照目录当前状态（含本文件前面记录的效果）是否可导入，返回预览条目、判定和风险。

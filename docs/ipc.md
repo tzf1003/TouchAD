@@ -103,11 +103,29 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 | `PickFile()` | 原生「打开文件」对话框；返回 `LdifFileDTO{handle,name,size}`，取消时 `handle` 为空（不是错误） |
 | `ReleaseFile(handle)` | 丢弃句柄（幂等） |
 | `Preview(domainId, handle)` | 试运行：解析并对照目录当前状态逐条检查，返回 `LdifPlanDTO{digest,planDigest,counts,items,risks,secure,writable,highRiskLimit}`；**不写目录**，只读模式下也可用。语法错误按行号定位；记录里的 control 一律拒绝；`;range=` 之类带选项的属性名只允许出现在导出里 |
-| `Import(domainId, handle, {planDigest,skipInvalid,continueOnError})` | 必须带预览返回的 `planDigest`；服务端重新分析并核对，文件或目录状态变了就拒绝（`directory.write_conflict`）。写模式 + 加密连接才行；整个批次一次 Guard 判定（高风险，Go 侧原生确认框，列出记录数与各类操作计数、聚合风险项、**每一条高风险记录的操作/DN/原因**，以及目标 DN（高风险排在前面，被省略的只会是低风险记录）和文件摘要；高风险记录超过单批上限 `highRiskLimit`（30）时拒绝并要求拆分文件，审计 Detail 带完整高风险记录清单），随后逐条经现有写服务执行、各自两段式审计；确认只覆盖预览里列出的高风险记录，执行时写服务判为高风险而预览不是（目录在确认后变化）则中止整批。**口令类属性（`unicodePwd`、`userPassword` 等）导入一律拒绝**——改口令只能走专门的重置口令流程（#18）。默认遇到第一个错误即停止；`LdifResultDTO` 写明成功/失败/跳过/未执行。进度走事件 `ldif:progress` |
+| `Import(domainId, handle, {planDigest,skipInvalid,continueOnError})` | 必须带预览返回的 `planDigest`；服务端重新分析并核对，文件或目录状态变了就拒绝（`directory.write_conflict`）。写模式 + 加密连接才行；整个批次一次 Guard 判定（高风险，Go 侧原生确认框，列出记录数与各类操作计数、聚合风险项、**每一条高风险记录的操作/DN/原因**，以及目标 DN（高风险排在前面，被省略的只会是低风险记录）和文件摘要；高风险记录超过单批上限 `highRiskLimit`（30）时拒绝并要求拆分文件，审计 Detail 带完整高风险记录清单），随后逐条经现有写服务执行、各自两段式审计；确认只覆盖预览里列出的高风险记录，执行时写服务判为高风险而预览不是（目录在确认后变化）则中止整批。**口令类属性（`unicodePwd`、`userPassword` 等）导入一律拒绝**——改口令只能走 `ObjectService.ResetPassword`（#18，仅 LDAPS/StartTLS）。默认遇到第一个错误即停止；`LdifResultDTO` 写明成功/失败/跳过/未执行。进度走事件 `ldif:progress` |
 | `CancelImport()` | 取消正在进行的导入（已执行的不回滚，未执行的计入 `notExecuted`） |
 | `Export({domainId,baseDn,scope,filter,attributes,maxResults})` | （`maxResults` 由服务层统一裁剪：≤0 取默认，超过硬上限取硬上限） 先弹原生「保存」对话框（取消则不搜索、不写文件），再分页搜索并写成 LDIF（临时文件 + 原子改名，权限 0600）。敏感属性（ARCHITECTURE §8.3）与口令类属性**一律不导出**，没有「包含敏感属性」的选项；被排除的属性名写在文件头注释与返回值里。动作 `directory.export`，审计范围/条数/被排除的属性名。MCP 不可用 |
 
 事件 `ldif:progress`（`LdifProgressDTO{done,total,failed,skipped}`）。
+
+### ObjectService
+
+类型化对象管理（#18）：用户、计算机、组、OU 四类页面共用。**不另起写入路径**：所有写方法都在 `directory.Service` 内委托给 #17 的写流水线（Guard 权限 + 只读/写模式限时 + 高风险原生确认 + 两段式审计 + 乐观并发），只额外做「按类型校验目标」「限定可编辑属性」「把启用/解锁/加组翻译成属性变更」。`kind` 取 `user|computer|group|ou`，目标不是声明的类型 → `directory.kind_mismatch`。
+
+| 方法 | 说明 |
+|---|---|
+| `List(ObjectListDTO)` | 按类型分页列出：`kind/baseDn/oneLevel/query`（名称/账号名/显示名/邮箱/描述子串，已转义）、`status`（`enabled|disabled|locked`）、`os`、`scope`、`security`、`memberOf`（直接成员）与 `nested`（含嵌套，`LDAP_MATCHING_RULE_IN_CHAIN`）；`pageSize/max/cursor` 同 `DirectoryService.Search`。返回 `ObjectPageDTO`；计算机行是**目录里的计算机账户记录**，不代表该主机在线（`lastLogonTimestamp` 约每 14 天才同步一次） |
+| `Get(domainId, dn, kind)` | 详情：对象字段 + `memberOf`、成员（上限 5000，超出标 `membersTruncated`）、OU 子项数。敏感属性仍遮蔽 |
+| `Update(ObjectUpdateDTO)` | 按类型白名单修改常用属性（`set:{属性:值}`，空串=清除），无变化不发请求 |
+| `SetEnabled(EnabledDTO)` / `Unlock(domainId, dn, expect)` | 启用/禁用（改 `userAccountControl`，属高风险属性，原生确认）；解锁（`lockoutTime=0`） |
+| `ResetPassword(PasswordResetDTO)` | 管理员重置口令（`unicodePwd` Replace，可选下次登录须改/同时解锁）。动作 `directory.reset_password`，**一律高风险**原生确认；**只在 LDAPS/StartTLS 上发送**，连接未加密时 Guard 与 ldapx 各拒绝一次（`directory.password_insecure_channel`），不会发出口令；口令不进审计/日志 |
+| `ChangePassword(PasswordChangeDTO)` | 用户自改口令（同一请求里 Delete 旧口令 + Add 新口令）。动作 `directory.change_password`；同样只走加密连接 |
+| `AddMembers/RemoveMembers(MembersDTO)` | 组成员增删（一次 ≤500）；特权组变更自动判定为高风险。重复/不存在 → `directory.member_exists/member_missing` |
+| `Move/Rename/Delete` | 类型化移动（一律高风险：会改变适用的组策略与委派）/ 改名 / 删除（一律高风险；系统对象 `directory.object_protected`；非空 OU 需 `recursive`） |
+| `CreateUser/CreateGroup/CreateOU/CreateComputer` | 新建。用户可带口令与启用：依次 `AddEntry → ResetPassword → 启用`，每步各自过 Guard 与审计，后一步失败的错误里会写明已创建、卡在哪步（不回滚） |
+
+新增错误码：`directory.kind_mismatch` `directory.member_exists` `directory.member_missing` `directory.object_protected` `directory.password_insecure_channel`（Guard 拒绝）`directory.password_policy`（长度/复杂度/历史/最短使用期限）`directory.password_invalid` `directory.password_wrong_old` `directory.password_not_account` `directory.password_required`（启用没有口令且带 PASSWD_NOTREQD 的用户时拒绝，须先重置口令）。
 
 ### AccessService
 | 方法 | 说明 |

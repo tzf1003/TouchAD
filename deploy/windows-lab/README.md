@@ -87,7 +87,7 @@ go test -count=1 -tags winlab -v ./internal/protocol/ldapx/ -run Winlab
 
 ## 集成测试（不进 CI）
 
-`internal/protocol/ldapx/winlab_test.go`（`//go:build winlab`，没设 `TOUCHAD_WINLAB` 就跳过）覆盖：LDAPS 简单绑定与种子数据读取、StartTLS、证书校验诊断（未知颁发者 / 主机名不符 / IP SAN / SkipVerify）、GC 3268/3269、错误口令与锁定账户、**明文简单绑定默认拒绝（代理上 0 次 BindRequest）**、显式允许明文后在 `sign`/`strict` 下的 `strongerAuthRequired`、StartTLS 失败不回退、Kerberos over LDAPS/StartTLS/GC 3269、GPO 与 ACL（`nTSecurityDescriptor`）读取。实测输出见 #51 与对应 PR。CI 不跑它（`winlab` 标签；要 KVM 与 5 GB ISO）。
+`internal/protocol/ldapx/winlab_test.go`（`//go:build winlab`，没设 `TOUCHAD_WINLAB` 就跳过）覆盖：LDAPS 简单绑定与种子数据读取、StartTLS、证书校验诊断（未知颁发者 / 主机名不符 / IP SAN / SkipVerify）、GC 3268/3269、错误口令与锁定账户、**明文简单绑定默认拒绝（代理上 0 次 BindRequest）**、显式允许明文后在 `sign`/`strict` 下的 `strongerAuthRequired`、StartTLS 失败不回退、Kerberos over LDAPS/StartTLS/GC 3269、GPO 与 ACL（`nTSecurityDescriptor`）读取。服务层同样有 `winlab` 测试：`internal/service/directory/winlab_test.go`（#15 读取/分页/解码/敏感屏蔽/Kerberos，#16 树/过滤器/游标/GC，#17 写操作 Guard/确认/审计/只读与到期/systemFlags 改名与删除保护，#20 ACL/GPO/信任只读视图）与 `internal/service/domain/winlab_test.go`（连接测试四种形态、明文拒绝、证书固定端到端与不匹配不回退）；`winlab.sh test` 默认跑 `./internal/protocol/... ./internal/service/...`。实测输出见 #51 与对应 PR。CI 不跑它（`winlab` 标签；要 KVM 与 5 GB ISO）。
 
 宿主→来宾的 WinRM（域管理员，经 pywinrm/NTLM，5985 与 5986 均可）与 SSH 可用 `./winlab.sh ssh dc 'whoami'` 之类手工验证，没有进 Go 测试（避免为一个手工检查引入新依赖）。
 

@@ -68,7 +68,8 @@ V()    { virsh -c "$URI" "$@"; }
 now()  { date +%s; }
 # 注意：pipefail 下 `cmd | grep -q` 会因 grep 提前退出触发 SIGPIPE 而误判，所以先把输出捕获进变量。
 running() { local st; st=$(V domstate "$1" 2>/dev/null) || return 1; [ "$st" = running ]; }
-net_active() { local o; o=$(V net-info "$NET_NAME" 2>/dev/null) || return 1; [[ $o == *"Active:"*yes* ]]; }
+# 按「Active:」那一行判断：旧写法 *"Active:"*yes* 会把下一行的 "Persistent: yes" 也算进去，未启动的网络被误判为已启动。
+net_active() { local o; o=$(V net-info "$NET_NAME" 2>/dev/null) || return 1; [[ $o =~ (^|$'\n')Active:[[:space:]]+yes ]]; }
 fmt()  { printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); }
 
 # ---- 环境检查 -----------------------------------------------------------------------------------
@@ -499,7 +500,8 @@ EOF
 
 cmd_test() { # 运行 -tags winlab 的集成测试
   local root; root=$(cd "$HERE/../.." && pwd)
-  ( cd "$root" && eval "$(cmd_env)" && go test -count=1 -v -tags winlab "${@:-./internal/protocol/...}" )
+  [ $# -gt 0 ] || set -- ./internal/protocol/... ./internal/service/...   # 必须是多个参数，写在双引号默认值里会变成一个包路径
+  ( cd "$root" && eval "$(cmd_env)" && go test -count=1 -v -tags winlab "$@" )
 }
 
 cmd_ssh() { local r=${1:-}; [ -n "$r" ] || die "ssh dc|member [命令]"; shift; ssh_ "$r" "$@"; }
