@@ -6,7 +6,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends samba samba-ad-provision samba-dsdb-modules samba-vfs-modules winbind krb5-user ldap-utils ldb-tools openssl ca-certificates iproute2 \
  && rm -rf /var/lib/apt/lists/*
 
-COPY entrypoint.sh seed.sh gen-certs.sh /usr/local/bin/
+COPY entrypoint.sh seed.sh gen-certs.sh rotate-cert.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/*.sh && /usr/local/bin/gen-certs.sh
 
 VOLUME ["/var/lib/samba"]

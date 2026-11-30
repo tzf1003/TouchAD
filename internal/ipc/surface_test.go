@@ -15,7 +15,7 @@ func TestBoundServicesExportedSurface(t *testing.T) {
 		svc  any
 		want []string
 	}{
-		"DomainService":     {NewDomainService(m), []string{"Create", "Delete", "Discover", "Get", "List", "Test", "TestDraft", "Update"}},
+		"DomainService":     {NewDomainService(m), []string{"Create", "Delete", "Discover", "Get", "List", "PinCertificate", "Test", "TestDraft", "UnpinCertificate", "Update"}},
 		"AccessService":     {NewAccessService(m), []string{"EnableWriteMode", "SetDistinctApprover", "SetReadOnly", "State"}},
 		"CredentialService": {NewCredentialService(m), []string{"Create", "Delete", "List", "Update"}},
 		"AuditService":      {NewAuditService(m), []string{"List", "Verify"}},

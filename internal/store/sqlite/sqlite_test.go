@@ -47,7 +47,7 @@ func TestMigrateIdempotentAcrossReopen(t *testing.T) {
 			t.Fatalf("第 %d 次打开: %v", i+1, err)
 		}
 		var n int
-		if err := db.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != 1 {
+		if err := db.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != 2 {
 			t.Fatalf("schema_migrations 行数 = %d, %v", n, err)
 		}
 		_ = db.Close()
@@ -61,7 +61,10 @@ func TestModifiedAppliedMigrationRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 模拟「已应用的迁移被改动」：用不同内容的同版本迁移再迁移一次。
-	ms, err := loadMigrations(fstest.MapFS{"0001_init.sql": {Data: []byte("-- tampered\nSELECT 1;")}})
+	ms, err := loadMigrations(fstest.MapFS{
+		"0001_init.sql":            {Data: []byte("-- tampered\nSELECT 1;")},
+		"0002_domain_tls_pins.sql": {Data: []byte("SELECT 1;")},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

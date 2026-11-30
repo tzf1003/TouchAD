@@ -202,7 +202,7 @@ type domainRepo struct{ d *DB }
 
 const domainCols = `id, project_id, name, dns_name, base_dn, netbios_name, servers, port, transport, use_gc, auth_type,
 	credential_id, realm, kdcs, tls_ca_pem, tls_skip_verify, allow_plaintext_bind, read_only, timeout_sec, naming_contexts,
-	last_test_at, last_test_status, last_test_error, created_at, updated_at`
+	last_test_at, last_test_status, last_test_error, created_at, updated_at, tls_pins`
 
 func jsonText(v any) (string, error) {
 	b, err := json.Marshal(v)
@@ -211,12 +211,12 @@ func jsonText(v any) (string, error) {
 
 func scanDomain(s interface{ Scan(...any) error }) (store.Domain, error) {
 	var d store.Domain
-	var servers, kdcs, ncs, created, updated string
+	var servers, kdcs, ncs, created, updated, pins string
 	var cred, lastAt sql.NullString
 	var useGC, skip, plain, ro int
 	if err := s.Scan(&d.ID, &d.ProjectID, &d.Name, &d.DNSName, &d.BaseDN, &d.NetBIOSName, &servers, &d.Port, &d.Transport, &useGC, &d.AuthType,
 		&cred, &d.Realm, &kdcs, &d.TLSCAPEM, &skip, &plain, &ro, &d.TimeoutSec, &ncs,
-		&lastAt, &d.LastTestStatus, &d.LastTestError, &created, &updated); err != nil {
+		&lastAt, &d.LastTestStatus, &d.LastTestError, &created, &updated, &pins); err != nil {
 		return d, mapErr(err)
 	}
 	d.UseGC, d.TLSSkipVerify, d.AllowPlaintextBind, d.ReadOnly = useGC != 0, skip != 0, plain != 0, ro != 0
@@ -224,7 +224,7 @@ func scanDomain(s interface{ Scan(...any) error }) (store.Domain, error) {
 	for _, p := range []struct {
 		src string
 		dst any
-	}{{servers, &d.Servers}, {kdcs, &d.KDCs}, {ncs, &d.NamingContexts}} {
+	}{{servers, &d.Servers}, {kdcs, &d.KDCs}, {ncs, &d.NamingContexts}, {pins, &d.TLSPins}} {
 		if err := json.Unmarshal([]byte(p.src), p.dst); err != nil {
 			return d, err
 		}
@@ -257,6 +257,10 @@ func domainArgs(d store.Domain) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	pins, err := jsonText(nonNilPins(d.TLSPins))
+	if err != nil {
+		return nil, err
+	}
 	var cred any
 	if d.CredentialID != "" {
 		cred = d.CredentialID
@@ -267,7 +271,7 @@ func domainArgs(d store.Domain) ([]any, error) {
 	}
 	return []any{d.ID, d.ProjectID, d.Name, d.DNSName, d.BaseDN, d.NetBIOSName, servers, d.Port, d.Transport, boolInt(d.UseGC), d.AuthType,
 		cred, d.Realm, kdcs, d.TLSCAPEM, boolInt(d.TLSSkipVerify), boolInt(d.AllowPlaintextBind), boolInt(d.ReadOnly), d.TimeoutSec, ncs,
-		lastAt, d.LastTestStatus, d.LastTestError, store.FormatTime(d.CreatedAt), store.FormatTime(d.UpdatedAt)}, nil
+		lastAt, d.LastTestStatus, d.LastTestError, store.FormatTime(d.CreatedAt), store.FormatTime(d.UpdatedAt), pins}, nil
 }
 
 func nonNil(s []store.Server) []store.Server {
@@ -275,6 +279,13 @@ func nonNil(s []store.Server) []store.Server {
 		return []store.Server{}
 	}
 	return s
+}
+
+func nonNilPins(p []store.TLSPin) []store.TLSPin {
+	if p == nil {
+		return []store.TLSPin{}
+	}
+	return p
 }
 
 func nonNilStr(s []string) []string {
@@ -289,7 +300,7 @@ func (r domainRepo) Create(ctx context.Context, d store.Domain) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.d.q.ExecContext(ctx, `INSERT INTO domains (`+domainCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
+	_, err = r.d.q.ExecContext(ctx, `INSERT INTO domains (`+domainCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
 	return mapErr(err)
 }
 
@@ -329,6 +340,15 @@ func (r domainRepo) List(ctx context.Context, projectID string) ([]store.Domain,
 
 func (r domainRepo) Delete(ctx context.Context, id string) error {
 	res, err := r.d.q.ExecContext(ctx, `DELETE FROM domains WHERE id = ?`, id)
+	return affected(res, err)
+}
+
+func (r domainRepo) SetTLSPins(ctx context.Context, id string, pins []store.TLSPin, at time.Time) error {
+	txt, err := jsonText(nonNilPins(pins))
+	if err != nil {
+		return err
+	}
+	res, err := r.d.q.ExecContext(ctx, `UPDATE domains SET tls_pins=?, updated_at=? WHERE id=?`, txt, store.FormatTime(at), id)
 	return affected(res, err)
 }
 

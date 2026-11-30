@@ -22,6 +22,7 @@ docker compose -f deploy/samba-ad/compose.yaml down -v
 |---|---|---|---|---|---|---|---|
 | `dc-strict` | 10389 | 10636 | 13268 | 13269 | 10088 | `allow_sasl_over_tls` | 明文上拒绝简单绑定与未签名 SASL；TLS 上可用（含 Kerberos/GSSAPI）。贴近 Windows「要求签名」 |
 | `dc-lenient` | 11389 | 11636 | 11268 | 11269 | 11088 | `no` | 明文上也接受简单绑定。用来证明**客户端自己**不在明文连接上发口令 |
+| `dc-rotate` | 12389 | 12636 | 12268 | 12269 | 12088 | `allow_sasl_over_tls` | 与 strict 相同，但**证书可在运行中轮换**（`rotate-cert.sh stage newkey\|samekey` → `activate` → 重启容器 → `reset` 还原）。只供证书固定（#60）的集成测试用，不影响其他用例 |
 
 > Samba 默认值 `yes` 在 TLS 上也会拒绝未签名的 GSSAPI；go-ldap 没有 SASL 签名/封装，所以 `dc-strict` 选 `allow_sasl_over_tls`。
 > 这是服务器侧配置差异，不是 Windows 域控的行为（Windows 在 TLS 上接受未签名的 GSSAPI，但可能要求通道绑定，见 ARCHITECTURE.md §6.2）。
@@ -38,6 +39,8 @@ docker compose -f deploy/samba-ad/compose.yaml down -v
 
 Samba 自带的临时证书只有 CN、没有 SAN，Go 的主机名校验会拒绝。所以镜像构建时由 `gen-certs.sh` 生成靶场专用 CA 与带 SAN（`dc1.lab.touchad.test`、`localhost`、`127.0.0.1`）的服务器证书，并丢弃 CA 私钥。
 测试经 `docker compose cp dc-strict:/etc/touchad-lab/tls/ca.pem` 取出 CA。
+
+证书固定（pin）测试需要「服务器换证书」：`dc-rotate` 容器里的 `rotate-cert.sh` 生成自签名的新证书（换密钥 / 沿用密钥换发），`activate` 后重启容器让 Samba 重新加载，`reset` 还原出厂证书。pin 模式只比对叶证书公钥（SPKI SHA-256），不看证书链，所以自签名也能被固定。
 
 ## 「服务器没有收到 BindRequest」怎么证明
 

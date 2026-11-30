@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ func Run(t *testing.T, newStore Factory) {
 		"凭据被域引用时不可删除":  testCredentialInUse,
 		"域增删改查与JSON字段": testDomains,
 		"域记录连接测试结果":    testDomainRecordTest,
+		"域证书固定读写":      testDomainTLSPins,
 		"事务提交与回滚":      testTx,
 		"审计追加链与分页过滤":   testAudit,
 		"审计并发追加不分叉":    testAuditConcurrent,
@@ -226,6 +228,50 @@ func testDomains(t *testing.T, s store.Store) {
 	}
 	if err := s.Domains().Delete(ctx(), d.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("重复删除: %v", err)
+	}
+}
+
+func testDomainTLSPins(t *testing.T, s store.Store) {
+	d := newDomain("pins", "")
+	if err := s.Domains().Create(ctx(), d); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Domains().Get(ctx(), d.ID)
+	if got.TLSPins == nil || len(got.TLSPins) != 0 {
+		t.Fatalf("新域的 pin 应为空切片: %#v", got.TLSPins)
+	}
+	at := store.Now()
+	pins := []store.TLSPin{
+		{Host: "dc1.corp.example", SPKISHA256: strings.Repeat("ab", 32), CertSHA256: strings.Repeat("cd", 32), Subject: "CN=dc1", Issuer: "CN=ca", NotBefore: at.Add(-time.Hour), NotAfter: at.Add(time.Hour), PinnedAt: at},
+		{Host: "dc1.corp.example", SPKISHA256: strings.Repeat("ef", 32), PinnedAt: at},
+	}
+	if err := s.Domains().SetTLSPins(ctx(), d.ID, pins, at); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Domains().Get(ctx(), d.ID)
+	if len(got.TLSPins) != 2 || got.TLSPins[0].SPKISHA256 != pins[0].SPKISHA256 || got.TLSPins[0].Subject != "CN=dc1" || !got.TLSPins[0].NotAfter.Equal(pins[0].NotAfter) {
+		t.Fatalf("pin 往返不一致: %+v", got.TLSPins)
+	}
+	// 通用更新路径不得顺手改掉 pin（ARCHITECTURE.md §3.1）。
+	got.Name = "pins2"
+	got.TLSPins = nil
+	got.UpdatedAt = store.Now()
+	if err := s.Domains().Update(ctx(), got); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Domains().Get(ctx(), d.ID)
+	if got.Name != "pins2" || len(got.TLSPins) != 2 {
+		t.Fatalf("Update 不应改动 pin: %+v", got)
+	}
+	if err := s.Domains().SetTLSPins(ctx(), d.ID, nil, store.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Domains().Get(ctx(), d.ID)
+	if got.TLSPins == nil || len(got.TLSPins) != 0 {
+		t.Fatalf("清空后应为空切片: %#v", got.TLSPins)
+	}
+	if err := s.Domains().SetTLSPins(ctx(), "nope", nil, store.Now()); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("不存在的域: %v", err)
 	}
 }
 

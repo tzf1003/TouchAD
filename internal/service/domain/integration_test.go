@@ -203,3 +203,47 @@ func TestLabPlaintextBindRefusedByDefault(t *testing.T) {
 		t.Fatal("拒绝应进审计")
 	}
 }
+
+// 证书固定的端到端：不导入 CA，对靶场 LDAPS 取指纹 → 原生确认（自动确认）→ 固定 → 测试通过；
+// 取消固定后同一配置因不受信任的颁发者失败；固定带两段式审计。
+func TestLabPinCertificateEndToEnd(t *testing.T) {
+	requireLab(t, "10636")
+	e := newLabEnv(t)
+	ctx := context.Background()
+	op := access.Local("lab")
+	cred, err := e.creds.Create(ctx, op, credential.CreateInput{Name: "alice", Username: "alice@lab.touchad.test", Secret: secret.FromString(labPass)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := e.svc.Create(ctx, op, Input{
+		Name: "lab-pin", Servers: []Server{{Host: "dc1.lab.touchad.test", Addr: "127.0.0.1"}}, Port: 10636,
+		Transport: TransportLDAPS, AuthType: AuthSimple, CredentialID: cred.ID, ReadOnly: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.svc.Test(ctx, op, info.ID, nil); err != nil || res.OK {
+		t.Fatalf("没有 CA 也没有 pin：应因颁发者不受信任而失败: %+v %v", res, err)
+	}
+	pinned, err := e.svc.PinCertificate(ctx, op, info.ID, "dc1.lab.touchad.test", PinReplace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pinned.TLSPins) != 1 || len(pinned.TLSPins[0].SPKISHA256) != 64 {
+		t.Fatalf("pin 未写入: %+v", pinned.TLSPins)
+	}
+	res, err := e.svc.Test(ctx, op, info.ID, nil)
+	if err != nil || !res.OK {
+		t.Fatalf("固定后应连接成功: %+v %v", res, err)
+	}
+	recs, _, err := e.rec.List(ctx, store.AuditFilter{Action: string(access.ActDomainTLSPin)}, store.Page{Limit: 10})
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("应有判定+结果两条 domain.tls_pin 审计: %d %v", len(recs), err)
+	}
+	if _, err := e.svc.UnpinCertificate(ctx, op, info.ID, "dc1.lab.touchad.test", ""); err != nil {
+		t.Fatal(err)
+	}
+	if res, _ := e.svc.Test(ctx, op, info.ID, nil); res.OK {
+		t.Fatalf("移除 pin 后应回到普通校验并失败")
+	}
+}

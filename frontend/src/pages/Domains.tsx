@@ -5,6 +5,7 @@ import { Channel } from "mygo-runtime";
 import { DeleteButton } from "@/components/DeleteButton";
 import { ErrorState } from "@/components/ErrorState";
 import { Notice } from "@/components/Notice";
+import { PinFromDiagnostics, PinMismatchCard, PinPanel } from "@/components/PinPanel";
 import { StageList } from "@/components/StageList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -62,7 +63,7 @@ function DomainBadges({ d }: { d: DomainDTO }) {
 }
 
 /** 测试结果面板：阶段列表 + 结论。阶段经 Channel 实时推送，结束后以返回值为准。 */
-function TestPanel({ stages, result, running }: { stages: StageDTO[]; result: TestResultDTO | null; running: boolean }) {
+function TestPanel({ stages, result, running, domain }: { stages: StageDTO[]; result: TestResultDTO | null; running: boolean; domain?: DomainDTO }) {
   const { t, errorText } = useI18n();
   if (!running && stages.length === 0 && !result) return null;
   const shown = result?.stages.length ? result.stages : stages;
@@ -75,6 +76,10 @@ function TestPanel({ stages, result, running }: { stages: StageDTO[]; result: Te
           {result.ok ? t("domains.test.ok", { ms: result.elapsedMs }) : (result.error ? (errorText(result.error.code) ?? result.error.message) : t("domains.test.failed"))}
           {result.ok ? ` · ${result.secure ? t("domains.test.secure") : t("domains.test.insecure")}` : ""}
         </p>
+      ) : null}
+      {result?.pinMismatch && domain ? <PinMismatchCard domain={domain} mismatch={result.pinMismatch} onChanged={() => undefined} /> : null}
+      {domain && result && !result.ok && !result.pinMismatch && result.error?.code.startsWith("ldap.tls.") ? (
+        <PinFromDiagnostics domain={domain} server={result.server} onChanged={() => undefined} />
       ) : null}
       {result?.discovery ? (
         <p className="text-sm text-muted-foreground">{t("domains.discovered", { dns: result.discovery.dnsName || "—", netbios: result.discovery.netbiosName || "—" })}</p>
@@ -251,6 +256,7 @@ function DomainForm({ domain, onDone, onCancel }: { domain: DomainDTO | null; on
 function StatusBadge({ d }: { d: DomainDTO }) {
   const { t } = useI18n();
   if (d.lastTestStatus === "ok") return <Badge variant="success">{t("domains.status.ok")}</Badge>;
+  if (d.lastTestStatus === "tls_error") return <Badge variant="destructive" title={d.lastTestError}>{t("domains.status.tlsError")}</Badge>;
   if (d.lastTestStatus === "failed") return <Badge variant="destructive" title={d.lastTestError}>{t("domains.status.failed")}</Badge>;
   return <Badge variant="secondary">{t("domains.status.untested")}</Badge>;
 }
@@ -261,6 +267,7 @@ export function Domains() {
   const [editing, setEditing] = useState<DomainDTO | "new" | null>(null);
   const [testing, setTesting] = useState<{ id: string; stages: StageDTO[]; result: TestResultDTO | null; running: boolean } | null>(null);
   const [opError, setOpError] = useState<AppError | null>(null);
+  const [opNotice, setOpNotice] = useState<string | null>(null);
   const list = useQuery({ queryKey: ["domains"], queryFn: () => DomainService.list() });
 
   useEffect(() => {
@@ -306,6 +313,7 @@ export function Domains() {
       </div>
       {list.isError ? <ErrorState error={toAppError(list.error)} /> : null}
       {opError ? <ErrorState error={opError} title={t("common.opFailed")} /> : null}
+      {opNotice ? <Notice>{opNotice}</Notice> : null}
       {list.data?.length === 0 ? <p className="text-sm text-muted-foreground">{t("domains.empty")}</p> : null}
       <div className="space-y-3">
         {list.data?.map((d) => (
@@ -336,7 +344,9 @@ export function Domains() {
               </div>
               {d.allowPlaintextBind ? <Notice tone="warning">{t("domains.warn.plaintext")}</Notice> : null}
               {d.tlsSkipVerify ? <Notice tone="warning">{t("domains.warn.skipVerify")}</Notice> : null}
-              {testing?.id === d.id ? <TestPanel stages={testing.stages} result={testing.result} running={testing.running} /> : null}
+              {d.tlsPins.some((p) => p.expiry !== "ok") ? <Notice tone="warning">{t("pin.expiry.warn")}</Notice> : null}
+              <PinPanel domain={d} onError={setOpError} onNotice={setOpNotice} />
+              {testing?.id === d.id ? <TestPanel stages={testing.stages} result={testing.result} running={testing.running} domain={d} /> : null}
             </CardContent>
           </Card>
         ))}

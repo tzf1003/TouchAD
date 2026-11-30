@@ -60,6 +60,17 @@ export interface AuditVerifyDTO {
   reason?: string;
 }
 
+/** CertDTO 是服务器这次出示的叶证书（pin 不符时与已固定的并排显示）。 */
+export interface CertDTO {
+  spkiSha256: string;
+  certSha256: string;
+  certSha1: string;
+  subject: string;
+  issuer: string;
+  notBefore: string;
+  notAfter: string;
+}
+
 /** CredentialCreateDTO 是新建凭据的表单。Password 只在这一次调用里经过页面，随后只留在系统钥匙串加密的库里。 */
 export interface CredentialCreateDTO {
   name: string;
@@ -129,8 +140,9 @@ export interface DomainDTO {
   effectivePort: number;
   namingContexts: string[];
   lastTestAt?: string;
-  /** "" | ok | failed */
+  /** "" | ok | failed | tls_error（证书公钥与已固定的不一致） */
   lastTestStatus: string;
+  tlsPins: PinDTO[];
   lastTestError?: string;
   createdAt: string;
   updatedAt: string;
@@ -172,6 +184,29 @@ export interface HealthDTO {
   /** ok | degraded */
   status: string;
   components: HealthComponentDTO[];
+}
+
+/** PinDTO 是一把已固定的服务器证书公钥（SPKI SHA-256，ARCHITECTURE.md §6.1）。公钥指纹不是秘密。 */
+export interface PinDTO {
+  host: string;
+  spkiSha256: string;
+  certSha256: string;
+  subject: string;
+  issuer: string;
+  notBefore: string;
+  notAfter: string;
+  pinnedAt: string;
+  /** ReissuedAt 非空：同一把公钥换发过证书（记录的证书信息已刷新，公钥未变）。 */
+  reissuedAt?: string;
+  /** ok | soon（30 天内到期）| expired */
+  expiry: string;
+}
+
+/** PinMismatchDTO 是 pin 不符的并排对照。 */
+export interface PinMismatchDTO {
+  host: string;
+  pinned: PinDTO[];
+  peer: CertDTO;
 }
 
 /** ServerDTO 是域控候选。 */
@@ -219,6 +254,8 @@ export interface TestResultDTO {
   stages: StageDTO[];
   error?: StageErrorDTO;
   discovery?: DiscoveryDTO;
+  /** PinMismatch 非空：失败原因是证书公钥与已固定的不一致；此时没有向服务器发送任何凭据，也没有「跳过校验」的出路。 */
+  pinMismatch?: PinMismatchDTO;
 }
 
 // ---- Services ----
@@ -245,10 +282,18 @@ export const DomainService = {
   get: bind<[string], DomainDTO>("DomainService.Get", (id: string) => [id]),
   /** List 返回全部域。 */
   list: bind<[], DomainDTO[]>("DomainService.List", () => []),
+  /**
+   * PinCertificate 固定该域某台服务器当前出示的证书公钥。指纹由 Go 侧重新握手取得（不取自页面），
+   * 经系统原生确认框展示并要求操作员带外核对后才写入；页面无法代答确认。
+   * mode：replace（只保留新公钥）| add（加为备用，用于计划内换密钥）。
+   */
+  pinCertificate: bind<[string, string, string], DomainDTO>("DomainService.PinCertificate", (id: string, host: string, mode: string) => [id, host, mode]),
   /** Test 测试已保存的域；各阶段实时经 diag 通道推送。 */
   test: bind<[string, Channel<StageDTO>], TestResultDTO>("DomainService.Test", (id: string, diag: Channel<StageDTO>) => [id, diag]),
   /** TestDraft 测试尚未保存的表单（不落库）。 */
   testDraft: bind<[DomainInputDTO, Channel<StageDTO>], TestResultDTO>("DomainService.TestDraft", (in_: DomainInputDTO, diag: Channel<StageDTO>) => [in_, diag]),
+  /** UnpinCertificate 移除该主机的 pin（spkiSha256 为空 = 全部；否则只移除这一把）。同样经原生确认。 */
+  unpinCertificate: bind<[string, string, string], DomainDTO>("DomainService.UnpinCertificate", (id: string, host: string, spkiSha256: string) => [id, host, spkiSha256]),
   /** Update 整体替换域配置。放宽安全开关同样要原生确认。 */
   update: bind<[string, DomainInputDTO], DomainDTO>("DomainService.Update", (id: string, in_: DomainInputDTO) => [id, in_]),
 } as const;

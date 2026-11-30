@@ -10,8 +10,12 @@ import (
 
 	goldap "github.com/go-ldap/ldap/v3"
 
+	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 )
+
+// CodePinMismatch 是服务器证书公钥与固定值不符的错误码。
+const CodePinMismatch = "ldap.tls.pin_mismatch"
 
 var adDataCode = regexp.MustCompile(`(?i)data ([0-9a-f]{3})`)
 
@@ -65,7 +69,14 @@ func classifyBind(err error) *diag.Error {
 }
 
 // classifyTLS 把握手失败翻译成诊断。
-func classifyTLS(err error, host string, startTLS bool) *diag.Error {
+// 固定模式下 pin 不符优先于一切其他分类：不给出「跳过校验」之类的退路（只提示核对后替换 pin 或导入 CA）。
+func classifyTLS(err error, ep Endpoint, startTLS bool, obs *certpin.Observer) *diag.Error {
+	host := ep.Host
+	var me *certpin.MismatchError
+	if errors.As(err, &me) || (obs != nil && obs.Mismatched()) {
+		return diag.New(diag.StageTLS, CodePinMismatch, "服务器证书的公钥与已固定的指纹不一致，连接已中止，未发送任何凭据",
+			"可能是证书正常轮换（换了密钥），也可能是中间人攻击。请带外核对新证书的指纹；确认无误后「替换固定」，或导入签发它的 CA", false, err)
+	}
 	var ua x509.UnknownAuthorityError
 	var hn x509.HostnameError
 	var ci x509.CertificateInvalidError

@@ -11,6 +11,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | 分支 | PR | 内容 | 状态 |
 |---|---|---|---|
 | `claude/arch-design-followups` | #61（Closes #59） | 文档：证书固定设计、审批人约束默认值、`design/` 目录、负责人已定事项；并按已合并的 Phase 1 实现核对三份文档 | 草稿，已交叉评审（无阻塞项），已 rebase 到 Phase 1 合并后的 `master`；新 head 需重新评审后由协调者安排合并 |
+| `claude/dc-cert-pin` | #60（Closes #60） | 域控证书固定：`certpin` 包、`ldapx` 校验顺序、迁移 0002、`PinCertificate`/`UnpinCertificate`、原生确认文案、Domains 页与 Overview 提示、Samba 轮换靶场 `dc-rotate` 与集成测试 | 草稿 PR，待交叉评审 |
 
 ## Phase 1 遗留（未完成）
 
@@ -50,3 +51,5 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 - `master` 分支未开启保护；合并纪律靠 AGENTS.md 的流程约束。
 - 开发机是 Linux：可以跑 Go 测试、前端检查、Samba 集成测试并交叉构建，但不能运行窗口；窗口、钥匙串、安装包行为只能靠 CI 产物与负责人实机抽检。
 - 已关闭的 #9、#10、#13 上曾残留 `状态/待办` 标签，已清理。
+- 迁移 0002（`domains.tls_pins`，#60）**不支持回滚**：升级后数据库登记了版本 2，旧版程序启动时会因「未知迁移版本」拒绝启动（`internal/store/sqlite/migrate.go`）。要退回旧版只能还原升级前的数据库备份（升级前先复制数据目录）；`ALTER TABLE … ADD COLUMN tls_pins NOT NULL DEFAULT '[]'` 对已有行是安全的，没有数据改写。
+- 本机 Samba 靶场的 compose 项目名固定为 `touchad-samba-ad`：多个工作树/线程共用同一套容器，别人 `down -v` 或重建后端口会短暂失联（集成测试大面积 0.00s 失败即此症状），重新 `up -d --build --wait` 即可。

@@ -171,7 +171,7 @@ func TestTLSVerificationDiagnostics(t *testing.T) {
 func TestTLSVerificationWithIPHost(t *testing.T) {
 	addr, caPEM := tlsServer(t, "127.0.0.1")
 	h, p := hostPort(t, addr)
-	if cfg, e := tlsConfig(Endpoint{Host: "127.0.0.1"}); e != nil || cfg.ServerName != "127.0.0.1" {
+	if cfg, _, e := tlsConfig(Endpoint{Host: "127.0.0.1"}); e != nil || cfg.ServerName != "127.0.0.1" {
 		t.Fatalf("ServerName = %q, %v", cfg.ServerName, e)
 	}
 	report, got := collect()

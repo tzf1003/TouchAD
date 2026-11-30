@@ -45,10 +45,44 @@ type DomainDTO struct {
 	EffectivePort  int      `json:"effectivePort"`
 	NamingContexts []string `json:"namingContexts"`
 	LastTestAt     string   `json:"lastTestAt,omitempty"`
-	LastTestStatus string   `json:"lastTestStatus"` // "" | ok | failed
+	LastTestStatus string   `json:"lastTestStatus"` // "" | ok | failed | tls_error（证书公钥与已固定的不一致）
+	TLSPins        []PinDTO `json:"tlsPins"`
 	LastTestError  string   `json:"lastTestError,omitempty"`
 	CreatedAt      string   `json:"createdAt"`
 	UpdatedAt      string   `json:"updatedAt"`
+}
+
+// PinDTO 是一把已固定的服务器证书公钥（SPKI SHA-256，ARCHITECTURE.md §6.1）。公钥指纹不是秘密。
+type PinDTO struct {
+	Host       string `json:"host"`
+	SPKISHA256 string `json:"spkiSha256"`
+	CertSHA256 string `json:"certSha256"`
+	Subject    string `json:"subject"`
+	Issuer     string `json:"issuer"`
+	NotBefore  string `json:"notBefore"`
+	NotAfter   string `json:"notAfter"`
+	PinnedAt   string `json:"pinnedAt"`
+	// ReissuedAt 非空：同一把公钥换发过证书（记录的证书信息已刷新，公钥未变）。
+	ReissuedAt string `json:"reissuedAt,omitempty"`
+	Expiry     string `json:"expiry"` // ok | soon（30 天内到期）| expired
+}
+
+// CertDTO 是服务器这次出示的叶证书（pin 不符时与已固定的并排显示）。
+type CertDTO struct {
+	SPKISHA256 string `json:"spkiSha256"`
+	CertSHA256 string `json:"certSha256"`
+	CertSHA1   string `json:"certSha1"`
+	Subject    string `json:"subject"`
+	Issuer     string `json:"issuer"`
+	NotBefore  string `json:"notBefore"`
+	NotAfter   string `json:"notAfter"`
+}
+
+// PinMismatchDTO 是 pin 不符的并排对照。
+type PinMismatchDTO struct {
+	Host   string   `json:"host"`
+	Pinned []PinDTO `json:"pinned"`
+	Peer   CertDTO  `json:"peer"`
 }
 
 // StageErrorDTO 是阶段失败的诊断。
@@ -93,6 +127,8 @@ type TestResultDTO struct {
 	Stages    []StageDTO     `json:"stages"`
 	Error     *StageErrorDTO `json:"error,omitempty"`
 	Discovery *DiscoveryDTO  `json:"discovery,omitempty"`
+	// PinMismatch 非空：失败原因是证书公钥与已固定的不一致；此时没有向服务器发送任何凭据，也没有「跳过校验」的出路。
+	PinMismatch *PinMismatchDTO `json:"pinMismatch,omitempty"`
 }
 
 // DomainStatusEvent 在域的连接状态变化（测试完成）后广播。
@@ -190,6 +226,34 @@ func (s *DomainService) Delete(ctx context.Context, id string) error {
 	return s.m.Err(svc.Delete(ctx, a, id))
 }
 
+// PinCertificate 固定该域某台服务器当前出示的证书公钥。指纹由 Go 侧重新握手取得（不取自页面），
+// 经系统原生确认框展示并要求操作员带外核对后才写入；页面无法代答确认。
+// mode：replace（只保留新公钥）| add（加为备用，用于计划内换密钥）。
+func (s *DomainService) PinCertificate(ctx context.Context, id, host, mode string) (DomainDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return DomainDTO{}, err
+	}
+	i, err := svc.PinCertificate(ctx, a, id, host, mode)
+	if err != nil {
+		return DomainDTO{}, s.m.Err(err)
+	}
+	return toDomainDTO(i), nil
+}
+
+// UnpinCertificate 移除该主机的 pin（spkiSha256 为空 = 全部；否则只移除这一把）。同样经原生确认。
+func (s *DomainService) UnpinCertificate(ctx context.Context, id, host, spkiSha256 string) (DomainDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return DomainDTO{}, err
+	}
+	i, err := svc.UnpinCertificate(ctx, a, id, host, spkiSha256)
+	if err != nil {
+		return DomainDTO{}, s.m.Err(err)
+	}
+	return toDomainDTO(i), nil
+}
+
 // Test 测试已保存的域；各阶段实时经 diag 通道推送。
 func (s *DomainService) Test(ctx context.Context, id string, diag *mygo.Channel[StageDTO]) (TestResultDTO, error) {
 	svc, a, err := s.ready()
@@ -255,10 +319,27 @@ func toTestResult(r domain.TestResult) TestResultDTO {
 	for _, s := range r.Stages {
 		out.Stages = append(out.Stages, toStage(s))
 	}
+	if m := r.PinMismatch; m != nil {
+		out.PinMismatch = &PinMismatchDTO{Host: m.Host, Pinned: toPinDTOs(m.Pinned), Peer: CertDTO{SPKISHA256: m.Peer.SPKISHA256, CertSHA256: m.Peer.CertSHA256, CertSHA1: m.Peer.CertSHA1,
+			Subject: m.Peer.Subject, Issuer: m.Peer.Issuer, NotBefore: m.Peer.NotBefore.UTC().Format(time.RFC3339), NotAfter: m.Peer.NotAfter.UTC().Format(time.RFC3339)}}
+	}
 	if d := r.Discovery; d != nil {
 		out.Discovery = &DiscoveryDTO{DNSName: d.DNSName, BaseDN: d.BaseDN, NetBIOSName: d.NetBIOSName, NamingContexts: nz(d.NamingContexts), DNSHostName: d.DNSHostName,
 			ServerName: d.ServerName, DomainFunctionality: d.DomainFunctionality, ForestFunctionality: d.ForestFunctionality,
 			SASLMechanisms: nz(d.SASLMechanisms), TopContainers: nz(d.TopContainers), Warnings: nz(d.Warnings)}
+	}
+	return out
+}
+
+func toPinDTOs(in []domain.PinInfo) []PinDTO {
+	out := make([]PinDTO, 0, len(in))
+	for _, p := range in {
+		dto := PinDTO{Host: p.Host, SPKISHA256: p.SPKISHA256, CertSHA256: p.CertSHA256, Subject: p.Subject, Issuer: p.Issuer,
+			NotBefore: p.NotBefore.UTC().Format(time.RFC3339), NotAfter: p.NotAfter.UTC().Format(time.RFC3339), PinnedAt: p.PinnedAt.UTC().Format(time.RFC3339), Expiry: p.Expiry}
+		if !p.ReissuedAt.IsZero() {
+			dto.ReissuedAt = p.ReissuedAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, dto)
 	}
 	return out
 }
@@ -290,7 +371,7 @@ func toDomainDTO(i domain.Info) DomainDTO {
 		DomainInputDTO: DomainInputDTO{Name: i.Name, DNSName: i.DNSName, BaseDN: i.BaseDN, NetBIOSName: i.NetBIOSName, Servers: srv, Port: i.Port, Transport: i.Transport,
 			UseGC: i.UseGC, AuthType: i.AuthType, CredentialID: i.CredentialID, Realm: i.Realm, KDCs: nz(i.KDCs), TLSCAPEM: i.TLSCAPEM, TimeoutSec: i.TimeoutSec,
 			TLSSkipVerify: i.TLSSkipVerify, AllowPlaintextBind: i.AllowPlaintextBind, ReadOnly: i.ReadOnly},
-		ID: i.ID, EffectivePort: i.EffectivePort, NamingContexts: nz(i.NamingContexts), LastTestStatus: i.LastTestStatus, LastTestError: i.LastTestError,
+		ID: i.ID, EffectivePort: i.EffectivePort, NamingContexts: nz(i.NamingContexts), LastTestStatus: i.LastTestStatus, LastTestError: i.LastTestError, TLSPins: toPinDTOs(i.TLSPins),
 		CreatedAt: i.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: i.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 	if i.LastTestAt != nil {

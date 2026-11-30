@@ -45,6 +45,21 @@ type Server struct {
 	Addr string `json:"addr,omitempty"`
 }
 
+// TLSPin 是固定下来的一把服务器叶证书公钥（SPKI SHA-256，ARCHITECTURE.md §6.1）。
+// 公钥指纹不是秘密；其余字段是固定时证书的快照，供界面与「证书已换发」提示对照。
+type TLSPin struct {
+	Host       string    `json:"host"`       // servers[].host；全局编录端口与同主机的 636 共用
+	SPKISHA256 string    `json:"spkiSha256"` // 小写十六进制，64 位
+	CertSHA256 string    `json:"certSha256"` // 固定时（或同钥换发后最近一次）的整证书指纹
+	Subject    string    `json:"subject"`
+	Issuer     string    `json:"issuer"`
+	NotBefore  time.Time `json:"notBefore"`
+	NotAfter   time.Time `json:"notAfter"`
+	PinnedAt   time.Time `json:"pinnedAt"`
+	// ReissuedAt 非零表示同一把公钥后来换发过证书（记录的证书信息已刷新），值是最近一次刷新的时间。
+	ReissuedAt time.Time `json:"reissuedAt,omitempty"`
+}
+
 // Domain 是一个域连接配置。
 type Domain struct {
 	ID            string
@@ -68,11 +83,14 @@ type Domain struct {
 	ReadOnly           bool
 	TimeoutSec         int
 	NamingContexts     []string
-	LastTestAt         *time.Time
-	LastTestStatus     string
-	LastTestError      string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	// TLSPins 是按主机固定的证书公钥（每台至多 2 个：当前 + 备用）。只能经 SetTLSPins 写入（Update 不动它），
+	// 因此通用的域更新路径无法顺手改掉 pin（ARCHITECTURE.md §3.1、§6.1）。
+	TLSPins        []TLSPin
+	LastTestAt     *time.Time
+	LastTestStatus string
+	LastTestError  string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // Audit 的 Phase 与 Result 取值。
@@ -194,6 +212,8 @@ type DomainRepo interface {
 	Get(ctx context.Context, id string) (Domain, error)
 	List(ctx context.Context, projectID string) ([]Domain, error)
 	Delete(ctx context.Context, id string) error
+	// SetTLSPins 整体替换该域的 pin 列表（只改 tls_pins 与 updated_at）。
+	SetTLSPins(ctx context.Context, id string, pins []TLSPin, at time.Time) error
 	// RecordTest 只更新最近一次连接测试的结果与发现到的命名上下文。
 	RecordTest(ctx context.Context, id string, at time.Time, status, errText string, namingContexts []string) error
 }

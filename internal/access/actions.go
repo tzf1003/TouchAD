@@ -47,19 +47,23 @@ type ActionSpec struct {
 
 // Phase 1 的动作（后续 Phase 在各自的 issue 里注册新动作）。
 const (
-	ActDomainRead       = "domain.read"
-	ActDomainCreate     = "domain.create"
-	ActDomainUpdate     = "domain.update"
-	ActDomainDelete     = "domain.delete"
-	ActDomainTest       = "domain.test"
-	ActCredentialRead   = "credential.read"
-	ActCredentialCreate = "credential.create"
-	ActCredentialUpdate = "credential.update"
-	ActCredentialDelete = "credential.delete"
-	ActSettingsRead     = "settings.read"
-	ActSettingsUpdate   = "settings.update"
-	ActAuditRead        = "audit.read"
-	ActAuditVerify      = "audit.verify"
+	ActDomainRead   = "domain.read"
+	ActDomainCreate = "domain.create"
+	ActDomainUpdate = "domain.update"
+	ActDomainDelete = "domain.delete"
+	ActDomainTest   = "domain.test"
+	// 固定/替换/移除域控证书公钥（ARCHITECTURE.md §6.1）：高风险，原生确认，两段式审计（含新旧指纹）。
+	ActDomainTLSPin = "domain.tls_pin"
+	// 同一把密钥换发新证书后自动刷新已记录的证书信息：不改变信任（公钥未变），只写审计；不受全局只读约束。
+	ActDomainTLSPinRefresh = "domain.tls_pin_refresh"
+	ActCredentialRead      = "credential.read"
+	ActCredentialCreate    = "credential.create"
+	ActCredentialUpdate    = "credential.update"
+	ActCredentialDelete    = "credential.delete"
+	ActSettingsRead        = "settings.read"
+	ActSettingsUpdate      = "settings.update"
+	ActAuditRead           = "audit.read"
+	ActAuditVerify         = "audit.verify"
 	// 只读开关拆成两个动作，风险等级由注册表决定，而不是由调用方传入（调用方漏传就会绕过原生确认）。
 	ActEnableReadOnly  = "access.enable_read_only"  // 收紧：低风险
 	ActDisableReadOnly = "access.disable_read_only" // 放开：高风险，须原生确认
@@ -71,16 +75,18 @@ const (
 // DefaultActions 是 P1 的动作注册表。
 func DefaultActions() map[string]ActionSpec {
 	return map[string]ActionSpec{
-		ActDomainRead:       {MinRisk: RiskLow},
-		ActDomainCreate:     {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActDomainUpdate:     {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActDomainDelete:     {Write: true, MinRisk: RiskMedium, AuditAllowed: true},
-		ActDomainTest:       {MinRisk: RiskLow, AuditAllowed: true}, // 连接测试：拨号但不改目标，记审计
-		ActCredentialRead:   {MinRisk: RiskLow},
-		ActCredentialCreate: {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActCredentialUpdate: {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActCredentialDelete: {Write: true, MinRisk: RiskMedium, AuditAllowed: true},
-		ActSettingsRead:     {MinRisk: RiskLow},
+		ActDomainRead:          {MinRisk: RiskLow},
+		ActDomainCreate:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDomainUpdate:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDomainDelete:        {Write: true, MinRisk: RiskMedium, AuditAllowed: true},
+		ActDomainTest:          {MinRisk: RiskLow, AuditAllowed: true}, // 连接测试：拨号但不改目标，记审计
+		ActDomainTLSPin:        {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
+		ActDomainTLSPinRefresh: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActCredentialRead:      {MinRisk: RiskLow},
+		ActCredentialCreate:    {Write: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActCredentialUpdate:    {Write: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActCredentialDelete:    {Write: true, MinRisk: RiskMedium, AuditAllowed: true},
+		ActSettingsRead:        {MinRisk: RiskLow},
 		// 白名单只含界面偏好（internal/service/settings），不含任何安全开关，故不受全局只读约束。
 		ActSettingsUpdate:  {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActAuditRead:       {MinRisk: RiskLow},

@@ -262,7 +262,7 @@ TouchAD/
 | `settings` | 应用设置（KV） | key, value(json), updated_at |
 | `projects` | 项目/演练范围（隔离单元；P1 仅有默认项目，P5 完整启用） | id, name, description, created_at |
 | `credentials` | 凭据（仅密文） | id, project_id, name, kind(`password`/`kerberos_keytab`/`ssh_key`…), username, realm, ciphertext, nonce, key_version, created_at, updated_at |
-| `domains` | 域连接 | id, project_id, name, dns_name, base_dn, netbios_name, servers(json：`[{host, addr?}]`), port, transport(`ldap`/`ldaps`/`starttls`), use_gc, auth_type(`simple`/`kerberos`), credential_id, realm, kdcs(json), tls_ca_pem, tls_skip_verify, tls_pins(json，P2 #60), allow_plaintext_bind, read_only, timeout_sec, naming_contexts(json), last_test_at, last_test_status, last_test_error, created_at, updated_at |
+| `domains` | 域连接 | id, project_id, name, dns_name, base_dn, netbios_name, servers(json：`[{host, addr?}]`), port, transport(`ldap`/`ldaps`/`starttls`), use_gc, auth_type(`simple`/`kerberos`), credential_id, realm, kdcs(json), tls_ca_pem, tls_skip_verify, tls_pins(json，#60；迁移 0002), allow_plaintext_bind, read_only, timeout_sec, naming_contexts(json), last_test_at, last_test_status, last_test_error, created_at, updated_at |
 | `audit_logs` | 审计日志（只追加） | id, seq（哈希链序号，只增；`Verify` 用它定位断点、发现被删记录）, ts, request_id, phase(`decision`/`outcome`), actor, project_id, action, target_type, target_id, domain_id, result(判定：`allowed`/`denied`；结果：`ok`/`error`/`cancelled`), risk, detail(json，已脱敏), prev_hash, hash |
 
 `credentials.ciphertext` 只存信封加密后的密文；`domains.transport=ldap`（明文）只有在 `allow_plaintext_bind` 为真时才能用于带凭据的绑定（§6.2）；`audit_logs` 每个受 Guard 保护的动作有判定与结果两条记录，以 `request_id` 关联（§8.3）；`audit_logs` 以哈希链（`hash = SHA256(prev_hash ‖ 规范化记录)`）使篡改可被发现（本机只能做到「可检测」，不能「不可篡改」，见 §8.1）。
@@ -329,7 +329,7 @@ type Dialer interface {
 - 全局编录（GC）：端口 3268（LDAP）/3269（LDAPS），`use_gc=true` 时默认端口切换；GC 为只读的林级部分副本，界面上标明。
 - 修改密码（P2，#18）：AD 只接受在加密连接上写 `unicodePwd`（值是带双引号的口令的 UTF-16LE 编码），不支持 RFC 3062 `PasswordModify` 扩展操作。因此重置/修改密码**只在 LDAPS/StartTLS 连接上允许**：`ldapx` 在非 TLS 连接上拒绝任何涉及 `unicodePwd` 的修改，Guard 同样拒绝并提示改用 LDAPS/StartTLS；即使该域开启了「允许明文绑定」也不例外。管理员重置用 `Replace`；用户改自己的密码用同一请求内的 `Delete`（旧值）+ `Add`（新值）。口令只以 `secret.Bytes` 传递，不进审计与日志。
 
-**服务器证书校验与证书固定（pin）。** 负责人已决定支持按证书指纹固定域控证书。实现在 #60（Phase 2）；Phase 1 只有「导入 CA」与「跳过校验」。
+**服务器证书校验与证书固定（pin）。** 负责人已决定支持按证书指纹固定域控证书。已在 #60 实现（`internal/protocol/certpin` 提供 SPKI 计算与校验，`ldapx` 在 LDAPS/StartTLS 上套用，`service/domain` 提供 `PinCertificate`/`UnpinCertificate`）；此前只有「导入 CA」与「跳过校验」。
 
 - **固定什么**：叶证书 SubjectPublicKeyInfo 的 SHA-256（SPKI pin，形式同 RFC 7469），不是整张证书的指纹，也不固定 CA。理由：域控证书常由自动注册按期换发，同一把密钥换发的新证书不必重新固定；换了密钥才需要操作员重新核对，这与 SSH 主机密钥固定（§6.3）是同一个模型。固定 CA 等价于「导入 CA」，已经有了。界面同时显示整张证书的 SHA-256 与 SHA-1 指纹，只用于和 Windows 证书管理器里看到的指纹带外核对，不参与判定。
 - **粒度与存储**：按服务器固定（`servers[].host`），不是按域，因为每台域控各有证书。`domains.tls_pins` 的每一项是 `{host, spki_sha256, cert_sha256, subject, issuer, not_before, not_after, pinned_at}`。每台最多两个 pin（当前 + 备用），供计划内换密钥时先加后删。
@@ -340,7 +340,7 @@ type Dialer interface {
   2. 没有 pin 且 `tls_skip_verify` 开启 → 不校验（高风险开关，界面持续警示）。
   3. 否则 → 系统信任库 + `tls_ca_pem`，校验主机名与有效期。
 - **pin 校验失败绝不回退**：不回退到 CA 链校验，不回退到跳过校验（即使该域开着 `tls_skip_verify`，有 pin 的服务器也只认 pin），也不改用明文。握手失败后不进入绑定阶段，不发送任何凭据。这种情况下诊断卡不给出「跳过校验」的建议。
-- **设置、替换、移除都是高风险动作**（Action `domain.tls_pin`，原生确认框 + 两段式审计，审计记录新旧指纹）。指纹不取自页面：`DomainService.PinCertificate(id, host)` 由 Go 侧重新握手取得对端证书（这次握手不发送凭据），在原生确认框里展示主机、证书主题、颁发者、有效期、SPKI SHA-256 与证书指纹，操作员核对后才写入。`DomainService.Update` 与 `SettingsService.Set` 都写不了 pin。新建域连接时要固定证书，先保存连接，再走同一个方法。
+- **设置、替换、移除都是高风险动作**（Action `domain.tls_pin`，原生确认框 + 两段式审计，审计记录新旧指纹）。指纹不取自页面：`DomainService.PinCertificate(id, host, mode)` 由 Go 侧重新握手取得对端证书（这次握手不发送凭据），在原生确认框里展示主机、证书主题、颁发者、有效期、SPKI SHA-256 与证书指纹，操作员核对后才写入；确认框正文带带外核对与 TOFU 提示，中英文双语（平台层不知道界面语言，两种语言同时给出）。`DomainService.Update` 与 `SettingsService.Set` 都写不了 pin。新建域连接时要固定证书，先保存连接，再走同一个方法。
 - **证书轮换时的提示**：
   - 同一把密钥换发新证书：pin 仍然命中，连接正常。记录的证书信息（主题、有效期、证书指纹）自动刷新并写一条审计，域详情显示「证书已换发，公钥未变」。
   - 换了密钥：连接失败，状态进入 `tls_error`（§3.3）。诊断卡并排显示已固定的指纹与固定时间、对端现在出示的证书（主题、颁发者、有效期、两种指纹），说明「可能是证书正常轮换，也可能是有人在中间」。出路只有两条：带外核对后「替换 pin」（高风险，同上），或「导入 CA」。从不自动接受新证书，也没有「本次忽略」。
@@ -421,7 +421,7 @@ type StageResult struct {
 |---|---|---|---|
 | `SystemService` | P1 | `Info()`、`Health()`、`OpenExternal(url)` | 版本、平台、是否开发构建、数据目录、当前操作者；`Health` 给出数据库与钥匙串两个组件的状态；`OpenExternal` 只接受 http(s)，交给系统浏览器打开 |
 | `SettingsService` | P1 | `Get(key)`、`Set(key, value)`、`List()` | 界面偏好（主题、语言、表格密度等）；`Set` 只接受键白名单，安全开关不在其中（§3.1） |
-| `DomainService` | P1 | `List()`、`Get(id)`、`Create(input)`、`Update(id, input)`、`Delete(id)`、`Discover(input, diag)`、`Test(id, diag)`、`TestDraft(input, diag)`；P2：`PinCertificate(id, host)`、`UnpinCertificate(id, host)` | 域连接 CRUD、RootDSE 自动识别、分阶段连接测试（`diag` 为 `*Channel[StageResult]`）；`Create`/`Update` 中的安全降级字段（关闭域只读、`tls_skip_verify`、`allow_plaintext_bind`）按高风险处理；证书 pin 只能经 `PinCertificate`/`UnpinCertificate` 设置（高风险，§6.1） |
+| `DomainService` | P1 | `List()`、`Get(id)`、`Create(input)`、`Update(id, input)`、`Delete(id)`、`Discover(input, diag)`、`Test(id, diag)`、`TestDraft(input, diag)`；P2：`PinCertificate(id, host, mode)`（mode：`replace` 只留新钥 | `add` 加为备用）、`UnpinCertificate(id, host, spkiSha256)`（空 = 该主机全部） | 域连接 CRUD、RootDSE 自动识别、分阶段连接测试（`diag` 为 `*Channel[StageResult]`）；`Create`/`Update` 中的安全降级字段（关闭域只读、`tls_skip_verify`、`allow_plaintext_bind`）按高风险处理；证书 pin 只能经 `PinCertificate`/`UnpinCertificate` 设置（高风险，§6.1） |
 | `CredentialService` | P1 基础 / P5 完整 | `List()`、`Create(input)`、`Update(id, input)`、`Delete(id)`；P5：`Rotate`、范围与过期 | 永不返回明文 |
 | `AuditService` | P1 查询 / P5 导出 | `List(filter, offset, limit)`、`Verify()`（校验哈希链，断链时给出序号）；P5（#42）：`Export(filter)` | 查询本身不写审计，校验会留痕 |
 | `DirectoryService` | P2 | `Children`、`Entry`、`Search(…, out)`、`AddEntry`、`ModifyEntry`、`DeleteEntry`、`MoveEntry`、`ExportLDIF`、`ImportLDIF`、`Trusts`、`ACL(dn)`、`GPOs()`、`SavedQueries`、`RevealSecret(dn, attr)` | 写操作必经 Guard 与审计；敏感属性默认遮蔽，查看经 Guard（§8.3） |
