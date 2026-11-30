@@ -4,49 +4,6 @@ import { bind, event, type Channel } from "mygo-runtime";
 
 // ---- Types ----
 
-/** ACEInfo 是 DACL 里的一条访问控制项。 */
-export interface ACEInfo {
-  /** 在 DACL 里的位置（从 0 起，即求值顺序） */
-  index: number;
-  type: string;
-  allow: boolean;
-  principal: Principal;
-  mask: number;
-  rights: RightBit[];
-  /** ObjectType 是对象型 ACE 限定的属性/属性集/扩展权限/验证写入/子对象类；InheritedObjectType 限定继承到哪个对象类。 */
-  objectType?: GUIDRef;
-  inheritedObjectType?: GUIDRef;
-  flags: string[];
-  /** AppliesTo：this_only | this_containers | this_objects | this_all | children_containers | children_objects | children_all。 */
-  appliesTo: string;
-  noPropagate?: boolean;
-  inherited: boolean;
-  inheritOnly?: boolean;
-  /** 条件 ACE：本程序不求值条件表达式 */
-  callback?: boolean;
-  sddl: string;
-}
-
-/** ACLResult 是一个对象的安全描述符（所有者、主组、DACL；不含 SACL）。 */
-export interface ACLResult {
-  dn: string;
-  owner?: Principal;
-  group?: Principal;
-  daclPresent: boolean;
-  /** NULL DACL：任何人完全访问，与空 DACL（拒绝所有人）不同 */
-  nullDacl?: boolean;
-  /** 阻止继承父对象权限 */
-  protected: boolean;
-  autoInherited: boolean;
-  aces: ACEInfo[];
-  aceTotal: number;
-  truncated?: boolean;
-  sddl: string;
-  /** Unresolved 是没能解析出名称的 SID 个数（含查询失败）；Warnings 是可读的原因。 */
-  unresolved: number;
-  warnings?: string[];
-}
-
 /** AccessStateDTO 是访问控制状态。 */
 export interface AccessStateDTO {
   /** 默认 true；写模式到期后回到 true */
@@ -54,8 +11,18 @@ export interface AccessStateDTO {
   /** RFC3339，仅可写时有值 */
   writeUntil?: string;
   distinctApprover: boolean;
+  /** 以只读启动（默认 true） */
+  startReadOnly: boolean;
   defaultMinutes: number;
   maxMinutes: number;
+}
+
+/** AttrChangeDTO 是对一个属性的一项修改。op：add | replace | delete；base64 为 true 时 values 是 base64 编码的二进制值。 */
+export interface AttrChangeDTO {
+  op: string;
+  attr: string;
+  values: string[];
+  base64?: boolean;
 }
 
 /** AttrDTO 是条目的一个属性。 */
@@ -162,6 +129,15 @@ export interface CredentialUpdateDTO {
   password: string | null;
 }
 
+/** DirAddDTO 新建条目。 */
+export interface DirAddDTO {
+  domainId: string;
+  parentDn: string;
+  rdn: string;
+  objectClasses: string[];
+  attributes: AttrChangeDTO[];
+}
+
 /** DirConnectionDTO 是目录连接的状态与服务器能力。 */
 export interface DirConnectionDTO {
   domainId: string;
@@ -181,10 +157,34 @@ export interface DirConnectionDTO {
   at?: string;
 }
 
+/** DirDeleteDTO 删除条目；recursive 为 true 时连同子树一起删除。 */
+export interface DirDeleteDTO {
+  domainId: string;
+  dn: string;
+  recursive: boolean;
+  expect: ExpectDTO;
+}
+
 /** DirEntryDTO 是一个目录条目。 */
 export interface DirEntryDTO {
   dn: string;
   attributes: AttrDTO[];
+}
+
+/** DirModifyDTO 修改条目属性。 */
+export interface DirModifyDTO {
+  domainId: string;
+  dn: string;
+  changes: AttrChangeDTO[];
+  expect: ExpectDTO;
+}
+
+/** DirMoveDTO 把条目移到另一个父容器。 */
+export interface DirMoveDTO {
+  domainId: string;
+  dn: string;
+  newParentDn: string;
+  expect: ExpectDTO;
 }
 
 /** DirPageDTO 是一页结果；cursor 非空表示还有下一页（交回 Search/Children 即可继续）。 */
@@ -197,6 +197,14 @@ export interface DirPageDTO {
   returned: number;
   elapsedMs: number;
   baseDn: string;
+}
+
+/** DirRenameDTO 改名（RDN）。 */
+export interface DirRenameDTO {
+  domainId: string;
+  dn: string;
+  newRdn: string;
+  expect: ExpectDTO;
 }
 
 /** DirSearchDTO 是一次搜索的参数。cursor 非空时表示继续上一页（其余字段忽略）。 */
@@ -283,6 +291,12 @@ export interface DomainInputDTO {
   readOnly: boolean;
 }
 
+/** ExpectDTO 是乐观并发的期望值：打开条目时读到的 whenChanged / uSNChanged。 */
+export interface ExpectDTO {
+  whenChanged?: string;
+  usnChanged?: string;
+}
+
 /** FilterCheckDTO 是过滤器校验结果（纯本地解析，不发请求）。 */
 export interface FilterCheckDTO {
   ok: boolean;
@@ -304,78 +318,6 @@ export interface FlagDTO {
   name: string;
   mask: number;
   on: boolean;
-}
-
-/** GPO 是一个 groupPolicyContainer。不读 SYSVOL：版本号取自目录里的 versionNumber（SYSVOL 里的 GPT.INI 可能与之不一致，本视图不比较）。 */
-export interface GPO {
-  dn: string;
-  /** {GUID} */
-  id: string;
-  displayName: string;
-  fileSysPath?: string;
-  versionNumber: number;
-  userVersion: number;
-  computerVersion: number;
-  flags: number;
-  userEnabled: boolean;
-  computerEnabled: boolean;
-  functionalityVersion?: number;
-  wmiFilter?: WMIFilter;
-  created?: string;
-  changed?: string;
-  links: GPOLinkRef[];
-}
-
-/** GPOLink 是链接容器上的一项（从容器角度看）。GPOID 对应不到本域任何 GPO 时 Dangling 为 true（指向其他域的见 OtherDomain）。 */
-export interface GPOLink {
-  gpoId: string;
-  gpoName?: string;
-  disabled: boolean;
-  enforced: boolean;
-  order: number;
-  index: number;
-  dangling?: boolean;
-  /** OtherDomain：链接指向其他域的策略容器（GPO 不在本域，读不到其内容）。此时不按 GUID 与本域 GPO 匹配，也不算悬空。 */
-  otherDomain?: boolean;
-  domainDn?: string;
-}
-
-/** GPOLinkRef 是某个 GPO 的一处链接（从 GPO 角度看）。 */
-export interface GPOLinkRef {
-  targetDn: string;
-  /** domain | ou | site | other */
-  targetKind: string;
-  targetName?: string;
-  disabled: boolean;
-  enforced: boolean;
-  /** Order 是链接顺序（1 = 优先级最高，与组策略管理控制台一致）；Index 是该链接在 gPLink 字符串里的位置（从 0 起）。 */
-  order: number;
-  index: number;
-}
-
-/** GPOResult 是组策略的只读视图。 */
-export interface GPOResult {
-  gpos: GPO[];
-  targets: GPOTarget[];
-  truncated?: boolean;
-  warnings?: string[];
-}
-
-/** GPOTarget 是带 gPLink 的容器（域根、OU、站点）。 */
-export interface GPOTarget {
-  dn: string;
-  name: string;
-  kind: string;
-  /** gPOptions 的 GPO_BLOCK_INHERITANCE 位 */
-  blockInheritance: boolean;
-  links: GPOLink[];
-}
-
-/** GUIDRef 是 ACE 里对象类型 GUID 的解析结果。Kind：extended-right | validated-write | property-set | attribute | class | unknown。 */
-export interface GUIDRef {
-  guid: string;
-  name?: string;
-  kind: string;
 }
 
 /** HealthComponentDTO 是单个组件的健康状态。 */
@@ -414,24 +356,6 @@ export interface PinMismatchDTO {
   host: string;
   pinned: PinDTO[];
   peer: CertDTO;
-}
-
-/** Principal 是 ACL 里引用的主体（SID 及其解析结果）。解析不到时 Kind 为 "unresolved"，Name 为空——界面显示 SID 本身。 */
-export interface Principal {
-  sid: string;
-  /** sAMAccountName 或内建主体的规范名称 */
-  name?: string;
-  dn?: string;
-  /** wellknown | user | group | computer | foreign | other | unresolved */
-  kind: string;
-}
-
-/** RightBit 是访问掩码里置位的一项。 */
-export interface RightBit {
-  /** DS_READ_PROP 等 */
-  name: string;
-  /** SDDL 两字母代码 */
-  code?: string;
 }
 
 /** SavedQueryDTO 是保存的查询（只存条件，不存结果）。 */
@@ -511,40 +435,8 @@ export interface TestResultDTO {
   discovery?: DiscoveryDTO;
   /** PinMismatch 非空：失败原因是证书公钥与已固定的不一致；此时没有向服务器发送任何凭据，也没有「跳过校验」的出路。 */
   pinMismatch?: PinMismatchDTO;
-}
-
-/** Trust 是一个 trustedDomain 对象。不读取也不返回 trustAuthIncoming/Outgoing（信任口令）。 */
-export interface Trust {
-  dn: string;
-  /** trustPartner（DNS 名） */
-  partner: string;
-  flatName?: string;
-  sid?: string;
-  direction: number;
-  /** DirectionName：disabled | inbound | outbound | bidirectional。inbound = 对方域信任本域（本域用户可访问对方资源方向相反，见界面文案）。 */
-  directionName: string;
-  type: number;
-  /** downlevel | uplevel | mit | dce | aad | unknown */
-  typeName: string;
-  attributes: number;
-  attributeFlags: string[];
-  /** Kind：forest | within_forest | external | realm | aad | unknown。 */
-  kind: string;
-  transitive: boolean;
-  /** SIDFilter：on | off | n/a。外部信任看 QUARANTINED_DOMAIN 位；林信任在林边界默认筛选（TREAT_AS_EXTERNAL 时按外部规则）；其余类型不适用。 */
-  sidFilter: string;
-  selectiveAuth: boolean;
-  /** DISABLE_AUTH_TARGET_VALIDATION（0x1000） */
-  authTargetValidationOff?: boolean;
-  created?: string;
-  changed?: string;
-}
-
-/** TrustResult 是信任关系列表。 */
-export interface TrustResult {
-  /** 本域的默认命名上下文 */
-  domain: string;
-  trusts: Trust[];
+  /** AuditFailed：测试已完成、结果有效，但「结果」记录没能写进审计日志；界面须明确提示，不得当作成功静默放过。 */
+  auditFailed?: boolean;
 }
 
 /**
@@ -561,15 +453,14 @@ export interface ValueDTO {
   notes?: string[];
 }
 
-/** WMIFilter 是 GPO 引用的 WMI 过滤器。 */
-export interface WMIFilter {
-  /** {GUID} */
-  id: string;
-  name?: string;
-  description?: string;
-  /** msWMI-Parm2 原文（WQL），纯文本 */
-  query?: string;
-  found: boolean;
+/** WriteResultDTO 是写入结果；whenChanged/usnChanged 是写后读回的新基线。 */
+export interface WriteResultDTO {
+  dn: string;
+  risk: string;
+  changed?: string[];
+  deleted?: number;
+  whenChanged?: string;
+  usnChanged?: string;
 }
 
 // ---- Services ----
@@ -614,11 +505,8 @@ export const DomainService = {
 
 /** DirectoryService 是目录读取（LDAP Explorer）的绑定适配层：全部只读，经 Guard 读检查。 */
 export const DirectoryService = {
-  /**
-   * ACL 读取一个对象的安全描述符（所有者、主组、DACL）并解析 SID 与权限 GUID 的名称。只读；属于敏感读取：
-   * 经 Guard（动作 directory.read_acl）并写审计（只记 DN 与 ACE 数，不记描述符内容）。目录不返回描述符时报 directory.acl_denied。
-   */
-  acl: bind<[string, string], ACLResult>("DirectoryService.ACL", (domainID: string, dn: string) => [domainID, dn]),
+  /** AddEntry 新建条目。 */
+  addEntry: bind<[DirAddDTO], WriteResultDTO>("DirectoryService.AddEntry", (in_: DirAddDTO) => [in_]),
   /** Children 懒加载一个容器的直接子对象（单层搜索，分页）。cursor 非空时取下一页。 */
   children: bind<[string, string, string, number], DirPageDTO>("DirectoryService.Children", (domainID: string, dn: string, cursor: string, pageSize: number) => [domainID, dn, cursor, pageSize]),
   /** CloseCursor 放弃一个未读完的游标（切换节点、关闭页面时调用；幂等）。 */
@@ -627,16 +515,22 @@ export const DirectoryService = {
   connect: bind<[string], DirConnectionDTO>("DirectoryService.Connect", (domainID: string) => [domainID]),
   /** Connection 返回当前连接状态（不发请求）。 */
   connection: bind<[string], DirConnectionDTO>("DirectoryService.Connection", (domainID: string) => [domainID]),
+  /** DeleteEntry 删除条目（总是高风险：系统原生确认框）。 */
+  deleteEntry: bind<[DirDeleteDTO], WriteResultDTO>("DirectoryService.DeleteEntry", (in_: DirDeleteDTO) => [in_]),
   /** DeleteQuery 删除一个保存的查询。 */
   deleteQuery: bind<[string], void>("DirectoryService.DeleteQuery", (id: string) => [id]),
   /** Disconnect 主动断开目录连接（会让该域未读完的游标失效）。 */
   disconnect: bind<[string], void>("DirectoryService.Disconnect", (domainID: string) => [domainID]),
   /** Entry 读取一个条目的全部属性（可指定属性子集）：值已解码，敏感属性已屏蔽。 */
   entry: bind<[string, string, string[]], DirEntryDTO>("DirectoryService.Entry", (domainID: string, dn: string, attributes: string[]) => [domainID, dn, attributes]),
-  /** GPOs 读取组策略的只读视图：全部 GPO（版本、启用状态、WMI 过滤器、链接到哪里）与带链接的容器（含继承阻止、链接顺序）。不读 SYSVOL。 */
-  gpOs: bind<[string], GPOResult>("DirectoryService.GPOs", (domainID: string) => [domainID]),
   /** ListQueries 返回保存的查询（domainId 为空 = 全部域通用的与所有域的）。 */
   listQueries: bind<[string], SavedQueryDTO[]>("DirectoryService.ListQueries", (domainID: string) => [domainID]),
+  /** ModifyEntry 修改条目属性（写操作：Guard、审计、写模式；高风险修改会弹系统原生确认框）。 */
+  modifyEntry: bind<[DirModifyDTO], WriteResultDTO>("DirectoryService.ModifyEntry", (in_: DirModifyDTO) => [in_]),
+  /** MoveEntry 移动条目到另一个父容器。 */
+  moveEntry: bind<[DirMoveDTO], WriteResultDTO>("DirectoryService.MoveEntry", (in_: DirMoveDTO) => [in_]),
+  /** RenameEntry 改名（RDN）。 */
+  renameEntry: bind<[DirRenameDTO], WriteResultDTO>("DirectoryService.RenameEntry", (in_: DirRenameDTO) => [in_]),
   /**
    * RevealSecret 取回一个敏感属性（LAPS、BitLocker、gMSA 等）的明文值。
    * 高风险：Go 侧弹系统原生确认框；取消则无值返回并记拒绝审计。页面不得缓存、导出或记录返回值。
@@ -648,8 +542,6 @@ export const DirectoryService = {
   schema: bind<[string], AttrSchemaDTO[]>("DirectoryService.Schema", (domainID: string) => [domainID]),
   /** Search 分页搜索。首次调用给条件，之后只传 cursor 取下一页；结果超过 maxResults 时 truncated=true。 */
   search: bind<[DirSearchDTO], DirPageDTO>("DirectoryService.Search", (in_: DirSearchDTO) => [in_]),
-  /** Trusts 读取域的信任关系（CN=System 下的 trustedDomain 对象）：方向、类型、属性位、传递性与 SID 筛选。只读；不读取信任口令。 */
-  trusts: bind<[string], TrustResult>("DirectoryService.Trusts", (domainID: string) => [domainID]),
   /** ValidateFilter 在本地校验过滤器语法（不发请求）：给出错误位置与原因、白话读法与涉及的属性。 */
   validateFilter: bind<[string, string], FilterCheckDTO>("DirectoryService.ValidateFilter", (domainID: string, filter: string) => [domainID, filter]),
 } as const;
@@ -665,6 +557,8 @@ export const AccessService = {
   setDistinctApprover: bind<[boolean], AccessStateDTO>("AccessService.SetDistinctApprover", (on: boolean) => [on]),
   /** SetReadOnly 回到只读（收紧，低风险，立即生效）。要开启写模式请调用 EnableWriteMode。 */
   setReadOnly: bind<[], AccessStateDTO>("AccessService.SetReadOnly", () => []),
+  /** SetStartReadOnly 设置「以只读启动」（开启=收紧低风险；关闭=放松高风险，系统原生确认框）。 */
+  setStartReadOnly: bind<[boolean], AccessStateDTO>("AccessService.SetStartReadOnly", (on: boolean) => [on]),
   /** State 返回当前状态。 */
   state: bind<[], AccessStateDTO>("AccessService.State", () => []),
 } as const;
