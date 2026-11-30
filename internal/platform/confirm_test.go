@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -156,5 +157,30 @@ func TestConfirmDetailSanitizesRiskItems(t *testing.T) {
 	d := confirmDetail(access.ConfirmRequest{Risks: []string{"甲\n伪造一行‮"}}, LangZH)
 	if strings.Contains(d, "‮") || strings.Contains(d, "甲\n伪造") {
 		t.Fatalf("风险项应去掉控制字符:\n%s", d)
+	}
+}
+
+// 批量动作只传部分 DN 时，确认框写明真实总数（TargetsTotal），而不是已传入的条数。
+func TestConfirmDetailUsesTargetsTotal(t *testing.T) {
+	d := confirmDetail(access.ConfirmRequest{Actor: "local:op", Action: "directory.import", Risk: access.RiskHigh,
+		Targets: []string{"CN=a", "CN=b"}, TargetsTotal: 500}, LangZH)
+	for _, want := range []string{"共 500 项", "另有 498 项"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("缺少 %q:\n%s", want, d)
+		}
+	}
+}
+
+// 风险项不受目标列表的 5 条上限影响：每一条都完整列出。
+func TestConfirmDetailListsEveryRiskItem(t *testing.T) {
+	var rs []string
+	for i := 0; i < 40; i++ {
+		rs = append(rs, fmt.Sprintf("高风险 #%d CN=u%d,DC=x", i, i))
+	}
+	d := confirmDetail(access.ConfirmRequest{Actor: "local:op", Action: "directory.import", Risk: access.RiskHigh, Risks: rs}, LangZH)
+	for i := 0; i < 40; i++ {
+		if !strings.Contains(d, fmt.Sprintf("CN=u%d,DC=x", i)) {
+			t.Fatalf("风险项 %d 被省略:\n%s", i, d)
+		}
 	}
 }

@@ -55,7 +55,9 @@ type Request struct {
 	// Targets 是受影响目标的清单（对话框显示数量与前若干项）；Digest 是内容摘要（如变更内容的 SHA-256），
 	// 供操作员与页面里显示的摘要核对。二者由 Go 侧业务代码生成，不来自页面。
 	Targets []string
-	Digest  string
+	// TargetsTotal 是目标总数（>= len(Targets)）；批量动作只列出一部分 DN 时用它在确认框里写明真实总数。0 表示等于 len(Targets)。
+	TargetsTotal int
+	Digest       string
 	// Plaintext 表示这次请求会在未加密的连接上发送凭据（简单绑定口令，或 Kerberos 取票）。
 	// PlaintextAllowed 是该域的「允许明文绑定」开关。Plaintext 且未允许 → Guard 直接拒绝；
 	// 允许时风险一律提升为 high（须原生确认，且审计 risk=high）。ldapx 在协议层还会再拒绝一次（纵深防御）。
@@ -84,7 +86,9 @@ type ConfirmRequest struct {
 	Risks   []string
 	RisksEN []string
 	Targets []string
-	Digest  string
+	// TargetsTotal 见 Request：0 表示等于 len(Targets)。
+	TargetsTotal int
+	Digest       string
 }
 
 // Confirmer 在 Go 侧向操作员确认高风险动作（实现：原生对话框）。
@@ -392,7 +396,7 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 			return deny("access.approver_required", "已配置「审批人须不同于发起人」，当前没有可用的审批通道；单人使用请在设置里关闭该约束")
 		}
 		if cov := req.Covered; cov != nil {
-			if cov.g != g || !cov.confirmed || cov.finished.Load() || cov.req.Action != ActDirectoryImport ||
+			if cov.g != g || !cov.confirmed || cov.finished.Load() || cov.req.Action != ActDirectoryImport || req.Action == ActDirectoryImport ||
 				cov.req.Actor != req.Actor || cov.req.DomainID != req.DomainID {
 				return deny("access.policy", "高风险操作声明由批次确认覆盖，但批次无效、未确认或已结束")
 			}
@@ -406,7 +410,7 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 			if slot == nil {
 				return deny(code, reason)
 			}
-			ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, SummaryEN: req.SummaryEN, Risks: req.Risks, RisksEN: req.RisksEN, Targets: req.Targets, Digest: req.Digest})
+			ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, SummaryEN: req.SummaryEN, Risks: req.Risks, RisksEN: req.RisksEN, Targets: req.Targets, TargetsTotal: req.TargetsTotal, Digest: req.Digest})
 			slot.release(ok, err)
 			if err != nil {
 				return deny("access.confirm_required", "无法获得操作员确认")

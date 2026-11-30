@@ -749,6 +749,10 @@ func TestCoveredHighRiskRequestsSkipConfirmButStayAudited(t *testing.T) {
 			t.Fatalf("案例 %d 应拒绝: %v", i, err)
 		}
 	}
+	// 导入批次自己不能被另一个导入批次覆盖（否则可以绕过它自己的确认框）。
+	if _, err := g.Check(ctx, Request{Actor: actor, Action: ActDirectoryImport, Covered: batch}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("导入不能被覆盖: %v", err)
+	}
 	notBatch, err := g.Check(ctx, Request{Actor: actor, Action: ActDirectoryModify})
 	if err != nil {
 		t.Fatal(err)
