@@ -253,8 +253,18 @@ func (s *Service) rejectPasswordAttrs(ctx context.Context, actor access.Actor, a
 		CodePasswordAttribute, "口令类属性不能通过通用属性编辑写入：请使用专门的重置口令流程（需要加密连接）")
 }
 
-func (s *Service) checkNotRoot(domainID, dn string) error {
+func (s *Service) checkNotRoot(ctx context.Context, actor access.Actor, domainID, dn string) error {
 	root := s.rootOf(domainID)
+	if root.DefaultNamingContext == "" {
+		// 还没连接过：根未知就无法判断（fail closed）。只读时不建立连接，后面的只读闸门会拒绝这次写入。
+		if ro, err := s.guard.GlobalReadOnly(ctx); err != nil || ro {
+			return err
+		}
+		if err := s.do(ctx, actor, domainID, 0, func(ldapx.Conn, uint64) error { return nil }); err != nil {
+			return err
+		}
+		root = s.rootOf(domainID)
+	}
 	prot := append([]string{root.DefaultNamingContext, root.ConfigurationNamingContext, root.SchemaNamingContext, root.RootDomainNamingContext}, root.NamingContexts...)
 	for _, p := range prot {
 		if p != "" && ldapx.SameDN(dn, p) {
@@ -655,7 +665,7 @@ func (s *Service) DeleteEntry(ctx context.Context, actor access.Actor, in Delete
 	if err != nil {
 		return WriteResult{}, err
 	}
-	if err := s.checkNotRoot(in.DomainID, dn); err != nil {
+	if err := s.checkNotRoot(ctx, actor, in.DomainID, dn); err != nil {
 		return WriteResult{}, err
 	}
 	if err := s.readOnlyGate(ctx, actor, access.ActDirectoryDelete, in.DomainID, dn, "删除目录条目", "Delete a directory entry"); err != nil {
@@ -726,7 +736,7 @@ func (s *Service) MoveEntry(ctx context.Context, actor access.Actor, in MoveRequ
 	if err != nil {
 		return WriteResult{}, err
 	}
-	if err := s.checkNotRoot(in.DomainID, dn); err != nil {
+	if err := s.checkNotRoot(ctx, actor, in.DomainID, dn); err != nil {
 		return WriteResult{}, err
 	}
 	if cur, _ := ldapx.ParentDN(dn); ldapx.SameDN(cur, parent) {
@@ -753,7 +763,7 @@ func (s *Service) RenameEntry(ctx context.Context, actor access.Actor, in Rename
 	if err != nil {
 		return WriteResult{}, err
 	}
-	if err := s.checkNotRoot(in.DomainID, dn); err != nil {
+	if err := s.checkNotRoot(ctx, actor, in.DomainID, dn); err != nil {
 		return WriteResult{}, err
 	}
 	parent, err := ldapx.ParentDN(dn)

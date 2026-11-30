@@ -181,6 +181,7 @@ func (c *confirm) Confirm(context.Context, access.ConfirmRequest) (bool, error) 
 }
 
 type env struct {
+	g    *access.Guard
 	svc  *Service
 	op   *fakeOpener
 	rec  *audit.Recorder
@@ -232,7 +233,7 @@ func setup(t *testing.T, users int) *env {
 	}
 	clock := time.Now()
 	g.SetClock(func() time.Time { return clock })
-	e := &env{svc: New(g, op, time.Minute), op: op, rec: rec, conf: conf, conn: conn, adv: func(d time.Duration) { clock = clock.Add(d) }}
+	e := &env{g: g, svc: New(g, op, time.Minute), op: op, rec: rec, conf: conf, conn: conn, adv: func(d time.Duration) { clock = clock.Add(d) }}
 	e.svc.SetNotify(func(s Status) { e.stat = append(e.stat, s) })
 	t.Cleanup(e.svc.Close)
 	return e
