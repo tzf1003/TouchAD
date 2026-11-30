@@ -10,7 +10,7 @@ Phase 0（立项）。仓库只有文档，尚无代码。
 
 | 分支 | PR / Issue | 内容 | 状态 |
 |---|---|---|---|
-| `claude/bootstrap-docs` | 立项 PR（`Closes #1`） | ARCHITECTURE / ROADMAP / AGENTS / README / HANDOFF 定稿 | 草稿 PR，待交叉评审 |
+| `claude/bootstrap-docs` | PR #50（`Closes #1`） | ARCHITECTURE / ROADMAP / AGENTS / README / HANDOFF 定稿 | 草稿 PR，待交叉评审 |
 | `claude/ui-design-v1` | #14 | 设计系统与高保真稿（`docs/design/`） | 进行中（另一线程） |
 
 ## 已完成
@@ -24,7 +24,7 @@ Phase 0（立项）。仓库只有文档，尚无代码。
 
 ## 未完成 / 下一步
 
-1. 立项 PR 交叉评审并合并（由协调者安排）。
+1. PR #50 交叉评审并合并（由协调者安排；评审须注明被评审的 head SHA）。
 2. 合并后启动 Phase 1，建议按 ROADMAP 的 A → B → C 三个 PR 分组推进；第一个是 #2 + #3 + #12。
 3. #23（WinRM/PSRP spike 与 Windows 测试环境）可在 Phase 2 期间提前启动。
 
