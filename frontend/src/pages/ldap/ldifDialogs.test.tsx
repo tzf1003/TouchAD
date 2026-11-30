@@ -34,6 +34,7 @@ const plan: mygo.LdifPlanDTO = {
   risks: [{ text: "删除对象", textEn: "Deleting objects", count: 1 }],
   secure: true,
   writable: true,
+  highRiskLimit: 30,
 };
 
 function renderIt(ui: React.ReactNode) {
@@ -100,6 +101,20 @@ describe("LDIF 导入对话框", () => {
     const run = screen.getByRole("button", { name: /^导入 \d+ 条记录$/ }) as HTMLButtonElement;
     expect(run.disabled).toBe(true);
     expect(screen.getByText(/只读模式/)).toBeTruthy();
+    expect(m.LdifService!.import).not.toHaveBeenCalled();
+  });
+
+  it("高风险记录超过单批上限时不能导入并说明原因", async () => {
+    m.AccessService!.state!.mockResolvedValue(state(false));
+    m.LdifService!.pickFile!.mockResolvedValue({ handle: "h1", name: "a.ldif", size: 120 });
+    m.LdifService!.preview!.mockResolvedValue({ ...plan, counts: { ...plan.counts, invalid: 0, highRisk: 31 }, items: plan.items.slice(1) });
+    renderIt(<LdifImportButton domainId="d1" />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "导入 LDIF…" }));
+    await user.click(await screen.findByRole("button", { name: "选择 LDIF 文件…" }));
+    await screen.findByText("CN=old,OU=Corp,DC=lab,DC=test");
+    expect((screen.getByRole("button", { name: /^导入 \d+ 条记录$/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/高风险记录有 31 条，超过单批 30 条的上限/)).toBeTruthy();
     expect(m.LdifService!.import).not.toHaveBeenCalled();
   });
 

@@ -208,6 +208,7 @@ export const en: Record<MessageKey, string> = {
   "ldif.import.records": "{n} records",
   "ldif.import.insecure": "The connection is not encrypted, so writing to the directory is not allowed. Use LDAPS or StartTLS.",
   "ldif.import.readOnly": "Read-only mode: you can preview, but importing needs write mode (turn it on in Settings).",
+  "ldif.import.tooManyHighRisk": "There are {n} high-risk records, over the per-batch limit of {max}: the confirmation lists every high-risk record, so split the file into smaller ones.",
   "ldif.import.listTruncated": "There are many records; the list shows only some of them (problem records first). The counts are complete.",
   "ldif.import.items": "Change list",
   "ldif.import.line": "line {n}",

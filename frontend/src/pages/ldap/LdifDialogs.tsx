@@ -116,7 +116,8 @@ function ImportDialog({ domainId, onClose, onDone }: { domainId: string; onClose
   const c = plan?.counts;
   const blockedByInvalid = !!c && c.invalid > 0 && !skipInvalid;
   const nothing = !!c && c.total - c.invalid - c.skipped <= 0;
-  const canRun = stage === "previewed" && !!plan && plan.secure && !readOnly && !blockedByInvalid && !nothing;
+  const tooManyHighRisk = !!plan && plan.highRiskLimit > 0 && plan.counts.highRisk > plan.highRiskLimit;
+  const canRun = stage === "previewed" && !!plan && plan.secure && !readOnly && !blockedByInvalid && !nothing && !tooManyHighRisk;
 
   return (
     <Dialog open onOpenChange={(o) => !o && !running && onClose()}>
@@ -175,6 +176,11 @@ function ImportDialog({ domainId, onClose, onDone }: { domainId: string; onClose
               ) : null}
               {!plan.secure ? <p role="alert" className="text-sm text-danger">{t("ldif.import.insecure")}</p> : null}
               {readOnly ? <p role="alert" className="text-sm text-danger">{t("ldif.import.readOnly")}</p> : null}
+              {tooManyHighRisk && plan ? (
+                <p role="alert" className="text-sm text-danger">
+                  {t("ldif.import.tooManyHighRisk", { n: plan.counts.highRisk, max: plan.highRiskLimit })}
+                </p>
+              ) : null}
               {plan.itemsTruncated ? <p className="text-xs text-muted-foreground">{t("ldif.import.listTruncated")}</p> : null}
 
               <ul aria-label={t("ldif.import.items")} className="max-h-72 divide-y overflow-y-auto rounded-md border text-xs">

@@ -209,6 +209,7 @@ export const zhCN = {
   "ldif.import.records": "{n} 条记录",
   "ldif.import.insecure": "当前连接未加密，不允许写入目录。请改用 LDAPS 或 StartTLS。",
   "ldif.import.readOnly": "当前为只读模式：可以预览，但导入需要先在「设置」里开启写模式。",
+  "ldif.import.tooManyHighRisk": "高风险记录有 {n} 条，超过单批 {max} 条的上限：确认框必须逐条列出每条高风险记录，请把文件拆成更小的几份再导入。",
   "ldif.import.listTruncated": "记录很多，清单只列出一部分（问题记录优先）；统计数字是完整的。",
   "ldif.import.items": "变更清单",
   "ldif.import.line": "第 {n} 行",

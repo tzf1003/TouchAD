@@ -88,6 +88,8 @@ type LdifPlanDTO struct {
 	Risks          []LdifRiskDTO `json:"risks"`
 	Secure         bool          `json:"secure"`
 	Writable       bool          `json:"writable"`
+	// HighRiskLimit 是单批高风险记录数上限；counts.highRisk 超过它时导入会被拒绝（确认框必须逐条列出高风险记录）。
+	HighRiskLimit int `json:"highRiskLimit"`
 }
 
 // LdifImportOptionsDTO 是导入选项。
@@ -250,7 +252,31 @@ func (s *LdifService) source(handle string) (directory.ImportSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	return func() (io.ReadCloser, error) { return os.Open(path) }, nil
+	return func() (io.ReadCloser, error) { return openRegular(path) }, nil
+}
+
+// openRegular 先打开再 fstat：只接受普通文件且不超过大小上限。
+// 选择时的 os.Stat 与之后的 os.Open 之间路径可能被换成 FIFO/设备等（TOCTOU），
+// 对 FIFO 直接 open 还会永远阻塞；这里用非阻塞方式打开，并对「已打开的那个文件」判断类型与大小。
+func openRegular(path string) (io.ReadCloser, error) {
+	f, err := openNonblock(path)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errs.New(errs.CodeInvalidArgument, "所选路径现在不是普通文件，已拒绝读取")
+	}
+	if fi.Size() > directory.MaxImportBytes {
+		_ = f.Close()
+		return nil, errs.New(errs.CodeInvalidArgument, "文件超过 64 MiB 上限，请拆分后再导入")
+	}
+	return f, nil
 }
 
 // Preview 解析并检查所选文件（试运行）：返回完整变更清单与风险，不写目录。
@@ -321,9 +347,7 @@ func (s *LdifService) Export(ctx context.Context, in LdifExportDTO) (LdifExportR
 	if err != nil {
 		return LdifExportResultDTO{}, err
 	}
-	if in.MaxResults <= 0 || in.MaxResults > directory.DefaultMaxResults {
-		in.MaxResults = directory.DefaultMaxResults
-	}
+	// 上限由服务层统一裁剪（<=0 取默认，超过 HardMaxResults 取硬上限）；这里不再另设一个不一致的上限。
 	path, ok, err := pk.PickSave(ctx, "export.ldif")
 	if err != nil {
 		return LdifExportResultDTO{}, s.m.Err(err)
@@ -380,7 +404,7 @@ func writeFileAtomic(path string, fill func(io.Writer) error) (err error) {
 
 func toPlanDTO(p directory.ImportPlan) LdifPlanDTO {
 	out := LdifPlanDTO{DomainID: p.DomainID, Digest: p.Digest, PlanDigest: p.PlanDigest, Bytes: p.Bytes, ItemsTruncated: p.ItemsTruncated,
-		Secure: p.Secure, Writable: p.Writable, Items: make([]LdifItemDTO, 0, len(p.Items)), Risks: make([]LdifRiskDTO, 0, len(p.Risks)),
+		Secure: p.Secure, Writable: p.Writable, HighRiskLimit: p.HighRiskLimit, Items: make([]LdifItemDTO, 0, len(p.Items)), Risks: make([]LdifRiskDTO, 0, len(p.Risks)),
 		Counts: LdifCountsDTO{Total: p.Counts.Total, Add: p.Counts.Add, Modify: p.Counts.Modify, Delete: p.Counts.Delete, Rename: p.Counts.Rename,
 			Invalid: p.Counts.Invalid, Skipped: p.Counts.Skipped, HighRisk: p.Counts.HighRisk}}
 	for _, it := range p.Items {

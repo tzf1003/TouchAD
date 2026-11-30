@@ -532,6 +532,8 @@ export interface LdifPlanDTO {
   risks: LdifRiskDTO[];
   secure: boolean;
   writable: boolean;
+  /** HighRiskLimit 是单批高风险记录数上限；counts.highRisk 超过它时导入会被拒绝（确认框必须逐条列出高风险记录）。 */
+  highRiskLimit: number;
 }
 
 /** LdifProgressDTO 是导入进度。 */
