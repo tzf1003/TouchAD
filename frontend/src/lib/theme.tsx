@@ -2,11 +2,12 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 
 export type ThemePreference = "system" | "light" | "dark";
 
-const KEY = "touchad.theme";
+/** 与 frontend/public/boot.js 使用同一个键（theme.test.tsx 守护）。 */
+export const THEME_STORAGE_KEY = "touchad.theme";
 
 function readPreference(): ThemePreference {
   try {
-    const v = window.localStorage.getItem(KEY);
+    const v = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (v === "light" || v === "dark" || v === "system") return v;
   } catch {
     // 存储不可用时退回跟随系统
@@ -29,7 +30,7 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 /**
  * 默认跟随系统，用户可覆盖。
  * 权威来源是后端 SettingsService（见 lib/prefs.tsx 的 PreferencesSync/useSavePrefs）；localStorage 只是首屏缓存，避免启动时闪一下。
- * 原生窗口外观同步（mygo.Theme.SetSource）属 Go 侧，留待后续 PR。
+ * 原生窗口外观由 Go 侧在 ui.theme 写入成功后同步（internal/platform，mygo.Theme.SetSource）；这里只负责页面。
  */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setPref] = useState<ThemePreference>(readPreference);
@@ -53,7 +54,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const setPreference = useCallback((p: ThemePreference) => {
     setPref(p);
     try {
-      window.localStorage.setItem(KEY, p);
+      window.localStorage.setItem(THEME_STORAGE_KEY, p);
     } catch {
       // 忽略
     }

@@ -71,7 +71,7 @@ function TestPanel({ stages, result, running }: { stages: StageDTO[]; result: Te
       {running ? <p className="text-sm text-muted-foreground">{t("domains.testing")}</p> : null}
       <StageList stages={shown} />
       {result ? (
-        <p className={result.ok ? "text-sm font-medium text-success" : "text-sm font-medium text-destructive"}>
+        <p className={result.ok ? "text-sm font-medium text-success" : "text-sm font-medium text-danger"}>
           {result.ok ? t("domains.test.ok", { ms: result.elapsedMs }) : (result.error ? (errorText(result.error.code) ?? result.error.message) : t("domains.test.failed"))}
           {result.ok ? ` · ${result.secure ? t("domains.test.secure") : t("domains.test.insecure")}` : ""}
         </p>

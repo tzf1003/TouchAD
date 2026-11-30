@@ -19,6 +19,9 @@ import (
 type NativeConfirmer struct {
 	// Parent 返回对话框的父窗口（可为 nil）。
 	Parent func() *mygo.Window
+	// Lang 返回确认框语言（zh-CN | en）；为 nil 或返回未知值时用简体中文。
+	// 每次弹框时读取，所以设置里切换语言后下一次确认框立刻生效。
+	Lang func() string
 }
 
 var _ access.Confirmer = NativeConfirmer{}
@@ -32,13 +35,18 @@ func (c NativeConfirmer) Confirm(ctx context.Context, req access.ConfirmRequest)
 	if c.Parent != nil {
 		parent = c.Parent()
 	}
+	lang := LangZH
+	if c.Lang != nil {
+		lang = c.Lang()
+	}
+	t := textFor(lang)
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Parent:             parent,
 		Type:               mygo.MessageWarning,
-		Title:              "确认高风险操作",
-		Message:            sanitize(req.Summary, 200),
-		Detail:             confirmDetail(req),
-		Buttons:            []string{"取消", "确认执行"},
+		Title:              t.title,
+		Message:            sanitize(summaryFor(lang, req), 200),
+		Detail:             confirmDetail(req, lang),
+		Buttons:            []string{t.cancel, t.confirm},
 		DefaultButton:      0,
 		CancelButton:       0,
 		DestructiveButtons: []int{1},
@@ -49,30 +57,43 @@ func (c NativeConfirmer) Confirm(ctx context.Context, req access.ConfirmRequest)
 	return res.Button == 1, nil
 }
 
-const maxListedTargets = 5
+const (
+	maxListedTargets = 5
+	// maxRiskItemRunes 是单条风险项的显示上限；风险项由 Go 服务层用常量模板生成，远小于此值。
+	maxRiskItemRunes = 600
+)
 
 // confirmDetail 由 Go 根据请求生成对话框正文：动作、发起者、风险、目标数量与前若干项、内容摘要前缀。
 // 页面里显示的摘要与此一致，供操作员核对（ARCHITECTURE.md §3.1）。
-func confirmDetail(req access.ConfirmRequest) string {
+func confirmDetail(req access.ConfirmRequest, lang string) string {
+	t := textFor(lang)
 	var b strings.Builder
-	fmt.Fprintf(&b, "操作：%s\n发起者：%s\n风险等级：%s\n", sanitize(req.Action, 80), sanitize(string(req.Actor), 80), req.Risk)
+	fmt.Fprintf(&b, "%s%s\n%s%s\n%s%s\n", t.action, sanitize(req.Action, 80), t.actor, sanitize(string(req.Actor), 80), t.risk, t.riskName(req.Risk))
+	// 风险项逐条完整列出（每条只去控制字符，上限远大于任何一条固定文案）：
+	// 确认框是高风险动作唯一的防线，任何降级项都不得被截断或省略。
+	if rs := risksFor(lang, req); len(rs) > 0 {
+		b.WriteString(t.risks + "\n")
+		for _, r := range rs {
+			fmt.Fprintf(&b, "  ! %s\n", sanitize(r, maxRiskItemRunes))
+		}
+	}
 	if n := len(req.Targets); n > 0 {
-		fmt.Fprintf(&b, "目标：共 %d 项\n", n)
-		for i, t := range req.Targets {
+		fmt.Fprintf(&b, "%s"+t.targetsCount+"\n", t.targets, n)
+		for i, tg := range req.Targets {
 			if i == maxListedTargets {
-				fmt.Fprintf(&b, "  … 另有 %d 项\n", n-maxListedTargets)
+				fmt.Fprintf(&b, "  "+t.targetsMore+"\n", n-maxListedTargets)
 				break
 			}
-			fmt.Fprintf(&b, "  · %s\n", sanitize(t, 120))
+			fmt.Fprintf(&b, "  · %s\n", sanitize(tg, 120))
 		}
 	}
 	if d := sanitize(req.Digest, 64); d != "" {
 		if len(d) > 12 {
 			d = d[:12]
 		}
-		fmt.Fprintf(&b, "内容摘要：%s…\n", d)
+		fmt.Fprintf(&b, "%s%s…\n", t.digest, d)
 	}
-	b.WriteString("\n此操作会被写入审计日志。")
+	b.WriteString("\n" + t.auditNote)
 	return b.String()
 }
 

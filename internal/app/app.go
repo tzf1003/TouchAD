@@ -33,6 +33,14 @@ import (
 type Deps struct {
 	KeyStore  secret.KeyStore  // 系统钥匙串
 	Confirmer access.Confirmer // 原生确认对话框
+	UI        UIPrefs          // 原生窗口外观与原生对话框语言（可为 nil：无窗口环境）
+}
+
+// UIPrefs 把界面偏好同步到原生层：窗口外观（深浅色）随 ui.theme，原生确认框语言随 ui.language。
+// 实现在 internal/platform（依赖 mygo）；本包只依赖这个接口，因此可在无窗口环境下测试。
+type UIPrefs interface {
+	SetTheme(pref string)    // "system" | "light" | "dark"
+	SetLanguage(lang string) // "zh-CN" | "en"
 }
 
 // App 持有已绑定的 IPC 外壳、业务服务与生命周期。
@@ -102,6 +110,8 @@ func (a *App) Start(ctx context.Context) error {
 	}
 	a.Operator = access.Local(a.env.Operator())
 	a.Settings = settings.New(db, a.Guard)
+	a.syncUIPrefs(ctx)
+	a.Settings.SetNotify(a.onSettingChanged)
 	a.Credentials = credential.New(db, a.Guard, a.Vault)
 	a.Security = security.New(a.Guard)
 

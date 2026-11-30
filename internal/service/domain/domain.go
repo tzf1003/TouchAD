@@ -122,8 +122,8 @@ func (s *Service) Create(ctx context.Context, actor access.Actor, in Input) (Inf
 		return Info{}, err
 	}
 	id := store.NewID()
-	down := downgrades(nil, in)
-	gr, err := s.guard.Check(ctx, s.writeRequest(actor, access.ActDomainCreate, id, in, down, "新建域 "+in.Name))
+	down, downEN := downgradeTexts(nil, in)
+	gr, err := s.guard.Check(ctx, s.writeRequest(actor, access.ActDomainCreate, id, in, down, downEN, "新建域 "+in.Name, "Create domain "+in.Name))
 	if err != nil {
 		return Info{}, err
 	}
@@ -153,8 +153,8 @@ func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in 
 	if err := s.checkCredential(ctx, in); err != nil {
 		return Info{}, err
 	}
-	down := downgrades(&cur, in)
-	gr, err := s.guard.Check(ctx, s.writeRequest(actor, access.ActDomainUpdate, id, in, down, "修改域 "+cur.Name))
+	down, downEN := downgradeTexts(&cur, in)
+	gr, err := s.guard.Check(ctx, s.writeRequest(actor, access.ActDomainUpdate, id, in, down, downEN, "修改域 "+cur.Name, "Update domain "+cur.Name))
 	if err != nil {
 		return Info{}, err
 	}
@@ -178,7 +178,7 @@ func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) err
 		return err
 	}
 	gr, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActDomainDelete, TargetType: "domain", TargetID: id, DomainID: id,
-		Summary: "删除域 " + cur.Name, Detail: map[string]any{"name": cur.Name}})
+		Summary: "删除域 " + cur.Name, SummaryEN: "Delete domain " + cur.Name, Detail: map[string]any{"name": cur.Name}})
 	if err != nil {
 		return err
 	}
@@ -206,15 +206,15 @@ func (s *Service) checkCredential(ctx context.Context, in Input) error {
 }
 
 // writeRequest 构造写请求。有安全降级时升为高风险，并把降级项、目标与内容摘要交给原生确认框。
-func (s *Service) writeRequest(actor access.Actor, action, id string, in Input, down []string, summary string) access.Request {
-	req := access.Request{Actor: actor, Action: action, TargetType: "domain", TargetID: id, DomainID: id, Summary: summary,
+func (s *Service) writeRequest(actor access.Actor, action, id string, in Input, down, downEN []string, summary, summaryEN string) access.Request {
+	req := access.Request{Actor: actor, Action: action, TargetType: "domain", TargetID: id, DomainID: id, Summary: summary, SummaryEN: summaryEN,
 		Detail: map[string]any{
 			"name": in.Name, "transport": in.Transport, "auth_type": in.AuthType, "servers": hostsOf(in.Servers),
 			"tls_skip_verify": in.TLSSkipVerify, "allow_plaintext_bind": in.AllowPlaintextBind, "read_only": in.ReadOnly, "downgrades": down,
 		}}
 	if len(down) > 0 {
 		req.Risk = access.RiskHigh
-		req.Summary = summary + "：" + strings.Join(down, "；")
+		req.Risks, req.RisksEN = down, downEN // 逐条交给确认框完整列出，不拼进一行摘要里被截断
 		req.Targets = []string{in.Name}
 		req.Digest = digest(in)
 	}
@@ -223,21 +223,29 @@ func (s *Service) writeRequest(actor access.Actor, action, id string, in Input, 
 
 // downgrades 列出相对当前状态（cur 为 nil 表示新建）被放宽的安全项，文案直接展示给操作员。
 func downgrades(cur *store.Domain, in Input) []string {
-	var out []string
+	zh, _ := downgradeTexts(cur, in)
+	return zh
+}
+
+// downgradeTexts 同时给出中文与英文文案（英文用于英文界面的原生确认框），两份由同一组条件产生，不会不同步。
+func downgradeTexts(cur *store.Domain, in Input) (zh, en []string) {
+	add := func(z, e string) { zh, en = append(zh, z), append(en, e) }
 	if in.TLSSkipVerify && (cur == nil || !cur.TLSSkipVerify) {
-		out = append(out, "开启「跳过证书校验」（可被中间人冒充域控）")
+		add("开启「跳过证书校验」（可被中间人冒充域控）", "Turn on “skip certificate verification” (a man-in-the-middle could impersonate the domain controller)")
 	}
 	if in.AllowPlaintextBind && (cur == nil || !cur.AllowPlaintextBind) {
-		out = append(out, "开启「允许明文绑定」（口令明文经网络传输；Kerberos 在明文连接上只保护口令，不保护会话内容）")
+		add("开启「允许明文绑定」（口令明文经网络传输；Kerberos 在明文连接上只保护口令，不保护会话内容）",
+			"Turn on “allow plaintext bind” (the password crosses the network in clear text; with Kerberos on a plaintext connection only the password is protected, not the session)")
 	}
 	// 已经开着「跳过证书校验」时，再改服务器地址/凭据/CA，等于把已保存凭据发往未验证的新目标：同样按降级确认。
 	if cur != nil && cur.TLSSkipVerify && in.TLSSkipVerify && skipVerifyTargetChanged(cur, in) {
-		out = append(out, "「跳过证书校验」已开启，且服务器地址/凭据/CA 发生变化（已保存的凭据会发往未验证身份的目标）")
+		add("「跳过证书校验」已开启，且服务器地址/凭据/CA 发生变化（已保存的凭据会发往未验证身份的目标）",
+			"“Skip certificate verification” is on and the servers/credential/CA changed (the saved credential will be sent to a target whose identity is not verified)")
 	}
 	if cur != nil && cur.ReadOnly && !in.ReadOnly {
-		out = append(out, "关闭该域的「只读」（之后允许对该域做写操作）")
+		add("关闭该域的「只读」（之后允许对该域做写操作）", "Turn off “read-only” for this domain (write operations on it will then be allowed)")
 	}
-	return out
+	return zh, en
 }
 
 func skipVerifyTargetChanged(cur *store.Domain, in Input) bool {
@@ -442,7 +450,7 @@ func (s *Service) Test(ctx context.Context, actor access.Actor, id string, sink 
 	if err != nil {
 		return TestResult{}, err
 	}
-	res, err := s.probe(ctx, actor, id, toInput(d), "测试域连接 "+d.Name, sink)
+	res, err := s.probe(ctx, actor, id, toInput(d), "测试域连接 "+d.Name, "Test connection to domain "+d.Name, sink)
 	if err != nil {
 		return res, err
 	}
@@ -475,7 +483,7 @@ func (s *Service) TestDraft(ctx context.Context, actor access.Actor, in Input, s
 	if err != nil {
 		return TestResult{}, err
 	}
-	return s.probe(ctx, actor, "", in, "测试域连接 "+in.Name, sink)
+	return s.probe(ctx, actor, "", in, "测试域连接 "+in.Name, "Test connection to domain "+in.Name, sink)
 }
 
 // Discover 连接并读取 RootDSE 等信息，供新建域时自动填表。结果即 TestResult.Discovery。
@@ -548,15 +556,16 @@ func stageError(err error) *StageError {
 }
 
 // probe 是 Test/TestDraft/Discover 共用的拨号流程：Guard → 逐个服务器尝试 → RootDSE 发现。
-func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string, in Input, summary string, sink Sink) (TestResult, error) {
+func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string, in Input, summary, summaryEN string, sink Sink) (TestResult, error) {
 	started := time.Now()
 	plaintext := in.Transport == TransportLDAP && in.CredentialID != ""
-	req := access.Request{Actor: actor, Action: access.ActDomainTest, TargetType: "domain", TargetID: domainID, DomainID: domainID, Summary: summary,
+	req := access.Request{Actor: actor, Action: access.ActDomainTest, TargetType: "domain", TargetID: domainID, DomainID: domainID, Summary: summary, SummaryEN: summaryEN,
 		TargetHost: in.Servers[0].Host, Plaintext: plaintext, PlaintextAllowed: in.AllowPlaintextBind,
 		Detail: map[string]any{"name": in.Name, "transport": in.Transport, "auth_type": in.AuthType, "servers": hostsOf(in.Servers),
 			"tls_skip_verify": in.TLSSkipVerify, "plaintext_bind": plaintext}}
 	if plaintext {
-		req.Summary = summary + "：在明文 LDAP 连接上发送凭据（口令明文传输；Kerberos 在此只保护口令，不保护会话内容）"
+		req.Risks = []string{"在明文 LDAP 连接上发送凭据（口令明文传输；Kerberos 在此只保护口令，不保护会话内容）"}
+		req.RisksEN = []string{"Send credentials over a plaintext LDAP connection (the password travels in clear text; with Kerberos only the password is protected, not the session)"}
 		req.Targets = hostsOf(in.Servers)
 		req.Digest = digest(in)
 	}
@@ -564,7 +573,8 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 	// 与明文绑定同级，必须经 Go 侧原生确认，不能以低风险直接发出。
 	if in.TLSSkipVerify && in.CredentialID != "" && !plaintext {
 		req.Risk = access.RiskHigh
-		req.Summary = summary + "：跳过证书校验并向未验证身份的主机发送已保存的凭据"
+		req.Risks = []string{"跳过证书校验并向未验证身份的主机发送已保存的凭据"}
+		req.RisksEN = []string{"Skip certificate verification and send the saved credential to a host whose identity is not verified"}
 		req.Targets = hostsOf(in.Servers)
 		req.Digest = digest(in)
 	}

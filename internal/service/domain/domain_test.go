@@ -227,7 +227,7 @@ func TestPlaintextBindAllowedIsHighRiskConfirmed(t *testing.T) {
 		t.Fatalf("res=%+v err=%v calls=%d", res, err, len(e.dial.calls))
 	}
 	last := e.conf.reqs[len(e.conf.reqs)-1]
-	if last.Risk != access.RiskHigh || !strings.Contains(last.Summary, "只保护口令") {
+	if last.Risk != access.RiskHigh || !strings.Contains(strings.Join(last.Risks, "|"), "只保护口令") || !strings.Contains(strings.Join(last.RisksEN, "|"), "only the password is protected") {
 		t.Fatalf("确认文案缺关键提示: %+v", last)
 	}
 	if res.Discovery == nil || res.Discovery.BaseDN != "DC=lab,DC=test" {
@@ -305,7 +305,7 @@ func TestDraftSkipVerifyWithCredentialIsHighRiskConfirmed(t *testing.T) {
 	if res.OK || len(e.dial.calls) != 0 {
 		t.Fatalf("取消确认不得拨号: %+v calls=%d", res, len(e.dial.calls))
 	}
-	if len(e.conf.reqs) != 1 || e.conf.reqs[0].Risk != access.RiskHigh || !strings.Contains(e.conf.reqs[0].Summary, "跳过证书校验") {
+	if len(e.conf.reqs) != 1 || e.conf.reqs[0].Risk != access.RiskHigh || !strings.Contains(strings.Join(e.conf.reqs[0].Risks, "|"), "跳过证书校验") || len(e.conf.reqs[0].RisksEN) != 1 {
 		t.Fatalf("确认请求不对: %+v", e.conf.reqs)
 	}
 	if len(e.conf.reqs[0].Targets) != 1 || e.conf.reqs[0].Targets[0] != "evil.example.test" {
@@ -374,5 +374,25 @@ func TestSkipVerifyDomainTargetChangeRequiresConfirm(t *testing.T) {
 	}
 	if len(e.conf.reqs) != n {
 		t.Fatal("只改名不应弹确认")
+	}
+}
+
+// 回归（#63 评审）：同时出现全部四类降级时，中英文条数一致、逐条交给确认框（不再拼进会被截断的一行摘要）。
+func TestWriteRequestCarriesEveryDowngradeInBothLanguages(t *testing.T) {
+	cur := &store.Domain{TLSSkipVerify: true, ReadOnly: true, Servers: []store.Server{{Host: "a"}}}
+	in := Input{Name: "lab", TLSSkipVerify: true, AllowPlaintextBind: true, ReadOnly: false, Servers: []Server{{Host: "b"}}}
+	zh, en := downgradeTexts(cur, in)
+	if len(zh) != 3 || len(en) != 3 {
+		t.Fatalf("zh=%d en=%d: %v", len(zh), len(en), zh)
+	}
+	in2 := Input{Name: "lab", TLSSkipVerify: true, AllowPlaintextBind: true, Servers: []Server{{Host: "b"}}}
+	zh, en = downgradeTexts(nil, in2)
+	svc := &Service{}
+	req := svc.writeRequest(access.Local("op"), access.ActDomainCreate, "id", in2, zh, en, "新建域 lab", "Create domain lab")
+	if req.Risk != access.RiskHigh || len(req.Risks) != 2 || len(req.RisksEN) != 2 {
+		t.Fatalf("risks zh=%v en=%v risk=%v", req.Risks, req.RisksEN, req.Risk)
+	}
+	if strings.Contains(req.SummaryEN, "plaintext") || strings.Contains(req.Summary, "明文") {
+		t.Fatalf("摘要只应是一句短说明，风险项走 Risks: %q / %q", req.Summary, req.SummaryEN)
 	}
 }

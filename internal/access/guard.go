@@ -41,6 +41,13 @@ type Request struct {
 	// Summary 展示在确认对话框里的一行说明（须自带上下文，如「删除域 lab」）。
 	// 高风险确认由 Guard 自己通过 Confirmer（Go 侧原生对话框）完成，不签发任何可由页面持有的凭证（§3.1）。
 	Summary string
+	// SummaryEN 是 Summary 的英文版，供英文界面的原生确认框使用；为空则回退到 Summary。审计仍记录中文 Summary。
+	SummaryEN string
+	// Risks / RisksEN 是这次动作带来的安全降级或风险项（逐条一句话，中英各一份，条数一致）。
+	// 确认框把它们逐条完整列在正文里，不与 Summary 一起截断：操作员必须看到自己确认的每一个风险项。
+	// RisksEN 缺失或条数不一致时，英文界面回退显示中文 Risks（宁可语言不对，也不少一条）。
+	Risks   []string
+	RisksEN []string
 	// Targets 是受影响目标的清单（对话框显示数量与前若干项）；Digest 是内容摘要（如变更内容的 SHA-256），
 	// 供操作员与页面里显示的摘要核对。二者由 Go 侧业务代码生成，不来自页面。
 	Targets []string
@@ -63,6 +70,11 @@ type ConfirmRequest struct {
 	Action  string
 	Risk    Risk
 	Summary string
+	// SummaryEN 为空表示调用方没有提供英文版，确认框回退显示 Summary。
+	SummaryEN string
+	// Risks / RisksEN 见 Request：确认框必须完整列出，不得截断。
+	Risks   []string
+	RisksEN []string
 	Targets []string
 	Digest  string
 }
@@ -342,7 +354,7 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 		if slot == nil {
 			return deny(code, reason)
 		}
-		ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, Targets: req.Targets, Digest: req.Digest})
+		ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, SummaryEN: req.SummaryEN, Risks: req.Risks, RisksEN: req.RisksEN, Targets: req.Targets, Digest: req.Digest})
 		slot.release(ok, err)
 		if err != nil {
 			return deny("access.confirm_required", "无法获得操作员确认")
@@ -421,7 +433,7 @@ func (g *Guard) SetReadOnly(ctx context.Context, actor Actor, enabled bool) erro
 }
 
 func (g *Guard) setReadOnly(ctx context.Context, actor Actor) error {
-	gr, err := g.Check(ctx, Request{Actor: actor, Action: ActEnableReadOnly, Summary: "开启全局只读模式",
+	gr, err := g.Check(ctx, Request{Actor: actor, Action: ActEnableReadOnly, Summary: "开启全局只读模式", SummaryEN: "Turn on global read-only mode",
 		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": true}})
 	if err != nil {
 		return err
@@ -442,8 +454,9 @@ func (g *Guard) EnableWriteMode(ctx context.Context, actor Actor, d time.Duratio
 	d = min(max(d, MinWriteWindow), MaxWriteWindow)
 	until := g.now().Add(d).UTC()
 	summary := fmt.Sprintf("开启写模式 %d 分钟（到期自动回到只读）", int(d.Minutes()))
+	summaryEN := fmt.Sprintf("Enable write mode for %d minutes (returns to read-only automatically)", int(d.Minutes()))
 	// 风险等级（high）由注册表决定。
-	gr, err := g.Check(ctx, Request{Actor: actor, Action: ActDisableReadOnly, Summary: summary,
+	gr, err := g.Check(ctx, Request{Actor: actor, Action: ActDisableReadOnly, Summary: summary, SummaryEN: summaryEN,
 		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": false, "minutes": int(d.Minutes())}})
 	if err != nil {
 		return err
@@ -487,7 +500,7 @@ func (g *Guard) ExpireWriteMode(ctx context.Context) (expired bool, err error) {
 	if err != nil || !ro {
 		return false, err
 	}
-	gr, err := g.Check(ctx, Request{Actor: System, Action: ActEnableReadOnly, Summary: "写模式到期，自动回到只读",
+	gr, err := g.Check(ctx, Request{Actor: System, Action: ActEnableReadOnly, Summary: "写模式到期，自动回到只读", SummaryEN: "Write mode expired; back to read-only",
 		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": true, "reason": "write_mode_expired"}})
 	if err != nil {
 		return false, err
@@ -516,12 +529,13 @@ func (g *Guard) DistinctApprover(ctx context.Context) (bool, error) {
 // SetDistinctApprover 设置「审批人须不同于发起人」。开启（收紧）低风险；关闭（放松）高风险。
 // Phase 1 没有第二个审批通道，开启后高风险动作会被拒绝（access.approver_required）——这是配置项的预留，不是功能。
 func (g *Guard) SetDistinctApprover(ctx context.Context, actor Actor, on bool) error {
-	action, summary := ActEnableDistinctApprover, "要求审批人不同于发起人"
+	action, summary, summaryEN := ActEnableDistinctApprover, "要求审批人不同于发起人", "Require the approver to differ from the requester"
 	if !on {
 		action, summary = ActDisableDistinctApprover, "取消「审批人须不同于发起人」（之后本人可经原生确认框确认高风险操作）"
+		summaryEN = "Drop the “approver must differ from requester” rule (you will then confirm high-risk actions yourself in the system dialog)"
 	}
 	// 关闭这一约束本身要确认，所以此处不受 distinct 自身的拒绝影响：用一次性 bypass。
-	gr, err := g.checkAllowingSelfApproval(ctx, Request{Actor: actor, Action: action, Summary: summary,
+	gr, err := g.checkAllowingSelfApproval(ctx, Request{Actor: actor, Action: action, Summary: summary, SummaryEN: summaryEN,
 		TargetType: "setting", TargetID: SettingDistinctApprover, Detail: map[string]any{"distinct_approver": on}})
 	if err != nil {
 		return err

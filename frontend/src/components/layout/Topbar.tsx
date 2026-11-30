@@ -67,7 +67,7 @@ function AccessBadge() {
 export function Topbar() {
   const { t } = useI18n();
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 border-b px-4">
+    <header className="flex h-10 shrink-0 items-center gap-3 border-b border-sidebar-border bg-sidebar px-3">
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <FolderKanban className="size-4" />
         <span>{t("topbar.project")}</span>

@@ -1,0 +1,199 @@
+/*
+ * TouchAD design tokens — single source of truth.
+ * Documented in docs/design/DESIGN-SYSTEM.md. Names follow shadcn/ui so the
+ * file drops into a shadcn project unchanged; TouchAD-specific tokens are
+ * grouped under "extensions".
+ *
+ * Theme switch: `class="dark"` on <html>. Light is the default.
+ */
+
+@font-face {
+  font-family: "Inter Variable";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("./fonts/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "JetBrains Mono Variable";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("./fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+:root {
+  color-scheme: light;
+
+  /* ── shadcn/ui core ─────────────────────────────────────────── */
+  --background: #f5f6f8;          /* app canvas behind cards */
+  --foreground: #14181f;
+  --card: #ffffff;                /* panels, tables, forms */
+  --card-foreground: #14181f;
+  --popover: #ffffff;             /* menus, dialogs, sheets */
+  --popover-foreground: #14181f;
+  --primary: #2a62d8;             /* the one brand hue: primary action, selection, focus. 背景色用，不要当文字色（深色卡片上仅 ~3.6:1），文字用 --link */
+  --primary-foreground: #ffffff;
+  --primary-hover: #2658c2;       /* 本项目扩展：悬停底色（比 brightness 滤镜更稳：白字对比度保持 ≥4.5:1） */
+  --secondary: #eceef2;
+  --secondary-foreground: #1f2530;
+  --muted: #eef0f3;
+  --muted-foreground: #4d5766;
+  --accent: #e9ecf1;              /* hover / active row background */
+  --accent-foreground: #14181f;
+  --destructive: #c8322b;         /* 背景色用，不要当文字色；文字用 --danger */
+  --destructive-foreground: #ffffff;
+  --destructive-hover: #b42d27;
+  --border: #dde1e7;
+  --input: #7f8897;               /* boundary of inputs, selects, checkboxes, switch track: 3:1 or more on every surface */
+  --ring: #2a62d8;
+  --radius: 6px;
+
+  --sidebar: #edeff3;
+  --sidebar-foreground: #2a313c;
+  --sidebar-primary: #2a62d8;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #dee3ea;
+  --sidebar-accent-foreground: #14181f;
+  --sidebar-border: #dde1e7;
+  --sidebar-ring: #2a62d8;
+
+  --chart-1: #2a62d8;
+  --chart-2: #167a3a;
+  --chart-3: #9c5c00;
+  --chart-4: #6d4ad6;
+  --chart-5: #8a94a3;
+
+  /* ── extensions: surfaces & text ────────────────────────────── */
+  --surface-sunken: #f8f9fb;      /* table header, inset wells, code blocks */
+  --border-strong: #c3cad3;       /* dividers that must survive on --muted */
+  --subtle-foreground: #606a79;   /* tertiary text: timestamps, units, placeholders */
+  --link: #2459c9;                /* primary hue tuned for text on surfaces */
+  --selection: #e3ecfc;           /* selected row / tree node */
+  --selection-border: #2a62d8;
+  --overlay: rgb(20 24 31 / 0.4); /* dialog scrim */
+
+  /* ── extensions: status (text/solid · subtle bg · border) ───── */
+  --success: #167a3a;
+  --success-subtle: #e7f4ec;
+  --success-border: #b5dcc3;
+  --warning: #9c5c00;
+  --warning-subtle: #fbf1dd;
+  --warning-border: #ecd19a;
+  --danger: #c8322b;
+  --danger-subtle: #fbe9e7;
+  --danger-border: #f0bcb7;
+  --info: #2459c9;
+  --info-subtle: #e6eefc;
+  --info-border: #b9cdf4;
+  --agent: #6d4ad6;               /* anything proposed or executed by an AI agent via MCP */
+  --agent-subtle: #eee9fb;
+  --agent-border: #cfc2f3;
+  --neutral: #626c7b;             /* unknown / offline / disabled */
+  --neutral-subtle: #eceef2;
+  --neutral-border: #d5dae1;
+
+  /* ── extensions: terminal (theme-independent, dark by default) ─ */
+  --term-background: #0b0d11;
+  --term-foreground: #d5d9e0;
+  --term-muted: #7d8796;
+  --term-border: #1e242d;
+  --term-selection: #24406f;
+  --term-cursor: #d5d9e0;
+  --term-black: #1a1f27;
+  --term-red: #f0736a;
+  --term-green: #56b881;
+  --term-yellow: #e0a345;
+  --term-blue: #7eaaf7;
+  --term-magenta: #a994f2;
+  --term-cyan: #5fb8c9;
+  --term-white: #d5d9e0;
+
+  /* ── elevation ─────────────────────────────────────────────── */
+  --elevation-xs: 0 1px 0 rgb(20 24 31 / 0.04);
+  --elevation-popover: 0 0 0 1px rgb(20 24 31 / 0.04), 0 8px 24px -4px rgb(20 24 31 / 0.14);
+  --elevation-dialog: 0 0 0 1px rgb(20 24 31 / 0.05), 0 24px 56px -12px rgb(20 24 31 / 0.28);
+
+  /* ── typography ────────────────────────────────────────────── */
+  --font-family-sans: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text",
+    "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
+  --font-family-mono: "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", "Cascadia Mono", Consolas,
+    "Liberation Mono", monospace;
+
+  /* ── window chrome ─────────────────────────────────────────── */
+  --titlebar-height: 40px;
+  --sidebar-width: 224px;
+  --statusbar-height: 24px;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --background: #0f1217;
+  --foreground: #e4e7ec;
+  --card: #151920;
+  --card-foreground: #e4e7ec;
+  --popover: #1a1f27;
+  --popover-foreground: #e4e7ec;
+  --primary: #356cdd;
+  --primary-foreground: #ffffff;
+  --primary-hover: #3061c7;
+  --secondary: #202631;
+  --secondary-foreground: #e4e7ec;
+  --muted: #1b2029;
+  --muted-foreground: #9ca6b4;
+  --accent: #1f252f;
+  --accent-foreground: #e4e7ec;
+  --destructive: #cf3f37;
+  --destructive-foreground: #ffffff;
+  --destructive-hover: #ba3932;
+  --border: #242b36;
+  --input: #66707f;
+  --ring: #5b93f5;
+
+  --sidebar: #0b0e12;
+  --sidebar-foreground: #b4bcc8;
+  --sidebar-primary: #356cdd;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #1a2029;
+  --sidebar-accent-foreground: #e4e7ec;
+  --sidebar-border: #1d232c;
+  --sidebar-ring: #5b93f5;
+
+  --chart-1: #7eaaf7;
+  --chart-2: #56b881;
+  --chart-3: #e0a345;
+  --chart-4: #a994f2;
+  --chart-5: #6b7584;
+
+  --surface-sunken: #12161c;
+  --border-strong: #36404d;
+  --subtle-foreground: #86909f;
+  --link: #7eaaf7;
+  --selection: #172640;
+  --selection-border: #5b93f5;
+  --overlay: rgb(4 6 9 / 0.6);
+
+  --success: #56b881;
+  --success-subtle: #12261c;
+  --success-border: #1f4733;
+  --warning: #e0a345;
+  --warning-subtle: #2a2112;
+  --warning-border: #4d3b1b;
+  --danger: #f0736a;
+  --danger-subtle: #2d1716;
+  --danger-border: #5a2824;
+  --info: #7eaaf7;
+  --info-subtle: #14213a;
+  --info-border: #233a66;
+  --agent: #a994f2;
+  --agent-subtle: #211b38;
+  --agent-border: #3a2f66;
+  --neutral: #8d97a6;
+  --neutral-subtle: #1d222b;
+  --neutral-border: #2f3743;
+
+  --elevation-xs: 0 1px 0 rgb(0 0 0 / 0.2);
+  --elevation-popover: 0 0 0 1px rgb(255 255 255 / 0.04), 0 8px 24px -4px rgb(0 0 0 / 0.55);
+  --elevation-dialog: 0 0 0 1px rgb(255 255 255 / 0.05), 0 24px 56px -12px rgb(0 0 0 / 0.7);
+}

@@ -91,3 +91,24 @@ func TestValidation(t *testing.T) {
 		}
 	}
 }
+
+// 写入成功后才通知（原生窗口外观随之同步）；失败的写入不通知。
+func TestSetNotifiesOnlyAfterSuccessfulWrite(t *testing.T) {
+	s, _, _, _ := setup(t)
+	ctx := context.Background()
+	type ev struct{ key, val string }
+	var got []ev
+	s.SetNotify(func(key string, value json.RawMessage) { got = append(got, ev{key, string(value)}) })
+	if err := s.Set(ctx, op, KeyTheme, json.RawMessage(`"dark"`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set(ctx, op, KeyTheme, json.RawMessage(`"sepia"`)); err == nil {
+		t.Fatal("非法取值应被拒绝")
+	}
+	if err := s.Set(ctx, op, "not.allowed", json.RawMessage(`1`)); err == nil {
+		t.Fatal("白名单外应被拒绝")
+	}
+	if len(got) != 1 || got[0] != (ev{KeyTheme, `"dark"`}) {
+		t.Fatalf("通知 = %v", got)
+	}
+}
