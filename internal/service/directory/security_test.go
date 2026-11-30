@@ -63,6 +63,19 @@ func (c *scriptedConn) Alive() bool  { return true }
 func (c *scriptedConn) Secure() bool { return true }
 func (c *scriptedConn) Close() error { return nil }
 
+// 这组测试只关心读取；任何写调用都说明被测代码越权，直接报错。
+var errScriptedWrite = errors.New("scriptedConn: 不应发生写入")
+
+func (c *scriptedConn) Add(context.Context, string, []ldapx.NewAttr) error { return errScriptedWrite }
+func (c *scriptedConn) Modify(context.Context, string, []ldapx.Change) error {
+	return errScriptedWrite
+}
+func (c *scriptedConn) Delete(context.Context, string) error     { return errScriptedWrite }
+func (c *scriptedConn) DeleteTree(context.Context, string) error { return errScriptedWrite }
+func (c *scriptedConn) ModifyDN(context.Context, string, string, string, bool) error {
+	return errScriptedWrite
+}
+
 func (c *scriptedConn) count(pred func(ldapx.SearchRequest) bool) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
