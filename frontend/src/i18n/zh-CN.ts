@@ -658,6 +658,7 @@ export const zhCN = {
   "err.directory.password_policy": "目录拒绝了新口令：请检查长度、复杂度、历史口令与最短使用期限",
   "err.directory.password_invalid": "口令不合法（为空、含空字符或过长）",
   "err.directory.password_wrong_old": "旧口令不正确",
+  "err.directory.password_required": "该账户还没有设置口令，不能启用",
   "err.directory.password_not_account": "只有用户和计算机账户可以设置口令",
   "err.directory.write_access_denied": "写入被拒绝：账号没有权限，或对象受保护（如 OU 的「防止意外删除」）",
   "err.directory.write_entry_exists": "同名条目已存在",

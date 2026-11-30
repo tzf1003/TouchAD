@@ -230,6 +230,9 @@ func classifyStructural(pre ldapx.Entry, op string) WriteRisk {
 	if isPrivileged(pre) {
 		r.add("目标是特权组或受 AdminSDHolder 保护（adminCount=1）的对象", "The target is a privileged group or AdminSDHolder-protected (adminCount=1)")
 	}
+	if strings.EqualFold(strings.TrimSpace(first(pre, "isCriticalSystemObject")), "TRUE") {
+		r.add("目标是关键系统对象（isCriticalSystemObject=TRUE，如内置账户/组）：改动可能破坏域的基本功能", "The target is a critical system object (isCriticalSystemObject=TRUE, e.g. built-in accounts/groups): changing it can break core domain functions")
+	}
 	if u, ok := uacOf(pre.Get("userAccountControl")); ok && u&uacDomainController != 0 {
 		r.add("目标是域控制器的计算机账户：移动/改名/删除会破坏该域控的复制与认证", "The target is a domain controller's computer account: moving/renaming/deleting it breaks that DC's replication and authentication")
 	}

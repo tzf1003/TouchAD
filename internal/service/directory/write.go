@@ -36,7 +36,7 @@ const (
 const writeTimeout = 60 * time.Second
 
 // preflightAttrs 是写前读取的固定属性：用于风险判定与乐观并发（全部非敏感）。
-var preflightAttrs = []string{"objectClass", "objectSid", "adminCount", "userAccountControl", "whenChanged", "uSNChanged", "systemFlags", "name"}
+var preflightAttrs = []string{"objectClass", "objectSid", "adminCount", "userAccountControl", "whenChanged", "uSNChanged", "systemFlags", "isCriticalSystemObject", "name"}
 
 // Expect 是乐观并发的期望值：UI 打开条目时读到的 whenChanged / uSNChanged。任一非空且与当前不同即视为冲突。
 type Expect struct {

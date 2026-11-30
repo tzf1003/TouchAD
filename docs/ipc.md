@@ -111,7 +111,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | `Move/Rename/Delete` | 类型化移动（一律高风险：会改变适用的组策略与委派）/ 改名 / 删除（一律高风险；系统对象 `directory.object_protected`；非空 OU 需 `recursive`） |
 | `CreateUser/CreateGroup/CreateOU/CreateComputer` | 新建。用户可带口令与启用：依次 `AddEntry → ResetPassword → 启用`，每步各自过 Guard 与审计，后一步失败的错误里会写明已创建、卡在哪步（不回滚） |
 
-新增错误码：`directory.kind_mismatch` `directory.member_exists` `directory.member_missing` `directory.object_protected` `directory.password_insecure_channel`（Guard 拒绝）`directory.password_policy`（长度/复杂度/历史/最短使用期限）`directory.password_invalid` `directory.password_wrong_old` `directory.password_not_account`。
+新增错误码：`directory.kind_mismatch` `directory.member_exists` `directory.member_missing` `directory.object_protected` `directory.password_insecure_channel`（Guard 拒绝）`directory.password_policy`（长度/复杂度/历史/最短使用期限）`directory.password_invalid` `directory.password_wrong_old` `directory.password_not_account` `directory.password_required`（启用没有口令且带 PASSWD_NOTREQD 的用户时拒绝，须先重置口令）。
 
 ### AccessService
 | 方法 | 说明 |

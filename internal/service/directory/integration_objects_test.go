@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -378,5 +379,77 @@ func TestLabResetPasswordRejectedOnPlaintext(t *testing.T) {
 	// 口令没变：原口令仍可绑定。
 	if err := bindAs(t, lb.ca, sam+"@lab.touchad.test", "TouchAD-Lab-First1!"); err != nil {
 		t.Fatalf("口令不应被改动: %v", err)
+	}
+}
+
+// 评审阻塞项：无口令的新用户不能被「启用」成可空口令登录的账户；有口令时 PASSWD_NOTREQD 一并清除。
+func TestLabEnableRequiresPassword(t *testing.T) {
+	lb, ou := newWriteLab(t)
+	ctx := context.Background()
+	op := access.Local("lab")
+	uacOf := func(dn string) uint32 {
+		t.Helper()
+		v, ok := lb.entryAttr(t, dn, "userAccountControl")
+		if !ok || len(v) != 1 {
+			t.Fatalf("读不到 userAccountControl: %v", v)
+		}
+		n, err := strconv.ParseUint(v[0], 10, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uint32(n)
+	}
+	sam := fmt.Sprintf("t18n%d", time.Now().UnixNano()%1e9)
+	upn := sam + "@lab.touchad.test"
+
+	// 不设口令新建：保持禁用，直接启用被拒绝，userAccountControl 不变。
+	res, err := lb.svc.CreateUser(ctx, op, CreateUserRequest{DomainID: lb.domID, ParentDN: ou, Name: "t18 nopw", SAM: sam, UPN: upn})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	before := uacOf(res.DN)
+	if before&uacDisabled == 0 {
+		t.Fatalf("无口令的新用户应为禁用: UAC=%d", before)
+	}
+	n := lb.conf.count()
+	if _, err := lb.svc.SetEnabled(ctx, op, lb.domID, res.DN, true, Expect{}); codeOf(err) != CodePasswordRequired {
+		t.Fatalf("无口令启用应 password_required: %v", err)
+	}
+	if got := uacOf(res.DN); got != before || lb.conf.count() != n {
+		t.Fatalf("被拒绝的启用不得改 UAC、不得弹确认: %d→%d confirms %d→%d", before, got, n, lb.conf.count())
+	}
+
+	// 先重置口令（不要求改密）再启用：成功，且 PASSWD_NOTREQD 与 ACCOUNTDISABLE 都已清除；设置的口令能绑定。
+	pw := "TouchAD-Lab-First1!"
+	if _, err := lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: lb.domID, DN: res.DN, Password: secret.FromString(pw)}); err != nil {
+		t.Fatalf("ResetPassword: %v", err)
+	}
+	if _, err := lb.svc.SetEnabled(ctx, op, lb.domID, res.DN, true, Expect{}); err != nil {
+		t.Fatalf("有口令后启用: %v", err)
+	}
+	if got := uacOf(res.DN); got&(uacDisabled|uacPasswdNotReq) != 0 {
+		t.Fatalf("启用后应清除 ACCOUNTDISABLE 与 PASSWD_NOTREQD: UAC=%d", got)
+	}
+	if err := bindAs(t, lb.ca, upn, pw); err != nil {
+		t.Fatalf("设置的口令应能绑定: %v", err)
+	}
+
+	// 新建时带口令但不启用：UAC 里不应留下 PASSWD_NOTREQD，仍是禁用。
+	sam2 := sam + "b"
+	res2, err := lb.svc.CreateUser(ctx, op, CreateUserRequest{DomainID: lb.domID, ParentDN: ou, Name: "t18 pwdis", SAM: sam2, UPN: sam2 + "@lab.touchad.test", Password: secret.FromString(pw)})
+	if err != nil {
+		t.Fatalf("CreateUser(带口令、不启用): %v", err)
+	}
+	if got := uacOf(res2.DN); got&uacDisabled == 0 || got&uacPasswdNotReq != 0 {
+		t.Fatalf("带口令不启用：应禁用且无 PASSWD_NOTREQD: UAC=%d", got)
+	}
+	// 新建时要求下次登录改密并启用（pwdLastSet=0）：UAC 同样被清理。
+	sam3 := sam + "c"
+	res3, err := lb.svc.CreateUser(ctx, op, CreateUserRequest{DomainID: lb.domID, ParentDN: ou, Name: "t18 must", SAM: sam3, UPN: sam3 + "@lab.touchad.test", Password: secret.FromString(pw), Enabled: true, MustChange: true})
+	if err != nil {
+		t.Fatalf("CreateUser(要求改密): %v", err)
+	}
+	if got := uacOf(res3.DN); got&(uacDisabled|uacPasswdNotReq) != 0 {
+		t.Fatalf("要求改密并启用：UAC=%d", got)
 	}
 }

@@ -139,16 +139,15 @@ func (s *Service) UpdateObject(ctx context.Context, actor access.Actor, in Updat
 // ---- 启用/禁用/解锁 ----
 
 // SetEnabled 启用或禁用用户/计算机账户（改 userAccountControl 的 ACCOUNTDISABLE 位；该属性属于高风险属性，须原生确认）。
+//
+// 启用用户时：账户没有设置过口令（pwdLastSet 为 0 或缺失）且带 PASSWD_NOTREQD 时拒绝（否则会得到可用空口令登录的启用账户），
+// 提示先重置口令；账户有口令而仍带 PASSWD_NOTREQD 时，启用的同一次写入里一并清除该位。
 func (s *Service) SetEnabled(ctx context.Context, actor access.Actor, domainID, dn string, enabled bool, expect Expect) (WriteResult, error) {
-	return s.setEnabled(ctx, actor, domainID, dn, enabled, false, expect)
-}
-
-func (s *Service) setEnabled(ctx context.Context, actor access.Actor, domainID, dn string, enabled, clearNotReq bool, expect Expect) (WriteResult, error) {
 	dn, err := s.needTarget(domainID, dn)
 	if err != nil {
 		return WriteResult{}, err
 	}
-	pre, _, err := s.typedTarget(ctx, actor, domainID, dn, nil, KindUser, KindComputer)
+	pre, kind, err := s.typedTarget(ctx, actor, domainID, dn, []string{"pwdLastSet"}, KindUser, KindComputer)
 	if err != nil {
 		return WriteResult{}, err
 	}
@@ -159,7 +158,11 @@ func (s *Service) setEnabled(ctx context.Context, actor access.Actor, domainID, 
 	nu := uac
 	if enabled {
 		nu &^= uacDisabled
-		if clearNotReq {
+		if kind == KindUser && uac&uacPasswdNotReq != 0 {
+			if !pwdSet(pre) {
+				return WriteResult{}, errs.New(CodePasswordRequired, "该账户还没有设置口令（且允许空口令），不能直接启用").
+					WithHint("请先在用户详情里重置口令，再启用账户")
+			}
 			nu &^= uacPasswdNotReq
 		}
 	} else {
@@ -171,8 +174,18 @@ func (s *Service) setEnabled(ctx context.Context, actor access.Actor, domainID, 
 	if expect.USNChanged == "" && expect.WhenChanged == "" {
 		expect = Expect{USNChanged: first(pre, "uSNChanged"), WhenChanged: first(pre, "whenChanged")}
 	}
-	return s.ModifyEntry(ctx, actor, ModifyRequest{DomainID: domainID, DN: dn,
+	res, err := s.ModifyEntry(ctx, actor, ModifyRequest{DomainID: domainID, DN: dn,
 		Changes: []AttrChange{{Op: OpReplace, Attr: "userAccountControl", Values: []string{strconv.FormatUint(uint64(nu), 10)}}}, Expect: expect})
+	if err != nil && enabled && ldapx.ResultKind(err) == "unwilling" {
+		err = withHint(err, "目录拒绝启用：账户可能还没有满足口令要求的口令，请先重置口令")
+	}
+	return res, err
+}
+
+// pwdSet 判断账户是否设置过口令：pwdLastSet 有值且不为 0（0 表示从未设置，或要求下次登录改密）。
+func pwdSet(pre ldapx.Entry) bool {
+	v := strings.TrimSpace(first(pre, "pwdLastSet"))
+	return v != "" && v != "0"
 }
 
 // UnlockAccount 解锁用户账户（lockoutTime 置 0）。
@@ -431,18 +444,43 @@ func (s *Service) CreateUser(ctx context.Context, actor access.Actor, in CreateU
 		return res, err
 	}
 	if in.Password.IsEmpty() {
-		return res, nil
+		return res, nil // 无口令：账户保持禁用；目录默认带 PASSWD_NOTREQD，启用会被拒绝，直到先重置口令
 	}
-	pw := secret.FromString(string(in.Password.Reveal()))
-	if _, err := s.ResetPassword(ctx, actor, PasswordRequest{DomainID: in.DomainID, DN: res.DN, Password: pw, MustChange: in.MustChange}); err != nil {
+	// 直接传同一份 secret.Bytes（共享底层数组），由 ResetPassword 用完清零，不产生 string 副本。
+	if _, err := s.ResetPassword(ctx, actor, PasswordRequest{DomainID: in.DomainID, DN: res.DN, Password: in.Password, MustChange: in.MustChange}); err != nil {
 		return res, withHint(err, "用户已创建但口令未设置，账户保持禁用：请在用户详情里重置口令")
 	}
-	if in.Enabled {
-		if _, err := s.setEnabled(ctx, actor, in.DomainID, res.DN, true, true, Expect{}); err != nil {
-			return res, withHint(err, "用户已创建且口令已设置，但未能启用：请在用户详情里启用账户")
+	// 口令已设置：同一次写入里清除 PASSWD_NOTREQD（并按需启用），不留下「允许空口令」的账户。
+	if _, err := s.finishNewUser(ctx, actor, in.DomainID, res.DN, in.Enabled); err != nil {
+		hint := "用户已创建且口令已设置，但未能清除「允许空口令」标志：请在用户详情里启用或禁用一次账户"
+		if in.Enabled {
+			hint = "用户已创建且口令已设置，但未能启用：请在用户详情里启用账户"
 		}
+		return res, withHint(err, hint)
 	}
 	return res, nil
+}
+
+// finishNewUser 在口令设置之后清除 PASSWD_NOTREQD；enable 为 true 时同时清除 ACCOUNTDISABLE。
+func (s *Service) finishNewUser(ctx context.Context, actor access.Actor, domainID, dn string, enable bool) (WriteResult, error) {
+	pre, _, err := s.typedTarget(ctx, actor, domainID, dn, nil, KindUser)
+	if err != nil {
+		return WriteResult{}, err
+	}
+	uac, ok := uacOf(pre.Get("userAccountControl"))
+	if !ok {
+		return WriteResult{}, errs.New(CodeWriteInvalid, "读不到该账户的 userAccountControl")
+	}
+	nu := uac &^ uacPasswdNotReq
+	if enable {
+		nu &^= uacDisabled
+	}
+	if nu == uac {
+		return WriteResult{DN: dn, Risk: "low"}, nil
+	}
+	return s.ModifyEntry(ctx, actor, ModifyRequest{DomainID: domainID, DN: dn,
+		Changes: []AttrChange{{Op: OpReplace, Attr: "userAccountControl", Values: []string{strconv.FormatUint(uint64(nu), 10)}}},
+		Expect:  Expect{USNChanged: first(pre, "uSNChanged"), WhenChanged: first(pre, "whenChanged")}})
 }
 
 // CreateGroupRequest 新建组。

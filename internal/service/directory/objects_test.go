@@ -1,6 +1,7 @@
 package directory
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -414,5 +415,182 @@ func TestCreateUserValidation(t *testing.T) {
 	}
 	if len(e.writes()) != 0 {
 		t.Fatalf("校验失败不得有任何写入: %v", e.writes())
+	}
+}
+
+// ---- 启用与 PASSWD_NOTREQD（评审阻塞项）----
+
+func (e *env) putUser(dn, uac, pwdLastSet string) {
+	a := map[string][]string{"cn": {"u"}, "objectClass": {"top", "person", "organizationalPerson", "user"}, "userAccountControl": {uac},
+		"whenChanged": {"20260101000000.0Z"}, "uSNChanged": {"100"}}
+	if pwdLastSet != "" {
+		a["pwdLastSet"] = []string{pwdLastSet}
+	}
+	e.put(dn, a)
+}
+
+func TestEnableRefusesPasswordlessAccountWithPasswdNotReqd(t *testing.T) {
+	e := setup(t, 0)
+	e.writable(t)
+	ctx := context.Background()
+	for _, pls := range []string{"", "0"} {
+		e.putUser(aliceDN, "546", pls) // ACCOUNTDISABLE | PASSWD_NOTREQD | NORMAL_ACCOUNT
+		_, err := e.svc.SetEnabled(ctx, local, "d1", aliceDN, true, Expect{})
+		wantCode(t, err, CodePasswordRequired)
+		if w := e.writes(); len(w) != 0 || e.conf.n != 0 {
+			t.Fatalf("没有口令的账户不得启用，也不应弹确认框: pwdLastSet=%q writes=%v confirms=%d", pls, w, e.conf.n)
+		}
+	}
+}
+
+func TestEnableWithPasswordClearsPasswdNotReqd(t *testing.T) {
+	e := setup(t, 0)
+	e.writable(t)
+	e.putUser(aliceDN, "546", "133500000000000000")
+	res, err := e.svc.SetEnabled(context.Background(), local, "d1", aliceDN, true, Expect{})
+	if err != nil || res.Risk != "high" {
+		t.Fatalf("有口令时应可启用（高风险）: %+v %v", res, err)
+	}
+	if got := e.conn.changes[0][0]; got.Attr != "userAccountControl" || got.Vals[0] != "512" {
+		t.Fatalf("启用应同时清除 ACCOUNTDISABLE 与 PASSWD_NOTREQD（546→512）: %+v", got)
+	}
+}
+
+func TestEnableWithoutNotReqdUnaffected(t *testing.T) {
+	e := setup(t, 0)
+	e.writable(t)
+	e.putUser(aliceDN, "514", "0") // 要求下次登录改密：没有 PASSWD_NOTREQD，照常启用
+	if _, err := e.svc.SetEnabled(context.Background(), local, "d1", aliceDN, true, Expect{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.conn.changes[0][0]; got.Vals[0] != "512" {
+		t.Fatalf("514→512: %+v", got)
+	}
+}
+
+func TestCreateUserWithPasswordClearsPasswdNotReqd(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		e := setup(t, 0)
+		e.writable(t)
+		parent := "OU=Corp," + baseDN
+		e.put(parent, map[string][]string{"ou": {"Corp"}, "objectClass": {"top", "organizationalUnit"}})
+		newDN := "CN=newbie," + parent
+		e.putUser(newDN, "546", "") // 目录默认给新建用户 546
+		pw := secret.FromString(testPwd)
+		if _, err := e.svc.CreateUser(context.Background(), local, CreateUserRequest{DomainID: "d1", ParentDN: parent, Name: "newbie", SAM: "newbie", Password: pw, Enabled: enabled}); err != nil {
+			t.Fatal(err)
+		}
+		w := e.writes()
+		if len(w) != 3 || !strings.HasPrefix(w[0], "add|") || !strings.HasPrefix(w[1], "modify|") || !strings.HasPrefix(w[2], "modify|") {
+			t.Fatalf("应为 新建 → 设口令 → 改 UAC: %v", w)
+		}
+		want := "514" // 仍禁用：514
+		if enabled {
+			want = "512"
+		}
+		if got := e.conn.changes[1][0]; got.Attr != "userAccountControl" || got.Vals[0] != want {
+			t.Fatalf("enabled=%v 期望 UAC %s: %+v", enabled, want, got)
+		}
+		if pw.Len() != 0 && bytes.Contains(pw.Reveal(), []byte(testPwd)) {
+			t.Fatal("口令用完后应被清零")
+		}
+	}
+}
+
+func TestCreateUserWithoutPasswordStaysDisabledAndEnableRefused(t *testing.T) {
+	e := setup(t, 0)
+	e.writable(t)
+	parent := "OU=Corp," + baseDN
+	e.put(parent, map[string][]string{"ou": {"Corp"}, "objectClass": {"top", "organizationalUnit"}})
+	if _, err := e.svc.CreateUser(context.Background(), local, CreateUserRequest{DomainID: "d1", ParentDN: parent, Name: "nopw", SAM: "nopw"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := e.writes(); len(w) != 1 || !strings.HasPrefix(w[0], "add|") {
+		t.Fatalf("无口令时只新建、不动 UAC: %v", w)
+	}
+}
+
+// ---- 评审的非阻塞项 ----
+
+func TestAddMembersToPrivilegedGroupIsHighRiskAndDeclineWritesNothing(t *testing.T) {
+	e := setup(t, 0)
+	e.withAlice("512")
+	e.withGroupAndComputer()
+	e.put(groupDN, map[string][]string{"cn": {"staff"}, "objectClass": {"top", "group"}, "adminCount": {"1"}, "whenChanged": {"20260101000000.0Z"}, "uSNChanged": {"7"}})
+	e.writable(t)
+	ctx := context.Background()
+	e.conf.answer = false
+	_, err := e.svc.AddMembers(ctx, local, MembersRequest{DomainID: "d1", GroupDN: groupDN, Members: []string{aliceDN}})
+	if err == nil || e.conf.n != 1 || len(e.writes()) != 0 {
+		t.Fatalf("特权组加成员应弹确认，拒绝后零写入: err=%v confirms=%d writes=%v", err, e.conf.n, e.writes())
+	}
+	e.conf.answer = true
+	e.adv(access.DeclineCooldown + time.Second)
+	res, err := e.svc.AddMembers(ctx, local, MembersRequest{DomainID: "d1", GroupDN: groupDN, Members: []string{aliceDN}})
+	if err != nil || res.Risk != "high" {
+		t.Fatalf("特权组加成员应是高风险: %+v %v", res, err)
+	}
+	// 普通组：低风险，不弹确认。
+	e.put(groupDN, map[string][]string{"cn": {"staff"}, "objectClass": {"top", "group"}, "whenChanged": {"20260101000000.0Z"}, "uSNChanged": {"7"}})
+	e.conf.n = 0
+	if res, err := e.svc.AddMembers(ctx, local, MembersRequest{DomainID: "d1", GroupDN: groupDN, Members: []string{compDN}}); err != nil || res.Risk != "low" || e.conf.n != 0 {
+		t.Fatalf("普通组加成员应是低风险: %+v %v confirms=%d", res, err, e.conf.n)
+	}
+}
+
+func TestTypedWritesDeniedReadOnlyAndAfterExpiry(t *testing.T) {
+	calls := map[string]func(e *env) error{
+		"enable": func(e *env) error {
+			_, err := e.svc.SetEnabled(context.Background(), local, "d1", aliceDN, false, Expect{})
+			return err
+		},
+		"members": func(e *env) error {
+			_, err := e.svc.AddMembers(context.Background(), local, MembersRequest{DomainID: "d1", GroupDN: groupDN, Members: []string{aliceDN}})
+			return err
+		},
+		"move": func(e *env) error {
+			_, err := e.svc.MoveObject(context.Background(), local, "d1", aliceDN, ouDN, KindUser, Expect{})
+			return err
+		},
+		"delete": func(e *env) error {
+			_, err := e.svc.DeleteObject(context.Background(), local, "d1", aliceDN, KindUser, false, Expect{})
+			return err
+		},
+		"update": func(e *env) error {
+			_, err := e.svc.UpdateObject(context.Background(), local, UpdateObjectRequest{DomainID: "d1", DN: aliceDN, Kind: KindUser, Set: map[string]string{"description": "x"}})
+			return err
+		},
+		"reset_password": func(e *env) error {
+			_, err := e.svc.ResetPassword(context.Background(), local, PasswordRequest{DomainID: "d1", DN: aliceDN, Password: secret.FromString(testPwd)})
+			return err
+		},
+	}
+	for name, call := range calls {
+		for _, expired := range []bool{false, true} {
+			e := setup(t, 0)
+			e.withAlice("512")
+			e.withGroupAndComputer()
+			if expired {
+				e.writable(t)
+				e.adv(access.DefaultWriteWindow + time.Minute)
+			}
+			err := call(e)
+			wantCode(t, err, "access.read_only")
+			if w := e.writes(); len(w) != 0 || e.conf.n != 0 {
+				t.Fatalf("%s expired=%v：只读/到期后不得写入或弹确认: writes=%v confirms=%d", name, expired, w, e.conf.n)
+			}
+		}
+	}
+}
+
+func TestRenameMoveOfCriticalSystemObjectIsHighRisk(t *testing.T) {
+	e := setup(t, 0)
+	e.writable(t)
+	guest := "CN=Guest,CN=Users," + baseDN
+	e.put(guest, map[string][]string{"cn": {"Guest"}, "objectClass": {"top", "person", "organizationalPerson", "user"}, "userAccountControl": {"66082"},
+		"isCriticalSystemObject": {"TRUE"}, "whenChanged": {"20260101000000.0Z"}, "uSNChanged": {"5"}})
+	res, err := e.svc.RenameObject(context.Background(), local, "d1", guest, "Visitor", KindUser, Expect{})
+	if err != nil || res.Risk != "high" || e.conf.n != 1 {
+		t.Fatalf("关键系统对象改名应是高风险: %+v %v confirms=%d", res, err, e.conf.n)
 	}
 }

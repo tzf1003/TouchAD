@@ -657,6 +657,7 @@ export const en: Record<MessageKey, string> = {
   "err.directory.password_policy": "The directory rejected the password: check length, complexity, history and minimum age",
   "err.directory.password_invalid": "The password is not valid (empty, contains NUL, or too long)",
   "err.directory.password_wrong_old": "The current password is incorrect",
+  "err.directory.password_required": "This account has no password yet and cannot be enabled",
   "err.directory.password_not_account": "Only user and computer accounts can have a password set",
   "err.directory.write_access_denied": "Write refused: the account lacks permission, or the object is protected (e.g. OU accidental-deletion protection)",
   "err.directory.write_entry_exists": "An entry with that name already exists",

@@ -20,6 +20,7 @@ const (
 	CodePasswordInvalid  = "directory.password_invalid"          // 口令本身不合法（空、含空字符、过长）
 	CodePasswordWrongOld = "directory.password_wrong_old"        // 旧口令不正确
 	CodePasswordKind     = "directory.password_not_account"      // 目标不是可设口令的账号
+	CodePasswordRequired = "directory.password_required"         // 启用账户前必须先设置口令
 )
 
 // maxPasswordRunes 是 AD 接受的最长口令（256 个字符）。
