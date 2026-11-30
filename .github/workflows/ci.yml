@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  # 与平台无关的一致性检查：格式、tidy、生成物、依赖规则。
+  checks:
+    name: 一致性检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+
+      - name: gofmt
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then echo "以下文件需要 gofmt:"; echo "$out"; exit 1; fi
+
+      - name: go mod tidy 无差异
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+
+      # 依赖规则 + 禁用符号（NTLMBind/NTLMBindWithHash、dangerouslySetInnerHTML、srcdoc、<iframe）+ CSP 基线（源文件）。
+      - name: 架构与安全策略检查（internal/archtest）
+        run: go test ./internal/archtest/...
+
+      - name: mygo.ts 生成物是最新的
+        run: |
+          bun run generate
+          git diff --exit-code -- frontend/src/mygo.ts || {
+            echo "::error::frontend/src/mygo.ts 已过期，请运行 bun run generate 并提交"; exit 1; }
+
+  # Windows / macOS：vet、单测、前端检查、应用构建。
+  build:
+    name: 构建与测试 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+
+      - name: 前端 lint
+        run: bun run --cwd frontend lint
+      - name: 前端 typecheck
+        run: bun run --cwd frontend typecheck
+      - name: 前端单测
+        run: bun run --cwd frontend test
+
+      # 含安装包：Windows 的 NSIS 安装程序（mygo 在 runner 上自动获取 NSIS）、macOS 的 dmg；均为未签名构建（签名/公证见 #49）。
+      - name: 构建应用与安装包（mygo build）
+        run: bun run build
+      - name: CSP 基线（frontend/dist/index.html）
+        run: go test -count=1 -run 'TestCSPBaseline' ./internal/archtest/...
+        env:
+          TOUCHAD_REQUIRE_DIST: "1"
+
+      - name: 断言发布产物不是开发构建（IsDev() 为假）
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            bin=build/windows-amd64/TouchAD.exe
+          else
+            bin="$(ls build/darwin-*/TouchAD.app/Contents/MacOS/TouchAD | head -n1)"
+          fi
+          echo "产物: $bin"
+          # GUI 子系统的 exe 在 bash 里不会等待；经管道读取以等到进程退出。
+          env -u MYGO_ENV "$bin" --selfcheck selfcheck.json | cat
+          cat selfcheck.json
+          grep -q '"dev":false' selfcheck.json || { echo "::error::发布产物是开发构建（IsDev() 为真）"; exit 1; }
+
+      - name: 断言安装包已生成（Windows setup.exe / macOS dmg）
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            ls build/windows-*/*-setup-*.exe
+          else
+            ls build/darwin-*/*.dmg
+          fi
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: touchad-${{ runner.os }}
+          path: build/
+          if-no-files-found: error
+          retention-days: 7

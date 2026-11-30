@@ -39,7 +39,7 @@ TouchAD 是一个开源、现代化、面向**授权网络安全演练及企业�
 | 打包 | `mygo build`：macOS `.app`/`.dmg`，Windows NSIS 安装包 | — | 见 §12 |
 | 集成测试环境 | Docker Compose + Samba AD DC；CI `windows-latest` 本机；本机评估版 Windows 域虚拟机 | — | 仅测试用，不属于应用本体，分工见 §11.2 |
 
-新增第三方依赖须在 PR 中说明理由与许可证（见 AGENTS.md）。仓库自身的开源许可证尚未确定，见 §14。
+新增第三方依赖须在 PR 中说明理由与许可证（见 AGENTS.md）。仓库自身以 Apache-2.0 授权（见 `LICENSE`）。
 
 ### 2.1 MyGo：web 前端窗口 vs 原生 `ui` 包（取舍）
 
@@ -645,7 +645,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | PSRP 方案 | Go 生态缺乏成熟完整的 PSRP 库 | #23 spike 后给出三选一建议（§6.3），**需负责人确认**是否必须实现完整 PSRP |
 | Kerberos 的 channel binding 与明文 389 | go-ldap 没有 SASL 安全层，补齐需要 fork；gokrb5 路径不带 channel binding，SSPI 路径带但仅限当前登录用户（§6.2） | P1 限定 Kerberos 走 TLS，明文默认拒绝；#21 逐项给出做/不做的结论 |
 | 没有证书的域控 | 不提供 LDAPS/StartTLS，只能走明文 389 | 默认拒绝；需显式开启「允许明文绑定」（高风险，§6.2）；#21 评估签名/封装 |
-| 开源许可证 | 仓库尚无 LICENSE | **需负责人决定**（建议 Apache-2.0：含专利授权，与依赖许可证兼容） |
+| 开源许可证 | 已决定 Apache-2.0（`LICENSE`，版权人 tzf1003，2026） | 已解决 |
 | 本地多操作者 | 桌面单机程序是否需要多个本地操作者与双人审批 | **需负责人决定**；默认方案见 §3.2，在 #39 落地 |
 | PostgreSQL | 桌面程序是否真的需要 PostgreSQL 实现 | 默认按需求在 P5（#43）实现并通过一致性测试；负责人可决定延后 |
 | 代码签名/公证证书 | 未签名产物在 macOS/Windows 有系统拦截提示，macOS 钥匙串会重复询问 | **需负责人提供**证书（Apple Developer ID、Windows 代码签名），#49 |

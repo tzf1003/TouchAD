@@ -1,0 +1,21 @@
+# 构建与依赖
+node_modules/
+frontend/dist/
+build/
+.mygo/
+
+# 本地数据与密钥（永不入库）
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+*.pem
+*.key
+*.keytab
+*.ccache
+!deploy/samba-ad/certs/.gitkeep
+
+# 临时
+.DS_Store
+*.log

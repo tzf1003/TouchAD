@@ -39,7 +39,8 @@
 
 ```sh
 go vet ./... && go test ./...                      # Go 检查与单测
-cd frontend && bun install && bun run lint && bun run typecheck && bun run build
+bun install                                         # 仓库根目录，安装前端与 MyGo CLI（工作区）
+bun run --cwd frontend lint && bun run --cwd frontend typecheck && bun run --cwd frontend test && bun run --cwd frontend build
 bun run dev                                         # 开发运行（mygo dev，热重载）
 bun run generate                                    # 重新生成 frontend/src/mygo.ts
 bun run build                                       # 构建应用产物（mygo build，当前平台）
@@ -50,7 +51,7 @@ go test -tags integration ./internal/protocol/... ./internal/service/...
 docker compose -f deploy/samba-ad/compose.yaml down -v
 ```
 
-（Phase 1 落地前以上命令尚不可用；落地后以实际仓库脚本为准，脚本变更时同步更新本节。）
+（以实际仓库脚本为准，脚本变更时同步更新本节；集成测试命令随 #7/#11 落地。）
 
 ## 在飞状态与交接
 

@@ -1,0 +1,14 @@
+{
+  "name": "touchad",
+  "private": true,
+  "type": "module",
+  "workspaces": ["frontend"],
+  "scripts": {
+    "dev": "mygo dev",
+    "build": "mygo build",
+    "generate": "mygo generate"
+  },
+  "devDependencies": {
+    "mygo-cli": "0.10.0"
+  }
+}
