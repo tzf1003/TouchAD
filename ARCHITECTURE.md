@@ -331,7 +331,7 @@ type Dialer interface {
 - 「目录结构」识别：P1 记录全部命名上下文，并对默认命名上下文做一层 `one-level` 搜索列出顶层容器/OU（需已认证；失败不影响连接结论）；NetBIOS 名通过 Configuration 分区的 `CN=Partitions` 查询。完整目录树在 P2。
 - 全局编录（GC）：端口 3268（LDAP）/3269（LDAPS），`use_gc=true` 时默认端口切换；GC 为只读的林级部分副本，界面上标明。
 - 修改密码（P2，#18）：AD 只接受在加密连接上写 `unicodePwd`（值是带双引号的口令的 UTF-16LE 编码），不支持 RFC 3062 `PasswordModify` 扩展操作。因此重置/修改密码**只在 LDAPS/StartTLS 连接上允许**：`ldapx` 在非 TLS 连接上拒绝任何涉及 `unicodePwd` 的修改，Guard 同样拒绝并提示改用 LDAPS/StartTLS；即使该域开启了「允许明文绑定」也不例外。管理员重置用 `Replace`；用户改自己的密码用同一请求内的 `Delete`（旧值）+ `Add`（新值）。口令只以 `secret.Bytes` 传递，不进审计与日志。当前只认 TLS（LDAPS/StartTLS）为「加密连接」，不认 SASL sign/seal 封装，比 AD 的要求更严。
-- 启用账户与 `PASSWD_NOTREQD`（P2，#18）：目录默认给 LDAP 新建的用户 `userAccountControl=546`（`ACCOUNTDISABLE | PASSWD_NOTREQD | NORMAL_ACCOUNT`），只清 `ACCOUNTDISABLE` 会得到可用空口令登录的启用账户。因此类型化的 `SetEnabled(true)` 对用户：`pwdLastSet` 为 0/缺失且带 `PASSWD_NOTREQD` 时拒绝（`directory.password_required`，提示先重置口令）；有口令时在同一次写入里清除 `PASSWD_NOTREQD`。`CreateUser` 设置口令后在同一次 UAC 写入里清除该位（并按需启用）；不设口令则保持禁用。
+- 启用账户与 `PASSWD_NOTREQD`（P2，#18）：目录默认给 LDAP 新建的用户 `userAccountControl=546`（`ACCOUNTDISABLE | PASSWD_NOTREQD | NORMAL_ACCOUNT`），只清 `ACCOUNTDISABLE` 会得到可用空口令登录的启用账户。因此类型化的 `SetEnabled(true)` 对用户与计算机：`pwdLastSet` 为 0/缺失且带 `PASSWD_NOTREQD` 时拒绝（`directory.password_required`，提示先重置口令）；有口令时在同一次写入里清除 `PASSWD_NOTREQD`。`CreateUser` 设置口令后在同一次 UAC 写入里清除该位（并按需启用）；不设口令则保持禁用。通用属性编辑器把仍带 `PASSWD_NOTREQD` 的账户从禁用改为启用时，确认框的风险说明里会点出这一点。
 
 **服务器证书校验与证书固定（pin）。** 负责人已决定支持按证书指纹固定域控证书。已在 #60 实现（`internal/protocol/certpin` 提供 SPKI 计算与校验，`ldapx` 在 LDAPS/StartTLS 上套用，`service/domain` 提供 `PinCertificate`/`UnpinCertificate`）；此前只有「导入 CA」与「跳过校验」。
 

@@ -453,3 +453,25 @@ func TestLabEnableRequiresPassword(t *testing.T) {
 		t.Fatalf("要求改密并启用：UAC=%d", got)
 	}
 }
+
+// 计算机账户：新建（禁用）→ 重置口令 → 启用；启用后 UAC 不带 ACCOUNTDISABLE 与 PASSWD_NOTREQD。
+func TestLabEnableComputerAfterPassword(t *testing.T) {
+	lb, ou := newWriteLab(t)
+	ctx := context.Background()
+	op := access.Local("lab")
+	comp, err := lb.svc.CreateComputer(ctx, op, CreateComputerRequest{DomainID: lb.domID, ParentDN: ou, Name: fmt.Sprintf("T18EN%d", time.Now().UnixNano()%1e6)})
+	if err != nil {
+		t.Fatalf("CreateComputer: %v", err)
+	}
+	if _, err := lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: lb.domID, DN: comp.DN, Password: secret.FromString("TouchAD-Lab-Machine1!Machine1!")}); err != nil {
+		t.Fatalf("ResetPassword(计算机): %v", err)
+	}
+	if _, err := lb.svc.SetEnabled(ctx, op, lb.domID, comp.DN, true, Expect{}); err != nil {
+		t.Fatalf("启用计算机: %v", err)
+	}
+	v, _ := lb.entryAttr(t, comp.DN, "userAccountControl")
+	n, _ := strconv.ParseUint(strings.Join(v, ""), 10, 32)
+	if uint32(n)&(uacDisabled|uacPasswdNotReq) != 0 {
+		t.Fatalf("启用后 UAC=%v 不应含 ACCOUNTDISABLE/PASSWD_NOTREQD", v)
+	}
+}

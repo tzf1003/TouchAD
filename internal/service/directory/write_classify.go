@@ -193,6 +193,10 @@ func classifyChanges(pre ldapx.Entry, changes []ldapx.Change, sensitive map[stri
 					r.add("新置位 "+d.zh, "Newly set "+d.en)
 				}
 			}
+			// 启用一个仍带 PASSWD_NOTREQD 的账户：可能得到可用空口令登录的启用账户（类型化的启用会先清除该位或拒绝）。
+			if oldV&uacDisabled != 0 && newV&uacDisabled == 0 && newV&uacPasswdNotReq != 0 && oldV&uacPasswdNotReq != 0 {
+				r.add("启用的账户仍带 PASSWD_NOTREQD：它可能没有口令，启用后可用空口令登录", "Enabling an account that still has PASSWD_NOTREQD: it may have no password and could sign in with an empty one")
+			}
 		case "member":
 			if isPrivileged(pre) {
 				r.add("修改特权组/受保护组的成员（会授予或收回管理权限）", "Changing membership of a privileged/protected group (grants or revokes administrative rights)")

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf16"
+
+	goldap "github.com/go-ldap/ldap/v3"
 
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
@@ -593,4 +596,61 @@ func TestRenameMoveOfCriticalSystemObjectIsHighRisk(t *testing.T) {
 	if err != nil || res.Risk != "high" || e.conf.n != 1 {
 		t.Fatalf("关键系统对象改名应是高风险: %+v %v confirms=%d", res, err, e.conf.n)
 	}
+}
+
+func TestEnableComputerAlsoClearsPasswdNotReqdAndRefusesWithoutPassword(t *testing.T) {
+	e := setup(t, 0)
+	e.writable(t)
+	mk := func(pls string) {
+		a := map[string][]string{"cn": {"pc9"}, "objectClass": {"top", "person", "organizationalPerson", "user", "computer"}, "userAccountControl": {"4130"}, // WORKSTATION_TRUST|PASSWD_NOTREQD|ACCOUNTDISABLE
+			"whenChanged": {"20260101000000.0Z"}, "uSNChanged": {"8"}}
+		if pls != "" {
+			a["pwdLastSet"] = []string{pls}
+		}
+		e.put(compDN, a)
+	}
+	mk("")
+	_, err := e.svc.SetEnabled(context.Background(), local, "d1", compDN, true, Expect{})
+	wantCode(t, err, CodePasswordRequired)
+	if len(e.writes()) != 0 || e.conf.n != 0 {
+		t.Fatalf("无口令的计算机账户不得启用: writes=%v confirms=%d", e.writes(), e.conf.n)
+	}
+	mk("133500000000000000")
+	if _, err := e.svc.SetEnabled(context.Background(), local, "d1", compDN, true, Expect{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.conn.changes[0][0]; got.Vals[0] != "4096" {
+		t.Fatalf("启用计算机应清除 ACCOUNTDISABLE 与 PASSWD_NOTREQD（4130→4096）: %+v", got)
+	}
+}
+
+func TestGenericEnableOfPasswdNotReqdAccountWarnsInConfirm(t *testing.T) {
+	pre := ldapx.Entry{DN: aliceDN, Attributes: map[string][]string{"objectClass": {"top", "person", "user"}, "userAccountControl": {"546"}}}
+	has := func(r WriteRisk, sub string) bool {
+		for _, x := range append(append([]string{}, r.Risks...), r.RisksEN...) {
+			if strings.Contains(x, sub) {
+				return true
+			}
+		}
+		return false
+	}
+	r := classifyChanges(pre, []ldapx.Change{{Op: ldapx.ModReplace, Attr: "userAccountControl", Vals: []string{"544"}}}, nil)
+	if !r.High || !has(r, "PASSWD_NOTREQD") {
+		t.Fatalf("启用仍带 PASSWD_NOTREQD 的账户应在风险里提示: %+v", r)
+	}
+	// 同时清掉该位（546→512）或只是禁用，不出这条提示。
+	for _, v := range []string{"512", "546"} {
+		if r := classifyChanges(pre, []ldapx.Change{{Op: ldapx.ModReplace, Attr: "userAccountControl", Vals: []string{v}}}, nil); has(r, "仍带 PASSWD_NOTREQD") {
+			t.Fatalf("UAC=%s 不应提示: %+v", v, r)
+		}
+	}
+}
+
+// Windows 对不合策略的口令回 53 + 0000052D（Samba 回 19）：两种都映射成口令策略错误；改密时的 00000056 是旧口令不对。
+func TestMapPasswordErrWindows52D(t *testing.T) {
+	win := goldap.NewError(goldap.LDAPResultUnwillingToPerform, errors.New("0000052D: SvcErr: DSID-031A12D2, problem 5003 (WILL_NOT_PERFORM), data 0"))
+	wantCode(t, mapPasswordErr(win, false), CodePasswordPolicy)
+	wantCode(t, mapPasswordErr(win, true), CodePasswordPolicy)
+	old := goldap.NewError(goldap.LDAPResultConstraintViolation, errors.New("00000056: AtrErr: DSID-03190F80, #1: 0: 00000056: DSID-03190F80, problem 1005 (CONSTRAINT_ATT_TYPE), data 0, Att 9005a (unicodePwd)"))
+	wantCode(t, mapPasswordErr(old, true), CodePasswordWrongOld)
 }

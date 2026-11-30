@@ -140,14 +140,14 @@ func (s *Service) UpdateObject(ctx context.Context, actor access.Actor, in Updat
 
 // SetEnabled 启用或禁用用户/计算机账户（改 userAccountControl 的 ACCOUNTDISABLE 位；该属性属于高风险属性，须原生确认）。
 //
-// 启用用户时：账户没有设置过口令（pwdLastSet 为 0 或缺失）且带 PASSWD_NOTREQD 时拒绝（否则会得到可用空口令登录的启用账户），
+// 启用用户/计算机账户时：账户没有设置过口令（pwdLastSet 为 0 或缺失）且带 PASSWD_NOTREQD 时拒绝（否则会得到可用空口令登录的启用账户），
 // 提示先重置口令；账户有口令而仍带 PASSWD_NOTREQD 时，启用的同一次写入里一并清除该位。
 func (s *Service) SetEnabled(ctx context.Context, actor access.Actor, domainID, dn string, enabled bool, expect Expect) (WriteResult, error) {
 	dn, err := s.needTarget(domainID, dn)
 	if err != nil {
 		return WriteResult{}, err
 	}
-	pre, kind, err := s.typedTarget(ctx, actor, domainID, dn, []string{"pwdLastSet"}, KindUser, KindComputer)
+	pre, _, err := s.typedTarget(ctx, actor, domainID, dn, []string{"pwdLastSet"}, KindUser, KindComputer)
 	if err != nil {
 		return WriteResult{}, err
 	}
@@ -158,7 +158,7 @@ func (s *Service) SetEnabled(ctx context.Context, actor access.Actor, domainID, 
 	nu := uac
 	if enabled {
 		nu &^= uacDisabled
-		if kind == KindUser && uac&uacPasswdNotReq != 0 {
+		if uac&uacPasswdNotReq != 0 {
 			if !pwdSet(pre) {
 				return WriteResult{}, errs.New(CodePasswordRequired, "该账户还没有设置口令（且允许空口令），不能直接启用").
 					WithHint("请先在用户详情里重置口令，再启用账户")

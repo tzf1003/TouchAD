@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/secret"
@@ -432,4 +433,47 @@ func TestWinlabCertPin(t *testing.T) {
 	if p.binds.Load() != 0 || p.exts.Load() != 1 {
 		t.Fatalf("StartTLS pin 不符：binds=%d exts=%d（期望 0 / 1）", p.binds.Load(), p.exts.Load())
 	}
+}
+
+// 不合域口令策略的 unicodePwd：Windows 回 53（unwilling）+ 0000052D，Samba 回 19（constraint）；
+// 服务层 mapPasswordErr 两种都映射成口令策略错误。这里确认真实 Windows 域控上的返回形态（需要管理员账户；不进 CI）。
+func TestWinlabPasswordPolicyViolationReturns52D(t *testing.T) {
+	e := requireWinlab(t)
+	if e.adminUser == "" || e.adminPass == "" {
+		t.Skip("需要 TOUCHAD_WINLAB_ADMIN_USER / TOUCHAD_WINLAB_ADMIN_PASSWORD")
+	}
+	adm := Auth{Kind: AuthSimple, Username: e.adminUser + "@" + e.domain, Password: secret.FromString(e.adminPass)}
+	c, err := wlDial(t, e.ep(TransportLDAPS, 636, true), adm)
+	if err != nil {
+		t.Fatalf("管理员 LDAPS 绑定失败：%v", err)
+	}
+	ctx := context.Background()
+	sam := "t18p" + strconv.FormatInt(time.Now().UnixNano()%1e9, 10)
+	dn := "CN=" + sam + ",OU=Users,OU=Corp," + e.baseDN
+	if err := c.Add(ctx, dn, []NewAttr{{Name: "objectClass", Vals: []string{"top", "person", "organizationalPerson", "user"}},
+		{Name: "sAMAccountName", Vals: []string{sam}}, {Name: "userAccountControl", Vals: []string{"514"}}}); err != nil {
+		t.Fatalf("新建临时用户失败：%v", err)
+	}
+	t.Cleanup(func() { _ = c.Delete(context.Background(), dn) })
+	// 过短、不满足复杂度的口令：AD 拒绝。
+	short := utf16LEQuoted("a1!")
+	err = c.Modify(ctx, dn, []Change{{Op: ModReplace, Attr: "unicodePwd", Vals: []string{short}}})
+	if err == nil {
+		t.Fatal("不合策略的口令应被拒绝")
+	}
+	if k := ResultKind(err); k != "unwilling" && k != "constraint" {
+		t.Fatalf("应是 unwilling/constraint，实际 %q: %v", k, err)
+	}
+	if !strings.Contains(strings.ToUpper(err.Error()), "0000052D") {
+		t.Fatalf("Windows 应带 0000052D（口令不满足策略）: %v", err)
+	}
+}
+
+func utf16LEQuoted(pw string) string {
+	u := utf16.Encode([]rune(`"` + pw + `"`))
+	b := make([]byte, 0, len(u)*2)
+	for _, r := range u {
+		b = append(b, byte(r), byte(r>>8))
+	}
+	return string(b)
 }
