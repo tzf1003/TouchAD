@@ -119,6 +119,11 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 			c.Close()
 			e := classifyGSSAPI(berr, auth.Realm)
 			report.Report(diag.Fail(e.Stage, time.Since(start), e))
+			if e.Stage != diag.StageBind {
+				// 取服务票据（TGS）在 kerberos 阶段失败：前面的 kerberos 记录是 TGT 成功，这里是服务票据失败；
+				// bind 阶段没有发出任何 SASL 请求，如实标为跳过，避免阶段列表缺一环。
+				report.Report(diag.Skipped(diag.StageBind, "未取得服务票据，未发送 GSSAPI 绑定"))
+			}
 			return nil, e
 		}
 		report.Report(diag.OK(diag.StageBind, time.Since(start), "已用 Kerberos（GSSAPI）绑定"))
@@ -180,14 +185,15 @@ func validate(ep Endpoint, auth Auth) *diag.Error {
 	return nil
 }
 
-// classifyGSSAPI 区分 GSSAPI 绑定失败的来源：取服务票据时 KDC 的错误（如 SPN 未知）属于 kerberos 阶段，
-// 要走 kerb.Classify；其余（服务器对 SASL 绑定的 LDAP 结果码）仍按 bind 阶段分类。
+// classifyGSSAPI 区分 GSSAPI 绑定失败的来源：go-ldap 返回 *goldap.Error 说明请求已到服务器（SASL 绑定的 LDAP 结果码，
+// 按 bind 阶段分类）；其余错误来自 gokrb5 取服务票据（TGS）等客户端侧步骤（SPN 未知、时钟偏差、KDC 不可达、加密类型…），
+// 属于 kerberos 阶段，交给 kerb.Classify（识别不了的落到 ldap.kerberos.failed）。
 func classifyGSSAPI(err error, realm string) *diag.Error {
 	var le *goldap.Error
-	if !errors.As(err, &le) && strings.Contains(err.Error(), "KDC_ERR_S_PRINCIPAL_UNKNOWN") {
-		return kerb.Classify(err, realm)
+	if errors.As(err, &le) {
+		return classifyBind(err)
 	}
-	return classifyBind(err)
+	return kerb.Classify(err, realm)
 }
 
 func asDiag(err error, stage diag.Stage) *diag.Error {

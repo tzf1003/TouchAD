@@ -342,9 +342,18 @@ func TestLabKerberosUnknownSPN(t *testing.T) {
 	if got := code(err); got != "ldap.kerberos.service_principal_unknown" {
 		t.Fatalf("得到 %s（阶段 %+v）", got, stages)
 	}
+	// 阶段列表要闭合：kerberos 阶段给出 TGT 成功与服务票据失败，bind 阶段如实标为跳过（未发送 SASL 请求）。
+	var krbFailed, bindSkipped bool
+	for _, st := range stages {
+		krbFailed = krbFailed || (st.Stage == diag.StageKerberos && st.Status == diag.StatusFailed)
+		bindSkipped = bindSkipped || (st.Stage == diag.StageBind && st.Status == diag.StatusSkipped)
+	}
+	if !krbFailed || !bindSkipped {
+		t.Fatalf("阶段列表应含 kerberos 失败与 bind 跳过: %+v", stages)
+	}
 }
 
-// KDC 不可达、域名写错：Kerberos 阶段错误码，且不泄露口令。
+// KDC 不可达（KDC 指向无人监听的端口）：Kerberos 阶段错误码 ldap.kerberos.kdc_unreachable。
 func TestLabKerberosKDCUnreachable(t *testing.T) {
 	d := strictDC
 	requireLab(t, d)

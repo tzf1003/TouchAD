@@ -293,6 +293,28 @@ func TestClassifyBind(t *testing.T) {
 	}
 }
 
+// GSSAPI 绑定失败：go-ldap 的 *Error 属于 bind 阶段；其余（gokrb5 取服务票据等客户端侧步骤）属于 kerberos 阶段。
+func TestClassifyGSSAPI(t *testing.T) {
+	cases := []struct {
+		err   error
+		code  string
+		stage diag.Stage
+	}{
+		{errors.New("TGS Exchange Error: KDC_ERR_S_PRINCIPAL_UNKNOWN"), "ldap.kerberos.service_principal_unknown", diag.StageKerberos},
+		{errors.New("KRB_AP_ERR_SKEW: clock skew too great"), "ldap.kerberos.clock_skew", diag.StageKerberos},
+		{errors.New("communicating with KDC: i/o timeout"), "ldap.kerberos.kdc_unreachable", diag.StageKerberos},
+		{errors.New("something unexpected"), "ldap.kerberos.failed", diag.StageKerberos},
+		{newLDAPErrForTest(8, "00002028: LdapErr: DSID-0C090259, comment: The server requires binds to turn on integrity checking"), "ldap.bind.strong_auth_required", diag.StageBind},
+		{newLDAPErrForTest(49, "... AcceptSecurityContext error, data 52e, v4563"), "ldap.bind.invalid_credentials", diag.StageBind},
+	}
+	for _, c := range cases {
+		got := classifyGSSAPI(c.err, "LAB.TOUCHAD.TEST")
+		if got.Code != c.code || got.Stage != c.stage {
+			t.Errorf("%v → %s/%s，期望 %s/%s", c.err, got.Stage, got.Code, c.stage, c.code)
+		}
+	}
+}
+
 func TestRejectPlainUnicodePwd(t *testing.T) {
 	if RejectPlainUnicodePwd(false, []string{"cn", "UnicodePwd"}) == nil {
 		t.Fatal("明文连接上改 unicodePwd 应被拒绝")
