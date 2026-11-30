@@ -119,3 +119,17 @@ func TestSensitiveAttributesCoverArchitectureList(t *testing.T) {
 		t.Error("普通属性不应被遮蔽")
 	}
 }
+
+// credential_id 是引用而非秘密：审计排障需要看到域引用的是哪条凭据。
+func TestCredentialIDNotMasked(t *testing.T) {
+	for _, k := range []string{"credential_id", "credentialId", "credential-id"} {
+		if IsSensitiveKey(k) {
+			t.Errorf("%s 不应被遮蔽", k)
+		}
+	}
+	for _, k := range []string{"credential", "credentials", "credential_secret", "credentialPassword"} {
+		if !IsSensitiveKey(k) {
+			t.Errorf("%s 应被遮蔽", k)
+		}
+	}
+}

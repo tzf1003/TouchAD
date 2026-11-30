@@ -37,9 +37,9 @@ func (a Actor) Kind() string {
 	switch {
 	case a == System:
 		return "system"
-	case strings.HasPrefix(string(a), "local:") && len(a) > len("local:"):
+	case strings.HasPrefix(string(a), "local:") && actorName.MatchString(string(a)[len("local:"):]):
 		return "local"
-	case strings.HasPrefix(string(a), "mcp:") && len(a) > len("mcp:"):
+	case strings.HasPrefix(string(a), "mcp:") && actorName.MatchString(string(a)[len("mcp:"):]):
 		return "mcp"
 	}
 	return ""

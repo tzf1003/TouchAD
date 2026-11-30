@@ -37,7 +37,8 @@ type ActionSpec struct {
 	// Target 为 true 表示改变目标环境（目录、远程设备）；域级只读只约束 Target 动作，
 	// 否则「关闭某域的只读」这类配置操作自己会被自己锁死。
 	Target bool
-	// ExemptGlobalReadOnly 不受全局只读约束（仅 access.set_read_only：否则一旦开启就无法关闭）。
+	// ExemptGlobalReadOnly 不受全局只读约束：开关只读自身（否则一旦开启就无法关闭），
+	// 以及只改本机界面偏好的 settings.update（切换语言/主题不应要求先开写模式；照样写审计）。
 	ExemptGlobalReadOnly bool
 	MinRisk              Risk
 	// AuditAllowed：允许时是否写审计。纯读取（列表/查询）为 false 以免淹没审计；拒绝一律写审计。
@@ -59,7 +60,9 @@ const (
 	ActSettingsUpdate   = "settings.update"
 	ActAuditRead        = "audit.read"
 	ActAuditVerify      = "audit.verify"
-	ActSetReadOnly      = "access.set_read_only"
+	// 只读开关拆成两个动作，风险等级由注册表决定，而不是由调用方传入（调用方漏传就会绕过原生确认）。
+	ActEnableReadOnly  = "access.enable_read_only"  // 收紧：低风险
+	ActDisableReadOnly = "access.disable_read_only" // 放开：高风险，须原生确认
 )
 
 // DefaultActions 是 P1 的动作注册表。
@@ -75,10 +78,11 @@ func DefaultActions() map[string]ActionSpec {
 		ActCredentialUpdate: {Write: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActCredentialDelete: {Write: true, MinRisk: RiskMedium, AuditAllowed: true},
 		ActSettingsRead:     {MinRisk: RiskLow},
-		ActSettingsUpdate:   {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActAuditRead:        {MinRisk: RiskLow},
-		ActAuditVerify:      {MinRisk: RiskLow, AuditAllowed: true},
-		// 关闭只读由调用方把 Risk 设为 high（开启只读是收紧，低风险）。
-		ActSetReadOnly: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		// 白名单只含界面偏好（internal/service/settings），不含任何安全开关，故不受全局只读约束。
+		ActSettingsUpdate:  {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActAuditRead:       {MinRisk: RiskLow},
+		ActAuditVerify:     {MinRisk: RiskLow, AuditAllowed: true},
+		ActEnableReadOnly:  {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDisableReadOnly: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskHigh, AuditAllowed: true},
 	}
 }

@@ -74,9 +74,9 @@ func TestCannotBypassReadOnlyThroughSet(t *testing.T) {
 	if string(raw) != "true" {
 		t.Fatalf("只读被改动: %s", raw)
 	}
-	// 只读开启时，白名单键的写入也被拒。
-	if err := s.Set(ctx, op, KeyTheme, json.RawMessage(`"dark"`)); !errors.Is(err, access.ErrDenied) {
-		t.Fatalf("只读下应拒绝: %v", err)
+	// 白名单只含界面偏好：全局只读下仍可切换主题（照样写审计），不必先开写模式。
+	if err := s.Set(ctx, op, KeyTheme, json.RawMessage(`"dark"`)); err != nil {
+		t.Fatalf("只读下界面偏好应可写: %v", err)
 	}
 }
 

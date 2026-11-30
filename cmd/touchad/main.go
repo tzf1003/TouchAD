@@ -16,6 +16,7 @@ import (
 
 	"github.com/tzf1003/touchad/internal/app"
 	"github.com/tzf1003/touchad/internal/platform"
+	"github.com/tzf1003/touchad/internal/redact"
 )
 
 // selfcheck 供 CI 断言发布产物不是开发构建（开发构建信任回环地址上任意端口的页面，ARCHITECTURE.md §2.2）：
@@ -36,12 +37,15 @@ func main() {
 		return
 	}
 	mygo.App.SetName("TouchAD")
+	// 所有 slog 输出先经脱敏 Handler（ARCHITECTURE.md §8.3）：以后直接 slog.Info(... "password", x) 也不会原样落盘。
+	logger := slog.New(redact.NewHandler(slog.Default().Handler()))
+	slog.SetDefault(logger)
 
 	var win atomic.Pointer[mygo.Window] // 对话框在其它 goroutine 读取父窗口
 	a := app.New(platform.Env{}, app.Deps{
 		KeyStore:  platform.KeyStore{},
 		Confirmer: platform.NativeConfirmer{Parent: win.Load},
-	}, slog.Default())
+	}, logger)
 	mygo.Bind(a.Bindings()...)
 
 	mygo.App.WhenReady(func() {

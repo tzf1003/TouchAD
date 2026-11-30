@@ -1,6 +1,6 @@
 // Package settings 是通用设置服务。只允许白名单键，并且逐键校验取值。
 //
-// 全局只读开关（access.read_only）刻意不在白名单内：关闭只读必须经 Guard 的高风险路径
+// 全局只读开关（sec.read_only，即 access.SettingReadOnly）刻意不在白名单内：关闭只读必须经 Guard 的高风险路径
 // （internal/service/security），不能借通用 Set 绕过（PR #50 评审）。
 package settings
 

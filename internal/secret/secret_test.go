@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // memKeyStore 仅用于测试。
@@ -162,5 +163,76 @@ func TestMasterKeyCreatedOnce(t *testing.T) {
 	_, _ = v.Seal("b", FromString("2"))
 	if !bytes.Equal(k1, m.keys[CurrentKeyVersion]) || len(k1) != MasterKeySize {
 		t.Fatal("主密钥应只生成一次且为 32 字节")
+	}
+}
+
+// slowKeyStore 让 Get/Put 之间留出窗口，复现「首次并发 Seal 各写一把主密钥」。
+type slowKeyStore struct{ *memKeyStore }
+
+func (s slowKeyStore) Get(v int) ([]byte, error) {
+	k, err := s.memKeyStore.Get(v)
+	time.Sleep(5 * time.Millisecond)
+	return k, err
+}
+
+func (s slowKeyStore) Put(v int, k []byte) error {
+	time.Sleep(5 * time.Millisecond)
+	return s.memKeyStore.Put(v, k)
+}
+
+// 同一 Vault 上首次并发 Seal：必须只生成一把主密钥，所有密文都能解开。
+func TestConcurrentFirstSeal(t *testing.T) {
+	v := NewVault(slowKeyStore{newMem()})
+	const n = 16
+	sealed := make([]Sealed, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, err := v.Seal(fmt.Sprintf("c%d", i), FromString(fmt.Sprintf("pw-%d", i)))
+			if err != nil {
+				t.Errorf("seal %d: %v", i, err)
+				return
+			}
+			sealed[i] = s
+		}()
+	}
+	wg.Wait()
+	for i := range n {
+		pt, err := v.Open(fmt.Sprintf("c%d", i), sealed[i])
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		if got := string(pt.Reveal()); got != fmt.Sprintf("pw-%d", i) {
+			t.Fatalf("open %d = %q", i, got)
+		}
+		pt.Zero()
+	}
+}
+
+// 两个 Vault 共用一个钥匙串（模拟多个进程同时首次启动）：Put 后读回，所有人最终用同一把密钥。
+func TestFirstSealTwoVaultsShareKey(t *testing.T) {
+	ks := slowKeyStore{newMem()}
+	a, b := NewVault(ks), NewVault(ks)
+	var sa, sb Sealed
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); sa, _ = a.Seal("ca", FromString("pa")) }()
+	go func() { defer wg.Done(); sb, _ = b.Seal("cb", FromString("pb")) }()
+	wg.Wait()
+	// 读回以钥匙串里最终保存的那把为准：至少最后写入者的密文可解；且之后再 Seal 的都可解。
+	final := NewVault(ks)
+	s3, err := final.Seal("cc", FromString("pc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := final.Open("cc", s3); err != nil {
+		t.Fatalf("后续密文无法解开: %v", err)
+	}
+	okA := func() bool { _, err := final.Open("ca", sa); return err == nil }()
+	okB := func() bool { _, err := final.Open("cb", sb); return err == nil }()
+	if !okA && !okB {
+		t.Fatal("两个并发首次 Seal 的密文都无法解开")
 	}
 }

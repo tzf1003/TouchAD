@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 )
 
 // MasterKeySize 是主密钥长度（AES-256）。
@@ -43,7 +44,12 @@ type Sealed struct {
 }
 
 // Vault 用 KeyStore 里的主密钥对凭据做 AES-256-GCM 加解密。
-type Vault struct{ ks KeyStore }
+type Vault struct {
+	ks KeyStore
+	// mu 把「读取 → 不存在 → 生成 → 保存」串行化：否则首次并发 Seal 会各写一把主密钥，
+	// 先加密的凭据随后再也解不开。
+	mu sync.Mutex
+}
 
 // NewVault 构造 Vault。
 func NewVault(ks KeyStore) *Vault { return &Vault{ks: ks} }
@@ -58,6 +64,8 @@ func aad(credentialID string, keyVersion int) []byte {
 
 // masterKey 取得主密钥；create=true 且尚无主密钥时生成并保存。
 func (v *Vault) masterKey(version int, create bool) ([]byte, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	k, err := v.ks.Get(version)
 	if err == nil {
 		if len(k) != MasterKeySize {
@@ -74,6 +82,16 @@ func (v *Vault) masterKey(version int, create bool) ([]byte, error) {
 	}
 	if err := v.ks.Put(version, k); err != nil {
 		return nil, err
+	}
+	zero(k)
+	// 以钥匙串里实际存的那把为准：多个进程同时首次启动时，后写入者覆盖先写入者，
+	// 读回才能与之后所有读取者一致。
+	k, err = v.ks.Get(version)
+	if err != nil {
+		return nil, err
+	}
+	if len(k) != MasterKeySize {
+		return nil, fmt.Errorf("secret: 主密钥长度异常（%d 字节）", len(k))
 	}
 	return k, nil
 }

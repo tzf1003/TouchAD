@@ -440,3 +440,25 @@ func TestOutcomeCarriesErrorCodeAndDuration(t *testing.T) {
 		t.Fatal("没有结果记录")
 	}
 }
+
+// Actor 名字部分须与 Local/MCP 构造函数的规则一致（无空白、无冒号）。
+func TestActorKindValidatesName(t *testing.T) {
+	for a, want := range map[Actor]string{
+		Local("alice"): "local", MCP("claude"): "mcp", System: "system",
+		"local:a b": "", "local:x:y": "", "local:": "", "mcp:a b": "", "mcp:": "", "other:x": "",
+	} {
+		if got := a.Kind(); got != want {
+			t.Errorf("Actor(%q).Kind() = %q, want %q", string(a), got, want)
+		}
+	}
+}
+
+// 关闭只读的风险等级由注册表决定：即便调用方什么都不传，注册表也把它抬到 high。
+func TestRegistryDecidesDisableReadOnlyRisk(t *testing.T) {
+	if got := DefaultActions()[ActDisableReadOnly].MinRisk; got != RiskHigh {
+		t.Fatalf("access.disable_read_only 的 MinRisk = %q, want high", got)
+	}
+	if got := DefaultActions()[ActEnableReadOnly].MinRisk; got != RiskLow {
+		t.Fatalf("access.enable_read_only 的 MinRisk = %q, want low", got)
+	}
+}

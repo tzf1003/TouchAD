@@ -330,13 +330,12 @@ func (g *Guard) GlobalReadOnly(ctx context.Context) (bool, error) {
 
 // SetReadOnly 设置全局只读。开启（收紧）为低风险；关闭为高风险，须经 Guard、原生确认并写审计。
 func (g *Guard) SetReadOnly(ctx context.Context, actor Actor, enabled bool) error {
-	risk := RiskLow
-	summary := "开启全局只读模式"
+	action, summary := ActEnableReadOnly, "开启全局只读模式"
 	if !enabled {
-		risk = RiskHigh
-		summary = "关闭全局只读模式（之后写类操作将被允许）"
+		action, summary = ActDisableReadOnly, "关闭全局只读模式（之后写类操作将被允许）"
 	}
-	gr, err := g.Check(ctx, Request{Actor: actor, Action: ActSetReadOnly, Risk: risk, Summary: summary,
+	// 风险等级由动作注册表决定（关闭 = high），不依赖调用方传入。
+	gr, err := g.Check(ctx, Request{Actor: actor, Action: action, Summary: summary,
 		TargetType: "setting", TargetID: SettingReadOnly, Detail: map[string]any{"enabled": enabled}})
 	if err != nil {
 		return err

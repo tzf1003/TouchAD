@@ -52,6 +52,10 @@ func IsSensitiveAttribute(name string) bool {
 func IsSensitiveKey(key string) bool {
 	k := strings.ToLower(key)
 	k = strings.NewReplacer("-", "", "_", "", ".", "", " ", "").Replace(k)
+	// credential_id / credentialId 只是对凭据记录的引用（审计排障要靠它），不是秘密。
+	if k == "credentialid" || k == "credentialids" {
+		return false
+	}
 	for _, p := range sensitiveKeyParts {
 		if strings.Contains(k, p) {
 			return true

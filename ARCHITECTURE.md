@@ -247,7 +247,7 @@ TouchAD/
 | `projects` | 项目/演练范围（隔离单元；P1 仅有默认项目，P5 完整启用） | id, name, description, created_at |
 | `credentials` | 凭据（仅密文） | id, project_id, name, kind(`password`/`kerberos_keytab`/`ssh_key`…), username, realm, ciphertext, nonce, key_version, created_at, updated_at |
 | `domains` | 域连接 | id, project_id, name, dns_name, base_dn, netbios_name, servers(json：`[{host, addr?}]`), port, transport(`ldap`/`ldaps`/`starttls`), use_gc, auth_type(`simple`/`kerberos`), credential_id, realm, kdcs(json), tls_ca_pem, tls_skip_verify, allow_plaintext_bind, read_only, timeout_sec, naming_contexts(json), last_test_at, last_test_status, last_test_error, created_at, updated_at |
-| `audit_logs` | 审计日志（只追加） | id, ts, request_id, phase(`decision`/`outcome`), actor, project_id, action, target_type, target_id, domain_id, result(判定：`allowed`/`denied`；结果：`ok`/`error`/`cancelled`), risk, detail(json，已脱敏), prev_hash, hash |
+| `audit_logs` | 审计日志（只追加） | id, seq（哈希链序号，只增；`Verify` 用它定位断点、发现被删记录）, ts, request_id, phase(`decision`/`outcome`), actor, project_id, action, target_type, target_id, domain_id, result(判定：`allowed`/`denied`；结果：`ok`/`error`/`cancelled`), risk, detail(json，已脱敏), prev_hash, hash |
 
 `credentials.ciphertext` 只存信封加密后的密文；`domains.transport=ldap`（明文）只有在 `allow_plaintext_bind` 为真时才能用于带凭据的绑定（§6.2）；`audit_logs` 每个受 Guard 保护的动作有判定与结果两条记录，以 `request_id` 关联（§8.3）；`audit_logs` 以哈希链（`hash = SHA256(prev_hash ‖ 规范化记录)`）使篡改可被发现（本机只能做到「可检测」，不能「不可篡改」，见 §8.1）。
 
