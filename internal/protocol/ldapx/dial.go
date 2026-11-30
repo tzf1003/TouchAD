@@ -12,6 +12,7 @@ import (
 
 	goldap "github.com/go-ldap/ldap/v3"
 	"github.com/go-ldap/ldap/v3/gssapi"
+	krbclient "github.com/jcmturner/gokrb5/v8/client"
 	gokrbflags "github.com/jcmturner/gokrb5/v8/iana/flags"
 
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
@@ -116,8 +117,7 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 		}
 		c.krb = sess
 		start := time.Now()
-		gc := newMutualGSSClient(&gssapi.Client{Client: sess.Client})
-		if berr := lc.GSSAPIBind(gc, "ldap/"+ep.Host, ""); berr != nil {
+		if berr := gssapiBind(lc, sess.Client, "ldap/"+ep.Host); berr != nil {
 			c.Close()
 			e := classifyGSSAPI(berr, auth.Realm)
 			report.Report(diag.Fail(e.Stage, time.Since(start), e))
@@ -287,6 +287,16 @@ func (d NetDialer) FetchCert(ctx context.Context, ep Endpoint) (certpin.Info, er
 		return certpin.Info{}, diag.New(diag.StageTLS, "ldap.tls.no_certificate", "服务器没有出示证书", "", false, certpin.ErrNoPeerCertificate)
 	}
 	return info, nil
+}
+
+// gssapiBinder 是 goldap.Conn 里 GSSAPI 绑定的那一个方法，便于测试确认 Dial 用的是 mutualGSSClient 包装。
+type gssapiBinder interface {
+	GSSAPIBind(client goldap.GSSAPIClient, servicePrincipal, authzid string) error
+}
+
+// gssapiBind 是 Dial 发起 GSSAPI 绑定的唯一入口：一律经 mutualGSSClient 包装，不直接把 gssapi.Client 交给 go-ldap。
+func gssapiBind(lc gssapiBinder, kc *krbclient.Client, spn string) error {
+	return lc.GSSAPIBind(newMutualGSSClient(&gssapi.Client{Client: kc}), spn, "")
 }
 
 // mutualGSSClient 在 AP-REQ 里置 mutual-required 位。go-ldap 的 gssapi.Client 在 GSS 上下文标志里声明了 Mutual，

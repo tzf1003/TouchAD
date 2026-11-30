@@ -81,8 +81,16 @@ preflight() {
 MARKER=$WINLAB_HOME/.touchad-winlab   # 「这是 winlab 创建的目录」的标记；down 只删有标记的目录
 
 ensure_dirs() {
+  # 标记文件只在「新建」或「空」目录里写：往一个已有内容的目录里补标记，等于给任意目录（如 WINLAB_HOME 设错成别的项目）
+  # 盖上「可被 down 删除」的章。已有内容又没标记的目录一律拒绝，需要的话请手动确认后自行 touch。
+  if [ ! -f "$MARKER" ]; then
+    if [ -d "$WINLAB_HOME" ] && [ -n "$(ls -A "$WINLAB_HOME" 2>/dev/null)" ]; then
+      die "$WINLAB_HOME 已有内容但没有 winlab 标记文件（.touchad-winlab），不像是本脚本创建的目录；换一个空目录（WINLAB_HOME），或确认无误后手动 touch $MARKER"
+    fi
+    mkdir -p "$WINLAB_HOME"
+    echo "touchad winlab (#51)：./winlab.sh down 只会清理带本标记的目录" > "$MARKER"
+  fi
   mkdir -p "$D_ISO" "$D_DISK" "$D_CFG" "$D_LOG" "$D_SEC" "$D_OUT"
-  [ -f "$MARKER" ] || echo "touchad winlab (#51)：./winlab.sh down 只会清理带本标记的目录" > "$MARKER"
   # setup-host 给 $WINLAB_HOME 设了 libvirt-qemu 的默认 ACL（新文件会继承它，且盖过 umask）。
   # 口令与私钥不能继承它（ssh 会因 mask 位拒绝私钥）；配置目录里的暂存文件含口令，同样不继承，
   # libvirt-qemu 只对其中的配置光盘文件另授 r（见 grant_qemu）。
@@ -97,7 +105,8 @@ ensure_dirs() {
 # 给 libvirt-qemu 单独授权某个文件（权限 perm 形如 r / rw），同时保证属主自己仍可读写。
 grant_qemu() { # file perm
   chmod 600 "$1"
-  setfacl -m "u:libvirt-qemu:$2,u:$(id -un):rw" "$1" 2>/dev/null || chmod 660 "$1"
+  # setfacl 失败就报错，不退回放宽组权限的 chmod 660（组里可能有别的用户）。
+  setfacl -m "u:libvirt-qemu:$2,u:$(id -un):rw" "$1" || die "setfacl 授权失败：$1（需要 acl 包与支持 ACL 的文件系统，先运行 ./winlab.sh setup-host）"
 }
 
 # 含口令的暂存文件与配置光盘：无论成功、失败还是 Ctrl-C，退出时都删除（口令只留在 secrets 里和客机内部）。

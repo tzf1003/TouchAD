@@ -362,6 +362,31 @@ func (r *recordingGSS) NegotiateSaslAuth(in []byte, _ string) ([]byte, error) {
 func (r *recordingGSS) DeleteSecContext() error { r.deleted = true; return nil }
 
 // Windows 要求 AP-REQ 的 mutual-required 位与 GSS 标志一致；两个入口都必须带上它，调用方自带的选项要保留。
+// fakeBinder 记录 gssapiBind 交给 go-ldap 的 GSSAPIClient 是什么类型。
+type fakeBinder struct {
+	got        goldap.GSSAPIClient
+	spn, authz string
+}
+
+func (f *fakeBinder) GSSAPIBind(c goldap.GSSAPIClient, spn, authz string) error {
+	f.got, f.spn, f.authz = c, spn, authz
+	return nil
+}
+
+// Dial 的 Kerberos 路径经 gssapiBind 绑定：交给 go-ldap 的必须是 mutualGSSClient，而不是裸的 gssapi.Client。
+func TestGSSAPIBindUsesMutualWrapper(t *testing.T) {
+	fb := &fakeBinder{}
+	if err := gssapiBind(fb, nil, "ldap/dc.win.touchad.test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fb.got.(*mutualGSSClient); !ok {
+		t.Fatalf("GSSAPIBind 收到 %T，应为 *mutualGSSClient", fb.got)
+	}
+	if fb.spn != "ldap/dc.win.touchad.test" || fb.authz != "" {
+		t.Errorf("spn/authzid 不对：%q %q", fb.spn, fb.authz)
+	}
+}
+
 func TestMutualGSSClientForcesMutualRequired(t *testing.T) {
 	inner := &recordingGSS{}
 	c := newMutualGSSClient(inner)
