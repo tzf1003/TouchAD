@@ -1,0 +1,51 @@
+# AGENTS.md：协作规范
+
+本文面向所有在本仓库工作的人类与 AI 线程。先读 [ARCHITECTURE.md](ARCHITECTURE.md)、[ROADMAP.md](ROADMAP.md)，再读 [HANDOFF.md](HANDOFF.md) 了解在飞状态。文档与 issue 一律使用中文。
+
+## 工作流
+
+1. **从 issue 开始**：每个改动对应一个 issue（目标 + 验收标准）。没有 issue 先建，并打上 `Phase/n`、`模块/*`、`状态/*`（以及由 Claude 执行时的 `执行/claude`）标签。
+2. **分支**：AI 线程使用 `claude/<简短英文主题>`，例如 `claude/phase1-store`。以最新的 `master`（或依赖的未合并分支）为基础。
+3. **草稿 PR**：开工后尽早开 **Draft PR**，描述中写 `Closes #<issue>`，说明改了什么、怎么验证（贴命令与输出摘要）、有哪些取舍。
+4. **标签流转**：开始实现 → `状态/进行中`；PR 开出后 → `状态/待评审`；卡住 → `状态/阻塞`；需要负责人决定 → `状态/等用户`；合并后 → `状态/完成`。
+5. **交叉评审**：PR 必须由**未参与该 PR 实现的线程**评审；评审评论里**注明被评审的 head SHA**（推送新提交后，之前的评审对新 SHA 不再有效，需要重新评审）。作者不得评审自己的 PR。
+6. **合并条件**：评审通过、无阻塞项、CI 全绿，才可 **squash 合并**。作者负责盯住检查并修复失败/评审意见；是否转 Ready 与由谁合并，遵从协调者的安排。
+7. **PR 要小**：一个 PR 解决一个主题（Phase 1 可拆 1–3 个 PR）；避免夹带无关重构。
+
+## 提交与 PR 规范
+
+- 提交信息简洁，用中文或英文均可，说明「为什么」。
+- **不要在提交信息、PR 标题或描述里写模型名称**。
+- **禁止提交密钥**：令牌、密码、私钥、真实域凭据、`.env`、导出的凭据库。测试口令只用 `deploy/samba-ad` 里公开的测试账号，且仅用于隔离实验环境。发现已提交的密钥，立即视为泄露：轮换并从历史清除。
+- 日志/错误/审计里不得出现明文凭据；新增敏感字段要加入 `internal/redact` 的规则与测试。
+
+## 工程约定
+
+- **真实连接，不造假**：产品代码路径里不得返回 Mock/硬编码数据冒充真实结果。fake 只允许出现在 `_test.go`。前端在没有 Go 运行时的环境里应显示明确的错误态，而不是假数据。
+- **分层**：遵守 ARCHITECTURE.md §3 的依赖规则——`ipc`/`mcpserver` 只依赖 `service`；`protocol/*` 不依赖业务与存储；`mygo.*` 只出现在 `cmd/touchad` 与 `internal/platform`。
+- **写操作与远程操作**必须经 `access.Guard` 并写审计，即使当前只有单操作者。
+- **前端渲染约束（安全）**：来自目标环境的任何字符串（LDAP 属性、事件日志、命令输出、主机名……）一律按纯文本渲染；禁止 `dangerouslySetInnerHTML`；不在应用窗口加载第三方/用户提供的 HTML。原因：MyGo 允许应用自己的页面调用全部 Go 绑定，目标环境数据一旦成为脚本就等于控制本机服务。
+- **错误处理**：协议层返回带阶段与错误码的结构化错误；对用户展示可读诊断，原始错误经脱敏后记录。
+- **测试**：新增逻辑配单元测试；涉及协议的改动配对隔离 AD 实验环境的集成测试（`-tags integration`）；PR 里贴实测输出。不能实测的部分（如 Windows/macOS 实机行为）在 PR 里明说，靠 CI 产物验证。
+- **依赖**：新增第三方依赖需在 PR 里说明理由与许可证；MyGo 版本固定，升级单独 PR。
+- **生成物**：`frontend/src/mygo.ts` 由 `mygo generate` 生成并提交，改动 Go 绑定后需重新生成；CI 会检查生成物是否最新。
+
+## 常用命令
+
+```sh
+go vet ./... && go test ./...                      # Go 检查与单测
+cd frontend && bun install && bun run lint && bun run typecheck && bun run build
+bun run dev                                         # 开发运行（热重载）
+bun run build                                       # 构建应用产物（当前平台）
+
+# 隔离 AD 实验环境集成测试
+docker compose -f deploy/samba-ad/compose.yaml up -d --wait
+go test -tags integration ./internal/protocol/... ./internal/service/...
+docker compose -f deploy/samba-ad/compose.yaml down -v
+```
+
+（以上以实际仓库脚本为准；脚本变更时同步更新本节。）
+
+## 在飞状态与交接
+
+长任务或线程切换前，更新 [HANDOFF.md](HANDOFF.md)：当前分支、PR、已完成/未完成、已知问题、下一步。HANDOFF 是快照，合并后及时清理已完成项。
