@@ -607,7 +607,14 @@ func (s *Service) AddEntry(ctx context.Context, actor access.Actor, in AddReques
 	}
 	s.ensureConfidential(ctx, actor, in.DomainID)
 	sens := s.sensMap(in.DomainID, names)
-	risk := classifyChanges(ldapx.Entry{}, changes, sens)
+	// 新建对象必带 objectClass，它本身不构成风险（对已有对象改 objectClass 才是）；其余属性照常评估。
+	var riskChanges []ldapx.Change
+	for _, c := range changes {
+		if !strings.EqualFold(c.Attr, "objectClass") {
+			riskChanges = append(riskChanges, c)
+		}
+	}
+	risk := classifyChanges(ldapx.Entry{}, riskChanges, sens)
 	risk.merge(s.location(in.DomainID, dn))
 	for _, oc := range in.ObjectClasses {
 		if l := strings.ToLower(oc); l == "attributeschema" || l == "classschema" {

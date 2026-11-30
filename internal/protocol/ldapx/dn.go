@@ -53,17 +53,18 @@ func FirstRDN(dn string) (string, error) {
 }
 
 // JoinDN 把一个 RDN 接到父 DN 之下。rdn 必须是单个 RDN（不含未转义的逗号），否则返回错误。
+// 返回值保留调用方写的大小写与转义（不用解析器重新序列化，它会改写属性类型的大小写）。
 func JoinDN(rdn, parent string) (string, error) {
-	r, err := goldap.ParseDN(strings.TrimSpace(rdn))
+	rdn, parent = strings.TrimSpace(rdn), strings.TrimSpace(parent)
+	r, err := goldap.ParseDN(rdn)
 	if err != nil || len(r.RDNs) != 1 {
 		return "", fmt.Errorf("ldapx: RDN 无效，应为单个 RDN（如 CN=名称）")
 	}
-	if strings.TrimSpace(parent) == "" {
-		return r.String(), nil
+	if parent == "" {
+		return rdn, nil
 	}
-	p, err := goldap.ParseDN(strings.TrimSpace(parent))
-	if err != nil {
+	if _, err := goldap.ParseDN(parent); err != nil {
 		return "", fmt.Errorf("ldapx: 父 DN 无效: %w", err)
 	}
-	return (&goldap.DN{RDNs: append(r.RDNs, p.RDNs...)}).String(), nil
+	return rdn + "," + parent, nil
 }
