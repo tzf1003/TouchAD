@@ -379,7 +379,8 @@ func (s *Service) PinCertificate(ctx context.Context, actor access.Actor, id, ho
 	if gerr != nil {
 		return Info{}, gerr
 	}
-	s.changed(id) // pin 变了：池里按旧 pin 验证过的连接作废，下次读取按新 pin 重新握手
+	s.changed(id)               // pin 变了：池里按旧 pin 验证过的连接作废，下次读取按新 pin 重新握手
+	s.changedHost(ctx, sv.Host) // pin 跟主机走：同主机的其他域也一并作废
 	s.emit(fresh)
 	return toInfo(fresh), nil
 }
@@ -438,7 +439,8 @@ func (s *Service) UnpinCertificate(ctx context.Context, actor access.Actor, id, 
 	if gerr != nil {
 		return Info{}, gerr
 	}
-	s.changed(id) // pin 变了：池里按旧 pin 验证过的连接作废，下次读取按新 pin 重新握手
+	s.changed(id)            // pin 变了：池里按旧 pin 验证过的连接作废，下次读取按新 pin 重新握手
+	s.changedHost(ctx, host) // pin 跟主机走：同主机的其他域也一并作废
 	s.emit(fresh)
 	return toInfo(fresh), nil
 }

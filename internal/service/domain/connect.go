@@ -2,13 +2,18 @@ package domain
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
+	"github.com/tzf1003/touchad/internal/store"
 )
 
 // Opened 是 Open 建立的一条已认证连接。
@@ -29,7 +34,8 @@ type OpenError struct {
 func (e *OpenError) Error() string { return e.Err.Error() }
 func (e *OpenError) Unwrap() error { return e.Err }
 
-// Fingerprint 返回影响连接的配置指纹（域设置与所用凭据的更新时间）：任一变化都意味着池里的旧连接应当丢弃。
+// Fingerprint 返回影响连接的配置指纹（域设置、所用凭据的更新时间，以及适用于这些服务器主机的 pin 集合）：
+// 任一变化都意味着池里的旧连接应当丢弃。pin 跟主机走、跨域共享（§6.1）：另一个域改了同主机的 pin，这里的指纹也要变。
 func (s *Service) Fingerprint(ctx context.Context, domainID string) (string, error) {
 	d, err := s.load(ctx, domainID)
 	if err != nil {
@@ -43,7 +49,11 @@ func (s *Service) Fingerprint(ctx context.Context, domainID string) (string, err
 		}
 		fp += "|" + c.UpdatedAt.UTC().Format(time.RFC3339Nano)
 	}
-	return fp, nil
+	pins, err := s.savedPins(ctx, toInput(d))
+	if err != nil {
+		return "", err
+	}
+	return fp + "|pins:" + pinSignature(pins), nil
 }
 
 // Open 为目录读取建立一条到域的长连接：先过 Guard（动作 directory.connect，明文绑定与跳过证书校验的规则与连接测试一致），
@@ -56,7 +66,12 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 		return Opened{}, err
 	}
 	in := toInput(d)
-	gr, err := s.guard.Check(ctx, connectRequest(actor, access.ActDirectoryConnect, domainID, in, d.TLSPins, "连接目录 "+d.Name, "Connect to directory "+d.Name))
+	// pin 的范围与连接测试一致：所有已保存域里属于这些服务器主机的 pin（pin 跟主机走，不跟域走；§6.1）。
+	pins, err := s.savedPins(ctx, in)
+	if err != nil {
+		return Opened{}, err
+	}
+	gr, err := s.guard.Check(ctx, connectRequest(actor, access.ActDirectoryConnect, domainID, in, pins, "连接目录 "+d.Name, "Connect to directory "+d.Name))
 	if err != nil {
 		return Opened{}, err
 	}
@@ -79,7 +94,7 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 				last = r
 			}
 		}
-		ep := endpoint(in, sv, d.TLSPins)
+		ep := endpoint(in, sv, pins)
 		conn, derr := s.dialer.Dial(ctx, ep, plan.auth, report)
 		if derr != nil {
 			lastErr = &OpenError{Err: derr, Stage: last.Stage, Code: errCodeOf(derr)}
@@ -100,7 +115,7 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 		res = Opened{Conn: conn, Server: sv.Host, Secure: conn.Secure(), Root: root}
 		lastErr, pinErr = nil, nil
 		if peer, ok := ep.TLS.Observer.Peer(); ok {
-			refresh = refreshFor(pinsOfHost(d.TLSPins, sv.Host), sv.Host, peer)
+			refresh = refreshFor(pinsOfHost(pins, sv.Host), sv.Host, peer)
 		}
 		break
 	}
@@ -118,7 +133,7 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 		slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDirectoryConnect, "err", derr)
 	}
 	if refresh != nil {
-		s.refreshPin(ctx, actor, domainID, *refresh)
+		s.refreshPin(ctx, actor, *refresh)
 	}
 	if lastErr != nil {
 		return Opened{}, lastErr
@@ -140,6 +155,31 @@ func (s *Service) changed(id string) {
 	if s.onChange != nil {
 		s.onChange(id)
 	}
+}
+
+// changedHost 通知「服务器列表里含 host」的所有域：该主机的 pin 变了（pin 跨域共享），
+// 它们池里按旧 pin 验证过的连接要作废。指纹也会随 pin 集合变化，这里只是让回收立即发生而不必等下一次读取。
+func (s *Service) changedHost(ctx context.Context, host string) {
+	ds, err := s.st.Domains().List(ctx, store.DefaultProjectID)
+	if err != nil {
+		return
+	}
+	for _, d := range ds {
+		if hasHost(toInput(d).Servers, host) {
+			s.changed(d.ID)
+		}
+	}
+}
+
+// pinSignature 把 pin 集合规范成与顺序无关的短串（主机规范化 + 公钥指纹），用于连接指纹。
+func pinSignature(pins []store.TLSPin) string {
+	keys := make([]string, 0, len(pins))
+	for _, p := range pins {
+		keys = append(keys, normHost(p.Host)+"="+p.SPKISHA256)
+	}
+	sort.Strings(keys)
+	h := sha256.Sum256([]byte(strings.Join(keys, ";")))
+	return hex.EncodeToString(h[:8])
 }
 
 // Domain 返回域的当前配置（只读副本，供目录服务取默认命名上下文等）。
