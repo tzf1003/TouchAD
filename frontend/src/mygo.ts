@@ -40,3 +40,4 @@ export const SystemService = {
   /** OpenExternal 在系统浏览器打开 http(s) 链接。主窗口禁止一切站外导航，外链只能经此显式动作。 */
   openExternal: bind<[string], void>("SystemService.OpenExternal", (url: string) => [url]),
 } as const;
+// stale
