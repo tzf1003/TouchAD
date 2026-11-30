@@ -16,6 +16,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | `claude/pin-hardening` | #67（Closes #67） | 证书固定加固：主机名规范化匹配 pin、`Test`/`TestDraft` pin 范围一致、pin 写入改为 CAS（`SetTLSPins(expect, pins)`）、刷新落在持有 pin 的域并补英文审计摘要、确认框风险项 sanitize 注释 | 草稿 PR，待交叉评审 |
 | `claude/phase2-trust-acl-gpo` | #20 的 PR | `protocol/secdesc`（自相对安全描述符/SDDL 解析、权限 GUID 名称表）、`ldapx` 的 `SDFlags` 控件、`service/directory` 的 `ACL`/`Trusts`/`GPOs`（SID/GUID 名称解析与缓存、`directory.read_acl` 敏感读取）、`DirectoryService` IPC、Group Policies 页、LDAP Explorer 的 ACL 标签页、Domains 的信任关系面板 | 草稿；Samba 集成测试覆盖 ACL（与 `samba-tool dsacl get` 逐字对比）与 GPO；**Samba 不允许经 LDAP 创建 trustedDomain，信任关系的真实对象解析只靠单测（及 winlab，未跑）**；SYSVOL 内容留给 #32 |
 | `claude/winlab-kvm` | #69（Closes #51） | `deploy/windows-lab` 本机 Windows 域实验环境（libvirt/KVM，域控 + 成员机）、`-tags winlab` 用例、`ldapx` 两处 Windows 实测缺陷修复（GSSAPI AP-REQ mutual 位、`80090346` 分类）、ARCHITECTURE §6.2 回填 | 草稿，待交叉评审 |
+| `claude/kerberos-channel-binding` | #21 的 PR | `kerb.Initiator`：自己的 GSSAPI 发起方（mutual-required、LDAPS/StartTLS 上的 `tls-server-end-point` 通道绑定、AP-REP 的 ctime/cusec 校验），取代 #69 的 `mutualGSSClient`；`AuthKerberosSSPI` 协议层（仅 Windows）；`strong_auth_required` / `80090346` 诊断改写；明文 389 签名/封装「不做」的取舍写入 ARCHITECTURE §6.2 | 草稿；Windows 域控实测待验证（winlab 重建后跑 `-tags winlab`，`TestWinlabKerberosOverTLS` 的 strict 期望已改为成功），待决项见 ARCHITECTURE §14 |
 
 ## Phase 1 遗留（未完成）
 
@@ -29,7 +30,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 
 ## 下一步
 
-1. **#51 本机 Windows 域实验环境**：已由 PR #69 落地（`deploy/windows-lab/README.md`；`./winlab.sh up` 约 30 分钟，`reset` 约 40 秒）。Kerberos 在 Windows 域控上的实测结论已写入 ARCHITECTURE §6.2；#21 的 channel binding 评估可以以此为基线（`LdapEnforceChannelBinding=1` 与 Server 2025 尚未测）。#23（WinRM/PSRP spike）同样可以提前做，成员机与域控已开 WinRM。
+1. **#51 本机 Windows 域实验环境**：已由 PR #69 落地（`deploy/windows-lab/README.md`；`./winlab.sh up` 约 30 分钟，`reset` 约 40 秒）。Kerberos 在 Windows 域控上的实测结论已写入 ARCHITECTURE §6.2；#21 的通道绑定已实现但**未在 Windows 域控上实测**：重建环境后先跑 `TestWinlabKerberosOverTLS`（`default`/`sign`/`strict`）回填 §6.2（`LdapEnforceChannelBinding=1` 与 Server 2025 也尚未测）。#23（WinRM/PSRP spike）同样可以提前做，成员机与域控已开 WinRM。
 2. Phase 2 按 ROADMAP 顺序开工：#15（连接管理、分页搜索）→ #16 / #17 / #18 …；#60（证书固定）与 #62（界面收尾）不依赖目录功能，可以并行。
 3. #61 合并后：#59 关闭；本文的「在飞分支与 PR」表清空。
 

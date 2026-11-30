@@ -30,7 +30,7 @@ TouchAD 是一个开源、现代化、面向**授权网络安全演练及企业�
 | 前端 | React + TypeScript + Vite + Tailwind CSS v4 + shadcn/ui；终端 xterm.js | MIT | 包管理与脚本用 Bun（与 MyGo 工具链一致） |
 | 数据库 | SQLite（`modernc.org/sqlite`，纯 Go） | BSD-3 | 仓储接口抽象，预留 PostgreSQL（`jackc/pgx`，P5） |
 | LDAP | `go-ldap/ldap/v3` | MIT | 含 GSSAPI 客户端接口；能力边界见 §6.2 |
-| Kerberos | `jcmturner/gokrb5/v8` | Apache-2.0 | 密码/keytab 路径，全平台；Windows 加域机的 SSPI 路径（当前登录用户、带 channel binding）为后续可选，见 §6.2 |
+| Kerberos | `jcmturner/gokrb5/v8` | Apache-2.0 | 密码/keytab 路径，全平台，自带 GSSAPI 发起方（mutual-required、tls-server-end-point 通道绑定、AP-REP 校验）；Windows 加域机的 SSPI 路径（当前登录用户、带 channel binding）已有协议层实现、未接入界面，见 §6.2 |
 | WinRM/PSRP | `masterzen/winrm` 起步；PSRP 方案由 P3 spike（#23）决定 | Apache-2.0 | 见 §6.3 |
 | SSH | `golang.org/x/crypto/ssh` | BSD-3 | |
 | SMB | `hirochachacha/go-smb2` | BSD-2 | |
@@ -353,32 +353,56 @@ type Dialer interface {
 ### 6.2 Kerberos 与「传输 × 认证」支持矩阵
 
 - KDC 发现：优先用户填写的 KDC；否则 DNS SRV `_kerberos._tcp.<realm>`（`_kerberos._udp` 兜底）。
-- 认证：gokrb5 以操作员输入的口令（后续 keytab）取得 TGT，再经 SASL `GSSAPI` 绑定 LDAP；SPN 为 `ldap/<Endpoint.Host>`，因此 **Kerberos 要求 `Host` 是域控的 FQDN**（只填 IP 时诊断会说明原因）。krb5 配置在内存中构造，不读写系统 `krb5.conf`。
+- 认证：gokrb5 以操作员输入的口令（后续 keytab）取得 TGT，再经 SASL `GSSAPI` 绑定 LDAP（发起方是我们自己的 `kerb.Initiator`，见下）；SPN 为 `ldap/<Endpoint.Host>`，因此 **Kerberos 要求 `Host` 是域控的 FQDN**（只填 IP 时诊断会说明原因）。krb5 配置在内存中构造，不读写系统 `krb5.conf`。
 - 时钟偏差、`KDC_ERR_PREAUTH_FAILED`、`KDC_ERR_C_PRINCIPAL_UNKNOWN`、`KDC_ERR_S_PRINCIPAL_UNKNOWN`、`KRB_AP_ERR_SKEW` 等映射为可读诊断。
 - 不读取、不导出系统已有的 Kerberos 票据缓存（不触碰用户其他会话的凭据）。
 
+**`kerb.Initiator`（#21）：TouchAD 自己的 GSSAPI 发起方**，实现 go-ldap 的 `GSSAPIClient` 接口，取代 go-ldap 自带的 `gssapi.Client` 与 #69 的 `mutualGSSClient` 包装。它做三件事：
+
+1. **AP-REQ 带 `mutual-required`**（Windows Server 2022 要求；原 `mutualGSSClient` 的职责）。
+2. **TLS channel binding（`tls-server-end-point`，RFC 5929）。** LDAPS 与 StartTLS 上，取握手后服务器**叶证书**，算 `"tls-server-end-point:" + hash(证书 DER)`（哈希取证书签名算法所用的那个，MD5/SHA-1 升为 SHA-256），再按 RFC 4121 §4.1.1.2 算 `Bnd = MD5(五个小端 uint32{0,0,0,0,len} ‖ 应用数据)`，放进 AP-REQ 认证器的 GSS 校验和。纯 Go（gokrb5），全平台，无 cgo。**取不到通道绑定（叶证书签名算法没有哈希，如 Ed25519；或 TLS 会话没有对端证书）即失败**（`ldap.kerberos.channel_binding_unavailable`），不回退成「不带通道绑定」——静默降级会让「域控要求通道绑定」的失败变成不可见的安全差异。始终发送通道绑定是安全的：域控 `LdapEnforceChannelBinding=0` 时忽略它。明文连接（仅在显式允许明文绑定时才会走到 Kerberos）没有 TLS 证书，不带通道绑定。
+3. **校验 AP-REP**（RFC 4120 §3.2.5）：服务器的应答必须能用服务票据的会话密钥解开，且其中的 `ctime`/`cusec` 与我们发出的认证器一致；没有应答、解不开、或不一致都使绑定失败（`ldap.kerberos.ap_rep_invalid`），并且不会进入 SASL 最后一步；最后一步里服务器 wrap 令牌的完整性校验失败同样归为 `ap_rep_invalid`（服务器没能证明持有会话密钥）。go-ldap 与 gokrb5 的 `Client` 只解密 AP-REP、不比对（#51 实测时已记录），此前 TLS 上的 Kerberos 对服务端的身份证明实际只靠 TLS 证书校验；现在 Kerberos 层面的双向认证是有效的，两层互为补充。
+
 go-ldap v3 的能力边界（对照 v3 源码）：
 
-- **没有 SASL 安全层。** `NegotiateSaslAuth` 固定协商「无安全层」，绑定之后也没有替换底层连接读写的扩展点（`bind.go` 注释：`SASL security layers are not supported currently`）。明文 389 上的 GSSAPI 绑定因此既不签名也不加密；要支持签名/封装必须改 go-ldap 的连接层，实际意味着维护 fork 或推动上游合并。
-- **channel binding 取决于路径。** gokrb5 路径（口令/keytab，全平台）构造的 AP-REQ 不带 channel binding。Windows SSPI 路径（`gssapi.NewSSPIClientWithChannelBinding`）支持 RFC 5929 的 TLS channel binding，但只能使用**当前登录用户**的凭据，不能用操作员在 TouchAD 里保存的其他账号。
-- **NTLM。** `NTLMBind` 没有 channel binding，也没有签名/封装；另有以 NT 哈希认证的 `NTLMBindWithHash`。
+- **没有 SASL 安全层。** `NegotiateSaslAuth` 固定协商「无安全层」（`bind.go` 注释：`SASL security layers are not supported currently`）。我们的 `Initiator` 同样只协商无安全层。
+- **NTLM。** `NTLMBind` 没有 channel binding，也没有签名/封装；另有以 NT 哈希认证的 `NTLMBindWithHash`（禁用，见规则 4）。
+
+**Windows SSPI（`AuthKerberosSSPI`，#21，协议层已实现、未接入界面）。** Windows 加域机上，`ldapx` 可以用当前登录用户的凭据经 SSPI 做 Kerberos：`gssapi.NewSSPIClientWithChannelBinding(叶证书)`，由 SSPI 自己完成 AP-REQ/AP-REP 校验与通道绑定，选「无安全层」。取不到通道绑定（叶证书的签名算法没有哈希，如 Ed25519）时先于 SSPI 调用失败为 `ldap.kerberos.channel_binding_unavailable`，不与 SSPI 自身的 `sspi_failed` 混淆；凭据句柄随 `DeleteSecContext` 一并释放，每次 Dial 不泄漏。限制：只能用**当前登录用户**的凭据，不能用操作员在 TouchAD 里保存的其他账号；仅 Windows 构建可用，其他平台返回 `ldap.kerberos.sspi_unsupported`；同样遵守明文拒绝规则（规则 1）。尚未接入域服务、存储与界面（需要放宽 `domains.auth_type` 的 CHECK、做 Windows 专属的界面项、并明确 Guard/审计里「操作员身份」与「当前登录用户」的关系），见 §14 待决项。
 
 支持矩阵：
 
 | 传输 | 简单绑定 | Kerberos（gokrb5：输入的账号口令） | Kerberos（Windows SSPI：当前登录用户） | NTLM |
 |---|---|---|---|---|
-| LDAPS（636/3269） | ✅ 推荐默认 | ✅ P1。域控强制 channel binding（`LdapEnforceChannelBinding=2`）时失败，错误 `80090346`，诊断提示改用简单绑定 | 后续可选（#21）：带 channel binding；仅限加域的 Windows 上的当前用户 | ❌ 不支持 |
+| LDAPS（636/3269） | ✅ 推荐默认 | ✅ 带 `tls-server-end-point` 通道绑定与 AP-REP 校验（#21）；Samba 实测通过，Windows `LdapEnforceChannelBinding=2` 待实机验证 | 协议层已实现（#21，Windows 构建），带 channel binding；仅限加域的 Windows 上的当前用户；未接入界面，待实机验证 | ❌ 不支持 |
 | StartTLS（389/3268） | ✅ | ✅ 同上 | 同上 | ❌ 不支持 |
-| 明文 LDAP（389/3268） | ⛔ 默认拒绝；仅在该域显式开启「允许明文绑定」后可用（高风险） | ⛔ 默认拒绝；显式开启后可用，但没有签名/封装，域控要求 LDAP 签名时失败（`strongAuthRequired`，结果码 8；Samba AD 与 Windows Server 2025 新部署默认如此） | 同左 | ❌ 不支持 |
+| 明文 LDAP（389/3268） | ⛔ 默认拒绝；仅在该域显式开启「允许明文绑定」后可用（高风险） | ⛔ 默认拒绝；显式开启后可用，但没有签名/封装（#21 结论：不做，见下），域控要求 LDAP 签名时失败（`strongAuthRequired`，结果码 8；Samba AD 与 Windows Server 2025 新部署默认如此） | 同左 | ❌ 不支持 |
 
 规则：
 
 1. **明文连接上默认不发送任何凭据。** `transport=ldap` 且未开启 `allow_plaintext_bind` 时，`ldapx` 在发出绑定请求之前就返回 `ldap.bind.plaintext_refused`（`bind` 阶段失败），服务层在 Guard 也拒绝，诊断提示改用 LDAPS/StartTLS。原因：简单绑定会把域口令原文发到网络上；Kerberos 不泄露口令，但会话没有完整性与机密性保护，目录读写内容可被窃听或篡改。两层都拒绝，是为了让绕过服务层直接使用 `ldapx` 的代码同样安全。匿名读取 RootDSE（`Discover`）不携带凭据，不受此限制。
 2. **StartTLS 失败不回退。** StartTLS 升级失败时连接终止，绝不在未加密的连接上继续绑定。
-3. **「允许明文绑定」是显式的高风险开关，与 `tls_skip_verify` 同级。** 按域连接设置（`domains.allow_plaintext_bind`），开启需经 Guard 与原生确认框并写审计（§3.1），界面在该域的所有页面持续警示，每次明文绑定的审计记录标记 `risk=high`。保留它的理由：没有部署证书的域控不提供 LDAPS/StartTLS，在 #21 有结论之前这是连接这类域的唯一办法。开启后界面建议优先选 Kerberos（口令不上网）。
+3. **「允许明文绑定」是显式的高风险开关，与 `tls_skip_verify` 同级。** 按域连接设置（`domains.allow_plaintext_bind`），开启需经 Guard 与原生确认框并写审计（§3.1），界面在该域的所有页面持续警示，每次明文绑定的审计记录标记 `risk=high`。保留它的理由：没有部署证书的域控不提供 LDAPS/StartTLS，而 #21 的结论是不在明文 389 上做 SASL 签名/封装，所以这是连接「要求签名」之外的、没有证书的域控的唯一办法。开启后界面建议优先选 Kerberos（口令不上网）。
 4. **不支持用 NTLM 绑定 LDAP。** go-ldap 的 NTLM 没有 channel binding 与签名/封装，在 TLS 上不比简单绑定多任何能力，且微软正在逐步停用 NTLM。**禁止调用 `NTLMBindWithHash`**，也禁止任何以 NT 哈希或票据代替口令的认证方式：那是 pass-the-hash，属于 §1 的非目标。凭据类型里没有「哈希」；CI 的禁用符号检查包含 `NTLMBindWithHash`（#12）。
 
-处理：Phase 1 把 LDAPS 作为默认与推荐传输，Kerberos（gokrb5）支持范围为 LDAPS/StartTLS。P2-7（#21）评估三件事，各自给出「做 / 不做」的结论：Windows 加域机上的 SSPI + channel binding；gokrb5 路径自行构造带 channel binding 的 AP-REQ 校验和（覆盖非加域 Windows 与 macOS）；明文 389 的 SASL 签名/封装（需要 fork go-ldap——上游不接受且 fork 的维护成本不可接受时明确不做，继续靠规则 3 的显式开关）。实验环境提供「严格（`ldap server require strong auth = allow_sasl_over_tls`）」与「宽松（`= no`）」两种配置以覆盖两类域控行为（#11）。不用 Samba 默认值 `yes` 作为「严格」：它在 TLS 上也拒绝未签名的 GSSAPI，而 go-ldap 没有 SASL 签名/封装，会让 TLS 上的 Kerberos 无法测试；`allow_sasl_over_tls` 的行为（明文上拒绝简单绑定与未签名 SASL、TLS 上接受）最接近 Windows「要求签名」+ LDAPS 的现实。该选择已在真实 Windows 域控上对照复测，结论见下节。
+处理（#21 的三项结论）：
+
+| 项 | 结论 | 理由 |
+|---|---|---|
+| gokrb5 路径的 channel binding（覆盖非加域 Windows 与 macOS） | **做**（已实现） | 纯 Go：自己构造 AP-REQ 并在认证器校验和里放 `Bnd`，见上。唯一依赖是 gokrb5 的 `types.NewAuthenticator` 与 `messages.NewAPReq`，没有 fork。 |
+| Windows 加域机的 SSPI + channel binding | **做协议层，界面待决**（已实现 `AuthKerberosSSPI`） | go-ldap 已带 `SSPIClient`，几乎零成本；但只能用当前登录用户，且接入界面涉及迁移与身份语义（§14）。 |
+| AP-REP 校验 | **做**（已实现） | 见上，是双向认证的必要部分。 |
+| 明文 389 的 SASL 签名/封装 | **不做**，规则 1 与规则 3 不变 | 见下。 |
+
+**明文 389 签名/封装：为什么不做。** 技术上，原先文档里「必须 fork go-ldap」的说法不准确：`goldap.NewConn(net.Conn, isTLS)` 接受任意 `net.Conn`，可以在绑定成功后用一个包装连接按 RFC 4121 对 LDAP 报文做 wrap/unwrap，不 fork 也能做（签名可复用 gokrb5 的 `WrapToken`，封装需要自己实现 RFC 4121 §4.2.4 的加密与 RRC 处理，gokrb5 没有现成实现）。不做的理由是取舍而不是做不到：
+
+- 这是**自己写的、安全关键的传输层密码学**，要覆盖 RC4-HMAC、AES128/256 三种 etype、序号、分片与重放，且只在没有证书的域控上才用得上，测试面（Samba `ldap server require strong auth = yes`、Windows `LDAPServerIntegrity=2` 的实机组合）远大于收益；
+- 默认拒绝明文凭据的规则（规则 1）不能因此放宽：即使支持了签名/封装，也只保护 Kerberos 路径，简单绑定仍然会把口令原文发出去，「明文上不发凭据」仍要保留；
+- 替代办法更安全也更简单：给域控签发服务器证书（AD CS 或任何内部 CA）后，LDAPS/StartTLS 即可用；这也是微软对 LDAP 签名/通道绑定加固的方向。
+
+因此：对要求签名的无证书域控，诊断会明确提示「改用 LDAPS/StartTLS、先给域控签发证书、不要为此放宽域控的 LDAP 签名要求」（`ldap.bind.strong_auth_required`）；对通道绑定被拒，诊断指出我们已发送通道绑定、多半是 TLS 被中间设备终止（`ldap.bind.channel_binding`）。是否在将来为「没有证书且不能放宽签名要求」的域启用签名/封装，是产品决定（§14 待决项）。
+
+实验环境提供「严格（`ldap server require strong auth = allow_sasl_over_tls`）」与「宽松（`= no`）」两种配置以覆盖两类域控行为（#11）。不用 Samba 默认值 `yes` 作为「严格」：它在 TLS 上也拒绝未签名的 GSSAPI，而我们没有 SASL 签名/封装，会让 TLS 上的 Kerberos 无法测试；`allow_sasl_over_tls` 的行为（明文上拒绝简单绑定与未签名 SASL、TLS 上接受）最接近 Windows「要求签名」+ LDAPS 的现实。该选择已在真实 Windows 域控上对照复测，结论见下节。**Samba 4.19 不校验 Kerberos 的通道绑定**（实测：正确、错误、没有通道绑定的 `Bnd` 都被接受），所以靶场只能证明「带上 `Bnd` 与 AP-REP 校验不破坏绑定」，通道绑定本身是否被域控接受只能在 Windows 域控上验证，见下节「待实机验证」。
 
 **Windows Server 2022 域控实测（`deploy/windows-lab`，#51；build 20348.169，`-tags winlab`）。** 三种域控策略下 `internal/protocol/ldapx/winlab_test.go` 全部通过，结论如下：
 
@@ -386,12 +410,13 @@ go-ldap v3 的能力边界（对照 v3 源码）：
 |---|---|---|---|---|
 | `default`（`LDAPServerIntegrity` 未设，`LdapEnforceChannelBinding` 未设） | ✅ | ✅（LDAPS 636、StartTLS 389、GC 3269 / 3268+StartTLS） | **域控接受**——只有客户端的默认拒绝（规则 1）挡住它，所以该规则不能依赖服务器拒绝 | ✅ 域控接受（无签名/封装） |
 | `sign`（`LDAPServerIntegrity=2`） | ✅ | ✅（不受影响） | ⛔ 结果码 8，`DSID-0C090254`（`strongerAuthRequired`） | ⛔ 结果码 8 |
-| `strict`（再加 `LdapEnforceChannelBinding=2`） | ✅ | ⛔ 结果码 49 + `80090346`，诊断为 `ldap.bind.channel_binding` | ⛔ 结果码 8 | ⛔ 结果码 8 |
+| `strict`（再加 `LdapEnforceChannelBinding=2`） | ✅ | #51 实测（无通道绑定）：⛔ 结果码 49 + `80090346`；**#21 之后（带通道绑定）：待实机验证，期望 ✅** | ⛔ 结果码 8 | ⛔ 结果码 8 |
 
-- **`allow_sasl_over_tls` 与真实 Windows 的对应**：Windows「要求签名」+ LDAPS 的行为就是「明文拒绝、TLS 放行」，Samba 的 `allow_sasl_over_tls` 是合适的替身（`sign` 行与 Samba strict 行为一致）。真实 Windows 在 TLS 上还拒绝 SASL 签名/封装：MIT `ldapsearch -Y GSSAPI -ZZ` 默认会协商安全层，认证成功后域控立即断开连接；go-ldap 固定协商「无安全层」，恰好是 Windows 在 TLS 上唯一接受的形态，所以**无需 SASL 安全层，TLS 上的 Kerberos 就能工作**。需要明确的边界：这条路径上的完整性与机密性**完全依赖 TLS**；go-ldap 的 GSSAPI 只解密并校验 AP-REP，不比对其中的 ctime/cusec 与 AP-REQ 是否一致（gokrb5 的 `Client` 同样没有这一步），因此 Kerberos 本身不额外提供对服务端的重放/冒充防护，服务端身份靠 TLS 证书校验（含证书固定）保证。这是 go-ldap 的实现限制，不是本项目的取舍。
-- **channel binding**：`LdapEnforceChannelBinding=2` 下 gokrb5 路径必然失败（`80090346`，结果码 49），与上文一致；`=1`（支持时要求）本次未测。分类器原先先按结果码 49 返回「口令错误」，**永远到不了** `80090346` 分支，实测发现后改为先检查 `80090346`，并有单测与 winlab 用例守护。
-- **go-ldap GSSAPI 与 Windows 不兼容的缺陷（已在 `ldapx` 绕开）**：go-ldap v3.4.15 `gssapi.Client.InitSecContext` 在 GSS 标志里设了 Mutual，却用空的 AP 选项发出 AP-REQ（`mutual-required` 位没置）；Windows 域控把它判为非法参数，返回结果码 49 `80090308 ... data 57`（DC 安全日志 4625，状态 `0xC000000D`），**所有传输与策略下都失败**（Samba 能容忍，所以 Phase 1 的 Samba 集成测试没发现）。`ldapx` 现在用 `mutualGSSClient` 包一层，在 AP 选项里加 `APOptionMutualRequired`；Windows 实测 LDAPS/StartTLS/GC 与 Samba 靶场均通过。这是 go-ldap 的问题，值得向上游报告；若上游修复，可删除该包装。
-- 在 `LdapEnforceChannelBinding=2` 且要保留 Kerberos 的域，P1 的结论不变：诊断提示改用 TLS 上的简单绑定；#21 继续评估 SSPI / 自行构造 channel binding 校验和。
+- **`allow_sasl_over_tls` 与真实 Windows 的对应**：Windows「要求签名」+ LDAPS 的行为就是「明文拒绝、TLS 放行」，Samba 的 `allow_sasl_over_tls` 是合适的替身（`sign` 行与 Samba strict 行为一致）。真实 Windows 在 TLS 上还拒绝 SASL 签名/封装：MIT `ldapsearch -Y GSSAPI -ZZ` 默认会协商安全层，认证成功后域控立即断开连接；go-ldap 固定协商「无安全层」，恰好是 Windows 在 TLS 上唯一接受的形态，所以**无需 SASL 安全层，TLS 上的 Kerberos 就能工作**。需要明确的边界：这条路径上的完整性与机密性**完全依赖 TLS**；#51 实测当时 go-ldap 的 GSSAPI 只解密 AP-REP、不比对其中的 ctime/cusec 与 AP-REQ 是否一致，Kerberos 本身不额外提供对服务端的冒充防护，服务端身份只靠 TLS 证书校验（含证书固定）；#21 起由 `kerb.Initiator` 补上这一步，两层互为补充。
+- **channel binding**：#51 实测时 gokrb5 路径不带通道绑定，`LdapEnforceChannelBinding=2` 下必然失败（`80090346`，结果码 49）；`=1`（支持时要求）当时未测。#21 起带通道绑定，两种设置都**待实机验证**（`TestWinlabKerberosOverTLS` 已改为 strict 下期望成功，winlab 重建后实跑并回填本表）。分类器原先先按结果码 49 返回「口令错误」，**永远到不了** `80090346` 分支，实测发现后改为先检查 `80090346`，并有单测与 winlab 用例守护。
+- **go-ldap GSSAPI 与 Windows 不兼容的缺陷（已在 `ldapx` 绕开）**：go-ldap v3.4.15 `gssapi.Client.InitSecContext` 在 GSS 标志里设了 Mutual，却用空的 AP 选项发出 AP-REQ（`mutual-required` 位没置）；Windows 域控把它判为非法参数，返回结果码 49 `80090308 ... data 57`（DC 安全日志 4625，状态 `0xC000000D`），**所有传输与策略下都失败**（Samba 能容忍，所以 Phase 1 的 Samba 集成测试没发现）。#51 用 `mutualGSSClient` 包一层加 `APOptionMutualRequired`；#21 起该包装由 `kerb.Initiator` 取代（它自己构造 AP-REQ 并默认置位）。Windows 实测（#51）LDAPS/StartTLS/GC 与 Samba 靶场均通过；`Initiator` 在 Windows 上的复测**待实机验证**。上游 go-ldap#536 已评论建议默认开启并校验 AP-REP。
+- 在 `LdapEnforceChannelBinding=2` 的域，#21 之后 Kerberos 应当直接可用；若仍被 `80090346` 拒绝，先排查 TLS 是否被中间设备终止，再核对 `Bnd` 计算（单测覆盖了 RFC 4121 的结构）。
+- **#21 待实机验证清单**（winlab 环境被清掉、未重建，本 PR 未实测）：① `strict`/`default`/`sign` 三策略下 LDAPS、StartTLS、GC 上的 Kerberos（`TestWinlabKerberosOverTLS`）；② `LdapEnforceChannelBinding=1`；③ `AuthKerberosSSPI` 在加域 Windows 成员机上对 `strict` 域控的绑定；④ Windows 域控对错误 `Bnd` 的拒绝（`80090346`）。
 
 ### 6.3 WinRM/PSRP、SSH、SMB（Phase 3/4）
 
@@ -723,9 +748,13 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 |---|---|---|
 | Windows 域用例不在 CI 里 | 方案已定（§11.2）：非域用例在 CI `windows-latest` 本机每个 PR 跑；域用例只能在本机实验环境（#51）手动跑，存在漏跑与评估版到期的风险 | PR 必须贴 `winlab` 输出或明说未跑；每个 Phase 收口（#35 #48）在本机实验环境全量跑一遍；到期用脚本重建 |
 | PSRP 方案 | Go 生态缺乏成熟完整的 PSRP 库 | #23 spike 后给出三选一建议（§6.3），**需负责人确认**是否必须实现完整 PSRP |
-| Kerberos 的 channel binding 与明文 389 | go-ldap 没有 SASL 安全层，补齐需要 fork；gokrb5 路径不带 channel binding，SSPI 路径带但仅限当前登录用户（§6.2） | P1 限定 Kerberos 走 TLS，明文默认拒绝；#21 逐项给出做/不做的结论 |
+| Kerberos 的 channel binding 与明文 389 | #21 已实现 gokrb5 路径的 tls-server-end-point 通道绑定与 AP-REP 校验、SSPI 协议层；明文 389 的 SASL 签名/封装**不做**（§6.2）；Windows 实机结果待验证 | Kerberos 限定 TLS，明文默认拒绝；通道绑定取不到即失败、不回退；待决项见下 |
 | 证书固定：首次信任与轮换 | 首次固定是 TOFU，取指纹的那次握手可能已被截获；域控换密钥后，已固定的连接全部失败，操作员可能不核对就直接替换 pin | 原生确认框要求把指纹与域控上看到的带外核对；诊断并排显示新旧指纹；设置与替换都是高风险动作并写审计（记录指纹，可事后复核）；同密钥换发不受影响；到期前 30 天提示；支持备用 pin（§6.1，#60） |
-| 没有证书的域控 | 不提供 LDAPS/StartTLS，只能走明文 389 | 默认拒绝；需显式开启「允许明文绑定」（高风险，§6.2）；#21 评估签名/封装 |
+| 没有证书的域控 | 不提供 LDAPS/StartTLS，只能走明文 389 | 默认拒绝；需显式开启「允许明文绑定」（高风险，§6.2）；#21 结论：不做签名/封装，诊断引导签发证书 |
+| Kerberos 通道绑定取不到时是否允许回退（#21 待决） | TLS 上叶证书签名算法没有哈希（如 Ed25519）或会话没有对端证书时，现在**直接失败**（`ldap.kerberos.channel_binding_unavailable`）。回退到「不带通道绑定」可以连上这类域控，但会让 `LdapEnforceChannelBinding` 的保护变成可被中间人利用的静默降级 | 默认失败；若负责人要允许，应做成按域、需 Guard + 原生确认的显式高风险开关，不是默认行为 |
+| `AuthKerberosSSPI` 是否接入界面（#21 待决） | 协议层已实现（仅 Windows 构建，当前登录用户，带通道绑定）。接入需要放宽 `domains.auth_type` 的 CHECK（迁移）、仅 Windows 显示的界面项，以及说明 Guard/审计里的「操作员」与「当前登录用户」是两个身份 | 未接入；**需负责人决定**是否值得（它的唯一优势是不需要在 TouchAD 里保存口令） |
+| 明文 389 的 SASL 签名/封装（#21 待决） | 已定为「不做」（§6.2）：自写传输层密码学、只服务无证书域控、测试面大 | 默认不做；若将来有「无证书且不能放宽签名要求」的真实需求，可用 `net.Conn` 包装实现（不需 fork），需单独 issue 与密码学评审，且不改变规则 1 |
+| Windows 域控上的通道绑定与 AP-REP 实测（#21 待验证） | 单测与 Samba 集成已通过，但 Samba 不校验通道绑定，Windows 行为（`LdapEnforceChannelBinding=1/2`、SSPI）尚未实测 | 待 `deploy/windows-lab` 重建后跑 `-tags winlab` 并回填 §6.2 的「待实机验证清单」 |
 | 开源许可证 | 已决定 Apache-2.0（`LICENSE`，版权人 tzf1003，2026） | 已解决 |
 | 本地多操作者 | 桌面单机程序是否需要多个本地操作者与双人审批 | **需负责人决定**；默认方案见 §3.2，在 #39 落地 |
 | PostgreSQL | 桌面程序是否真的需要 PostgreSQL 实现 | 默认按需求在 P5（#43）实现并通过一致性测试；负责人可决定延后 |

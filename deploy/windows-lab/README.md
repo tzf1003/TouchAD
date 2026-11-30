@@ -72,7 +72,7 @@ go test -count=1 -tags winlab -v ./internal/protocol/ldapx/ -run Winlab
 | --- | --- | --- | --- |
 | `default` | 未设置（系统默认：协商签名） | 未设置（不强制） | 默认行为；此时明文简单绑定能成功，所以客户端必须自己拒绝 |
 | `sign` | 2（要求签名） | 0 | 明文上不能做简单绑定（result code 8） |
-| `strict` | 2 | 2（始终要求通道绑定） | 观察 Kerberos 通道绑定拒绝（`80090346`） |
+| `strict` | 2 | 2（始终要求通道绑定） | 验证 Kerberos 带 `tls-server-end-point` 通道绑定后仍能绑定（#21；此前无通道绑定时被 `80090346` 拒绝） |
 
 快照在 `default` 下制作；`reset` 之后回到 `default`。测试用 `TOUCHAD_WINLAB_POLICY=default|sign|strict` 告诉用例当前策略，用例据此断言。
 

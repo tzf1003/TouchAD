@@ -5,7 +5,9 @@
 //   - 明文 LDAP（389、未升级 TLS）上，除非端点显式 AllowPlaintextBind，否则**不发送任何凭据**，也不做 Kerberos 取票后绑定；
 //   - StartTLS 失败即失败，绝不回退成明文；
 //   - 不支持 NTLM 绑定（不暴露任何 pass-the-hash 式绑定入口，CI 的 archtest 会拦截）；
-//   - Kerberos 只走 LDAPS/StartTLS（gokrb5 路径没有 SASL 签名/封装与 channel binding）。
+//   - Kerberos 只走 LDAPS/StartTLS：我们协商「无安全层」，不做 SASL 签名/封装（取舍见 ARCHITECTURE.md §6.2）；
+//     TLS 连接上的 Kerberos 绑定带 tls-server-end-point 通道绑定，且校验服务器的 AP-REP（internal/protocol/kerb.Initiator），
+//     取不到通道绑定即失败，不回退成不带通道绑定。
 package ldapx
 
 import (
@@ -34,6 +36,9 @@ const (
 	AuthAnonymous AuthKind = "anonymous"
 	AuthSimple    AuthKind = "simple"
 	AuthKerberos  AuthKind = "kerberos"
+	// AuthKerberosSSPI 用当前 Windows 登录身份做 Kerberos（经 SSPI，无需口令）。仅 Windows 构建可用，
+	// 其他平台一律返回 ldap.kerberos.sspi_unsupported。协议层能力：尚未接入域服务/存储/界面（见 ARCHITECTURE.md §6.2 待决项）。
+	AuthKerberosSSPI AuthKind = "kerberos_sspi"
 )
 
 // TLSOptions 是 TLS 校验选项。

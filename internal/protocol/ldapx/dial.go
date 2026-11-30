@@ -6,14 +6,13 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
 
 	goldap "github.com/go-ldap/ldap/v3"
-	"github.com/go-ldap/ldap/v3/gssapi"
-	krbclient "github.com/jcmturner/gokrb5/v8/client"
-	gokrbflags "github.com/jcmturner/gokrb5/v8/iana/flags"
+	"github.com/jcmturner/gokrb5/v8/client"
 
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
@@ -109,15 +108,33 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 	c := &conn{lc: lc, secure: secure, timeout: ep.timeout()}
 
 	// kerberos 阶段
-	if auth.Kind == AuthKerberos {
-		sess, kerr := kerb.Login(ctx, kerb.Config{Realm: auth.Realm, Username: auth.Username, Password: auth.Password,
-			KDCs: auth.KDCs, Resolver: d.Resolver, Timeout: ep.timeout()}, report)
-		if kerr != nil {
-			return fail(asDiag(kerr, diag.StageKerberos))
-		}
-		c.krb = sess
+	if auth.Kind == AuthKerberos || auth.Kind == AuthKerberosSSPI {
+		var gc goldap.GSSAPIClient
+		var cbe *diag.Error
 		start := time.Now()
-		if berr := gssapiBind(lc, sess.Client, "ldap/"+ep.Host); berr != nil {
+		if auth.Kind == AuthKerberosSSPI {
+			// SSPI 用当前 Windows 登录身份：没有口令，也没有我们自己的 TGT 阶段，票据由系统取。
+			report.Report(diag.OK(diag.StageKerberos, 0, "使用当前 Windows 登录身份（SSPI）"))
+			st, hasTLS := lc.TLSConnectionState()
+			gc, cbe = newSSPIInitiator(st, hasTLS, secure)
+		} else {
+			sess, kerr := kerb.Login(ctx, kerb.Config{Realm: auth.Realm, Username: auth.Username, Password: auth.Password,
+				KDCs: auth.KDCs, Resolver: d.Resolver, Timeout: ep.timeout()}, report)
+			if kerr != nil {
+				return fail(asDiag(kerr, diag.StageKerberos))
+			}
+			c.krb = sess
+			start = time.Now()
+			st, hasTLS := lc.TLSConnectionState()
+			gc, cbe = newKerberosInitiator(sess.Client, st, hasTLS, secure)
+		}
+		if cbe != nil {
+			c.Close()
+			report.Report(diag.Fail(cbe.Stage, time.Since(start), cbe))
+			report.Report(diag.Skipped(diag.StageBind, "无法取得 TLS 通道绑定，未发送 GSSAPI 绑定"))
+			return nil, cbe
+		}
+		if berr := lc.GSSAPIBind(gc, "ldap/"+ep.Host, ""); berr != nil {
 			c.Close()
 			e := classifyGSSAPI(berr, auth.Realm)
 			report.Report(diag.Fail(e.Stage, time.Since(start), e))
@@ -169,15 +186,15 @@ func validate(ep Endpoint, auth Auth) *diag.Error {
 		return diag.New(diag.StageTCP, "ldap.config.bad_transport", "未知的传输方式 "+string(ep.Transport), "可选 ldap、ldaps、starttls", false, nil)
 	}
 	switch auth.Kind {
-	case AuthAnonymous, AuthSimple, AuthKerberos:
+	case AuthAnonymous, AuthSimple, AuthKerberos, AuthKerberosSSPI:
 	default:
-		return diag.New(diag.StageBind, "ldap.config.bad_auth", "未知的认证方式 "+string(auth.Kind), "可选 anonymous、simple、kerberos", false, nil)
+		return diag.New(diag.StageBind, "ldap.config.bad_auth", "未知的认证方式 "+string(auth.Kind), "可选 anonymous、simple、kerberos、kerberos_sspi", false, nil)
 	}
 	if auth.Kind == AuthSimple && (auth.Username == "" || auth.Password.IsEmpty()) {
 		// 空口令的简单绑定在 LDAP 里等于匿名绑定，会让「测试通过」产生误导，直接拒绝。
 		return diag.New(diag.StageBind, "ldap.config.no_credential", "简单绑定需要用户名和非空口令", "为该域选择一个口令凭据", false, nil)
 	}
-	if auth.Kind == AuthKerberos {
+	if auth.Kind == AuthKerberos || auth.Kind == AuthKerberosSSPI {
 		// 明文且未允许的情况由统一的明文拒绝处理；明文已被显式允许时，Kerberos 仍须用 FQDN 才能构造 SPN。
 		if net.ParseIP(ep.Host) != nil {
 			return diag.New(diag.StageKerberos, "ldap.kerberos.host_must_be_fqdn", "Kerberos 需要用主机名（FQDN）连接，不能用 IP",
@@ -195,8 +212,48 @@ func classifyGSSAPI(err error, realm string) *diag.Error {
 	if errors.As(err, &le) {
 		return classifyBind(err)
 	}
+	if e := kerb.ClassifyAPRep(err); e != nil {
+		return e
+	}
 	return kerb.Classify(err, realm)
 }
+
+// newKerberosInitiator 创建 GSSAPI 发起方。TLS 连接（LDAPS/StartTLS）上必须带 tls-server-end-point 通道绑定：
+// 取不到就直接失败，不退回成「不带通道绑定」——那会让「域控要求通道绑定时才失败」变成静默降级（见 ARCHITECTURE.md §6.2）。
+// 明文连接（仅在显式允许明文绑定时才会走到这里）没有 TLS 证书，不带通道绑定。
+func newKerberosInitiator(cl *client.Client, st tls.ConnectionState, hasTLS, secure bool) (goldap.GSSAPIClient, *diag.Error) {
+	cb, e := tlsChannelBinding(st, hasTLS, secure)
+	if e != nil {
+		return nil, e
+	}
+	return kerb.NewInitiator(cl, cb), nil
+}
+
+// tlsChannelBinding 取 TLS 连接的 tls-server-end-point 通道绑定（RFC 5929，对服务器叶证书）。
+// 明文连接返回 (nil, nil)；TLS 连接上拿不到对端证书、或证书签名算法没有可用哈希（如 Ed25519），一律失败，不回退。
+// Kerberos（gokrb5）与 SSPI 两条路径共用，保证两处的失败分类一致。
+func tlsChannelBinding(st tls.ConnectionState, hasTLS, secure bool) ([]byte, *diag.Error) {
+	if !secure {
+		return nil, nil
+	}
+	if !hasTLS || len(st.PeerCertificates) == 0 {
+		return nil, kerb.ChannelBindingUnavailable(errors.New("TLS session has no peer certificate"))
+	}
+	cb, err := kerb.TLSServerEndPoint(st.PeerCertificates[0])
+	if err != nil {
+		return nil, kerb.ChannelBindingUnavailable(err)
+	}
+	return cb, nil
+}
+
+// closeOnDelete 让 go-ldap 在 GSSAPIBind 结束时 defer 的 DeleteSecContext 同时释放底层资源（SSPI 凭据句柄）：
+// go-ldap 只调 DeleteSecContext，不会调 SSPIClient.Close，否则每次 Dial 泄漏一个凭据句柄。
+type closeOnDelete struct {
+	goldap.GSSAPIClient
+	io.Closer
+}
+
+func (c closeOnDelete) DeleteSecContext() error { return c.Closer.Close() }
 
 func asDiag(err error, stage diag.Stage) *diag.Error {
 	if e, ok := diag.As(err); ok {
@@ -288,42 +345,3 @@ func (d NetDialer) FetchCert(ctx context.Context, ep Endpoint) (certpin.Info, er
 	}
 	return info, nil
 }
-
-// gssapiBinder 是 goldap.Conn 里 GSSAPI 绑定的那一个方法，便于测试确认 Dial 用的是 mutualGSSClient 包装。
-type gssapiBinder interface {
-	GSSAPIBind(client goldap.GSSAPIClient, servicePrincipal, authzid string) error
-}
-
-// gssapiBind 是 Dial 发起 GSSAPI 绑定的唯一入口：一律经 mutualGSSClient 包装，不直接把 gssapi.Client 交给 go-ldap。
-func gssapiBind(lc gssapiBinder, kc *krbclient.Client, spn string) error {
-	return lc.GSSAPIBind(newMutualGSSClient(&gssapi.Client{Client: kc}), spn, "")
-}
-
-// mutualGSSClient 在 AP-REQ 里置 mutual-required 位。go-ldap 的 gssapi.Client 在 GSS 上下文标志里声明了 Mutual，
-// 却不在 AP-REQ 的 ap-options 里置位；MIT/Heimdal/Samba 容忍，但 Windows 域控把这种自相矛盾的请求当作无效参数拒绝
-// （LDAP 49，AcceptSecurityContext 80090308 data 57，安全日志 4625 状态 0xC000000D）。实测与排查过程见 ARCHITECTURE.md §6.2。
-type mutualGSSClient struct{ inner gssapiInner }
-
-// gssapiInner 是 mutualGSSClient 依赖的 go-ldap GSSAPIClient 子集（生产里是 *gssapi.Client，测试里换成记录选项的替身）。
-type gssapiInner interface {
-	InitSecContextWithOptions(target string, input []byte, apOptions []int) ([]byte, bool, error)
-	NegotiateSaslAuth(input []byte, authzid string) ([]byte, error)
-	DeleteSecContext() error
-}
-
-func newMutualGSSClient(inner gssapiInner) *mutualGSSClient { return &mutualGSSClient{inner: inner} }
-
-func (c *mutualGSSClient) InitSecContext(target string, input []byte) ([]byte, bool, error) {
-	return c.inner.InitSecContextWithOptions(target, input, []int{gokrbflags.APOptionMutualRequired})
-}
-
-func (c *mutualGSSClient) InitSecContextWithOptions(target string, input []byte, apOptions []int) ([]byte, bool, error) {
-	opts := append([]int{gokrbflags.APOptionMutualRequired}, apOptions...)
-	return c.inner.InitSecContextWithOptions(target, input, opts)
-}
-
-func (c *mutualGSSClient) NegotiateSaslAuth(input []byte, authzid string) ([]byte, error) {
-	return c.inner.NegotiateSaslAuth(input, authzid)
-}
-
-func (c *mutualGSSClient) DeleteSecContext() error { return c.inner.DeleteSecContext() }

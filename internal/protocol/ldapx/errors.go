@@ -37,13 +37,15 @@ func classifyBind(err error) *diag.Error {
 	// 真实 Windows 域控在 LdapEnforceChannelBinding=2 时以 result code 49 + 80090346 拒绝（winlab 实测），
 	// 必须先于按结果码的分支判断，否则会被当成口令错误。
 	if strings.Contains(text, "80090346") {
-		return diag.New(diag.StageBind, "ldap.bind.channel_binding", "域控要求 TLS 通道绑定（channel binding），当前的 Kerberos 实现无法满足",
-			"改用 LDAPS/StartTLS 上的简单绑定，或在域控上把 LdapEnforceChannelBinding 调为 1（按需）", false, err)
+		return diag.New(diag.StageBind, "ldap.bind.channel_binding", "域控拒绝了 Kerberos 绑定的 TLS 通道绑定（channel binding）",
+			"TouchAD 已在 LDAPS/StartTLS 上发送 tls-server-end-point 通道绑定；被拒多半是 TLS 在中间被终止（负载均衡、代理、安全设备），"+
+				"导致我们看到的证书不是域控自己出示的证书。请直连域控，或让 TLS 透传到域控", false, err)
 	}
 	switch le.ResultCode {
 	case goldap.LDAPResultStrongAuthRequired:
 		return diag.New(diag.StageBind, "ldap.bind.strong_auth_required", "域控要求签名或加密，不接受这条连接上的绑定",
-			"域控要求签名，请改用 LDAPS 或 StartTLS", false, err)
+			"域控要求签名或加密。TouchAD 不在明文 389 上做 SASL 签名/封装，请改用 LDAPS 或 StartTLS；"+
+				"若该域控没有可用证书，需先给域控签发服务器证书（如 AD CS）——不要为此放宽域控的「LDAP 服务器签名要求」", false, err)
 	case goldap.LDAPResultInvalidCredentials:
 		if m := adDataCode.FindStringSubmatch(text); m != nil {
 			switch strings.ToLower(m[1]) {
@@ -115,7 +117,7 @@ func PlaintextRefusal(kind AuthKind) *diag.Error { return refusePlaintext(kind) 
 // refusePlaintext 是明文绑定的策略拒绝（发生在任何网络 I/O 之前）。
 func refusePlaintext(kind AuthKind) *diag.Error {
 	what := "口令"
-	if kind == AuthKerberos {
+	if kind == AuthKerberos || kind == AuthKerberosSSPI {
 		what = "Kerberos 认证"
 	}
 	return diag.New(diag.StageBind, "ldap.bind.plaintext_refused", "明文 LDAP 连接上默认不发送"+what,

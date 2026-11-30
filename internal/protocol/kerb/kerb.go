@@ -1,7 +1,7 @@
 // Package kerb 用 gokrb5 以口令向 KDC 取 TGT，并把失败翻译成可读诊断。
 //
 // 配置全部在内存里生成，不读也不写 krb5.conf 或凭据缓存；KDC 优先用显式指定，否则按 SRV 记录发现。
-// gokrb5 路径不带 TLS channel binding，因此上层只允许 Kerberos 走 LDAPS/StartTLS（ARCHITECTURE.md §6.2）。
+// Initiator（gss.go）是我们自己的 SASL/GSSAPI 发起方：带 mutual-required 与 TLS channel binding，并校验 AP-REP；上层只允许 Kerberos 走 LDAPS/StartTLS（ARCHITECTURE.md §6.2）。
 package kerb
 
 import (
