@@ -9,6 +9,17 @@ set -euo pipefail
 umask 077
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# 不能用 root 跑：libvirt 的虚拟机按固定名字全局生效，而 root（或 sudo 丢了环境变量）下 $HOME 与 WINLAB_HOME 都会指向别处，
+# 脚本会对着错的目录操作；需要 libvirt 组权限请「加组后重新登录」，而不是 sudo。setup-host 需要 sudo 的几步脚本自己调用。
+if [ "$(id -u)" -eq 0 ]; then
+  printf '\033[1;31m[winlab] 错误：\033[0m 不要以 root（或 sudo）运行 winlab.sh：用普通用户直接运行（该用户需在 libvirt 组，见 ./winlab.sh setup-host）；需要 sudo 的步骤脚本会自己调用。\n' >&2
+  exit 1
+fi
+# 显式设成空串多半是脚本/包装器出了错（如 sudo 丢变量后的拼接）：报错，不悄悄回落到默认目录。
+if [ "${WINLAB_HOME+set}" = set ] && [ -z "$WINLAB_HOME" ]; then
+  printf '\033[1;31m[winlab] 错误：\033[0m WINLAB_HOME 被显式设成了空串；要用默认目录请 unset WINLAB_HOME。\n' >&2
+  exit 1
+fi
 WINLAB_HOME=${WINLAB_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/touchad-winlab}
 URI=${WINLAB_LIBVIRT_URI:-qemu:///system}
 
@@ -349,21 +360,60 @@ cmd_up() {
   say "全部完成，总用时 $(fmt $(($(now) - t0)))。运行 ./winlab.sh env 取测试环境变量。"
 }
 
-cmd_down() {
-  # 只删 winlab 自己建的目录：没有标记文件（或路径指向 / 与 $HOME）一律拒绝，防止 WINLAB_HOME 被设错时误删。
+# ---- 销毁（down）的归属检查 ----------------------------------------------------------------------
+# libvirt 的虚拟机与网络按固定名字全局生效，不属于某个目录，所以销毁前必须证明「它们是这个实验目录建的」，
+# 否则 WINLAB_HOME 设错/不存在/sudo 丢变量时会销毁别的环境里的同名虚拟机。证明分两层：
+#   1) 实验目录里必须有标记文件（不论目录是否存在：不存在就是没有）；
+#   2) 每个虚拟机的磁盘路径都在这个实验目录下，且至少有一块在 disks/ 里；网络按固定网桥/网段、且无 forward/dhcp 判断。
+require_marker() {
   case "$WINLAB_HOME" in ''|/|"$HOME"|"$HOME"/) die "WINLAB_HOME=$WINLAB_HOME 不安全，拒绝销毁";; esac
-  if [ -e "$WINLAB_HOME" ] && [ ! -f "$MARKER" ]; then
-    die "$WINLAB_HOME 里没有 winlab 标记文件（.touchad-winlab），不像是本脚本创建的目录，拒绝删除；确认无误后可手动 touch 该文件"
-  fi
+  [ -f "$MARKER" ] || die "$WINLAB_HOME 里没有 winlab 标记文件（.touchad-winlab）：这不是本脚本搭建过的实验目录（或 WINLAB_HOME 设错、sudo 丢了环境变量），拒绝销毁任何虚拟机或网络；确认无误后可手动 touch 该文件"
+}
+# 0 = 虚拟机不存在（无事可做）；1 = 属于本实验目录；2 = 同名但不属于（磁盘路径不在实验目录下、没有磁盘或读不出）
+dom_owner() { # vm
+  V dominfo "$1" >/dev/null 2>&1 || return 0
+  local out src p home_real disks_real have_disk=0 n=0
+  out=$(V domblklist "$1" 2>/dev/null) || return 2
+  home_real=$(realpath -m -- "$WINLAB_HOME"); disks_real=$home_real/disks
+  while read -r src; do
+    [ -n "$src" ] && [ "$src" != - ] || continue
+    n=$((n + 1)); p=$(realpath -m -- "$src")
+    case $p in
+      "$disks_real"/*) have_disk=1;;
+      "$home_real"/*) ;;
+      *) return 2;;
+    esac
+  done < <(awk 'NR > 2 && NF >= 2 {print $2}' <<<"$out")
+  [ "$n" -gt 0 ] && [ "$have_disk" -eq 1 ] || return 2
+  return 1
+}
+# 销毁一台虚拟机（若属于本实验目录）。返回 0 = 已处理或不存在；1 = 同名但不属于，已跳过。
+destroy_owned_vm() { # vm
+  local rc=0; dom_owner "$1" || rc=$?
+  case $rc in
+    0) return 0;;
+    2) warn "虚拟机 $1 的磁盘不在 $WINLAB_HOME 下（或读不出磁盘列表），不是这个实验目录建的，已跳过"; return 1;;
+  esac
+  V destroy "$1" >/dev/null 2>&1 || true
+  V undefine "$1" --snapshots-metadata --nvram >/dev/null 2>&1 || V undefine "$1" --snapshots-metadata >/dev/null 2>&1 || V undefine "$1" >/dev/null 2>&1 || true
+}
+net_is_ours() {
+  local x; x=$(V net-dumpxml "$NET_NAME" 2>/dev/null) || return 1
+  [[ $x == *"bridge name='$NET_BRIDGE'"* && $x == *"address='$NET_GW'"* && $x != *"<forward"* && $x != *"<dhcp"* ]]
+}
+
+cmd_down() {
+  require_marker
   say "销毁：虚拟机、磁盘、快照、隔离网络、本机口令与 SSH 密钥（ISO 缓存保留；加 --purge 一并删除）"
-  w10_down >/dev/null 2>&1 || true
-  for vm in "$DC_VM" "$MEMBER_VM"; do
-    if V dominfo "$vm" >/dev/null 2>&1; then
-      V destroy "$vm" >/dev/null 2>&1 || true
-      V undefine "$vm" --snapshots-metadata --nvram >/dev/null 2>&1 || V undefine "$vm" --snapshots-metadata >/dev/null 2>&1 || V undefine "$vm" >/dev/null 2>&1 || true
-    fi
-  done
-  V net-destroy "$NET_NAME" >/dev/null 2>&1 || true; V net-undefine "$NET_NAME" >/dev/null 2>&1 || true
+  local skipped=0 vm
+  for vm in "$W10_VM" "$DC_VM" "$MEMBER_VM"; do destroy_owned_vm "$vm" || skipped=1; done
+  if [ "$skipped" -eq 1 ]; then
+    die "有同名但不属于 $WINLAB_HOME 的虚拟机，已跳过；为避免误伤，网络与目录里的数据都没动。确认 WINLAB_HOME 是否正确（是否被 sudo/包装脚本改过）"
+  fi
+  if V net-info "$NET_NAME" >/dev/null 2>&1; then
+    if net_is_ours; then V net-destroy "$NET_NAME" >/dev/null 2>&1 || true; V net-undefine "$NET_NAME" >/dev/null 2>&1 || true
+    else warn "网络 $NET_NAME 不是本脚本创建的隔离网络（网桥/网段不符或带 forward/dhcp），未动"; fi
+  fi
   rm -rf "$D_DISK" "$D_CFG" "$D_LOG" "$D_SEC" "$D_OUT"
   [ "${1:-}" = --purge ] && rm -rf "$D_ISO"
   say "已销毁。"
@@ -550,8 +600,8 @@ w10_shot() { # [输出.png]
 }
 
 w10_down() {
-  V destroy "$W10_VM" >/dev/null 2>&1 || true
-  V undefine "$W10_VM" --nvram >/dev/null 2>&1 || V undefine "$W10_VM" >/dev/null 2>&1 || true
+  require_marker
+  destroy_owned_vm "$W10_VM" || die "已跳过 $W10_VM，未删任何文件"
   rm -rf "$D_DISK/$W10_VM.qcow2" "$D_CFG/w10" "$D_CFG/w10.iso" "$D_LOG/$W10_VM.serial.log"; say "$W10_VM 已销毁"
 }
 cmd_w10() {

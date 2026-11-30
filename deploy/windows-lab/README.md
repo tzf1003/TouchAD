@@ -26,7 +26,7 @@ go test -count=1 -tags winlab -v ./internal/protocol/ldapx/ -run Winlab
 ./winlab.sh down                  # 销毁虚拟机、磁盘、快照、网络与口令（--purge 连 ISO 缓存）
 ```
 
-所有命令幂等：`up` 在中途失败后重跑会接着做；`down` 对已销毁的环境也成功；`reset` 总是回到同一个干净状态。`./winlab.sh help` 列出全部命令（`start|stop|status|snapshot|ssh|vnc|test`）。
+所有命令幂等：`up` 在中途失败后重跑会接着做；`down` 对已销毁的环境也成功（前提是 `$WINLAB_HOME` 里还有标记文件，见下）；`reset` 总是回到同一个干净状态。`./winlab.sh help` 列出全部命令（`start|stop|status|snapshot|ssh|vnc|test`）。
 
 ## 资源与耗时（实测：i5-8300H 8 线程 / 13.5 GB 内存 / SSD，宿主同时在跑其他负载）
 
@@ -41,7 +41,7 @@ go test -count=1 -tags winlab -v ./internal/protocol/ldapx/ -run Winlab
 - 所有口令（域管理员、`alice` 等测试用户）与 SSH 密钥在首次 `up` 时**随机生成**，只存在 `$WINLAB_HOME/secrets/`（0600），`./winlab.sh env` 读取后导出为环境变量；`down` 时一并删除。不使用公开的固定口令。
 - 脚本开头 `umask 077`。渲染无人值守文件时要把口令写进暂存文件（`$WINLAB_HOME/cfg/<角色>/autounattend.xml`、`config.json`）和配置光盘：目录 0700、文件 0600（光盘另用 ACL 只给 `libvirt-qemu` 读），**暂存目录在光盘生成后立刻删，光盘在安装成功、失败或 Ctrl-C 时都会删除**（`trap EXIT`）；口令不出现在任何命令行参数里（模板替换走环境变量 + `awk`，不用 `sed -e`）。中断后再 `up` 会重新生成一份光盘接着装。口令只会留在 `secrets/`（0600）与客机内部。
 - 串口日志 `logs/*.serial.log` 为 0600（另给 `libvirt-qemu` 读写 ACL），内容是配置进度，不含口令。
-- `down` 只清理带 `$WINLAB_HOME/.touchad-winlab` 标记文件的目录（由 `up`/`setup-host` 创建），`WINLAB_HOME` 指向 `/` 或 `$HOME` 时拒绝；同时销毁 `winlab-w10`。
+- **`down` 的安全检查**（libvirt 虚拟机与网络按固定名字全局生效，所以必须先证明它们属于这个实验目录）：① 不论目录是否存在，都必须先找到 `$WINLAB_HOME/.touchad-winlab` 标记文件（由 `up`/`setup-host` 创建），找不到就报错退出、不销毁任何东西；`WINLAB_HOME` 指向 `/` 或 `$HOME` 时拒绝；② `WINLAB_HOME` 显式设成空串直接报错，不回落默认目录；③ 拒绝以 root/`sudo` 运行（sudo 会丢环境变量、换 `$HOME`）：加入 libvirt 组后用普通用户直接运行；④ 销毁每台虚拟机前用 `virsh domblklist` 核对磁盘路径都在 `$WINLAB_HOME` 下（且至少一块在 `disks/`），不符就跳过并报错退出，网络与目录数据都不动；网络只在网桥/网段与本脚本一致且无 forward/dhcp 时才销毁。同时销毁 `winlab-w10`。这些检查有 mock 测试 `test/down_test.sh`（假 `virsh`/`id`，CI 的「一致性检查」里跑）。
 - ISO、qcow2、MSI、日志不入库（见本目录 `.gitignore`）。仓库里只有脚本、`guest/` 下的无人值守模板与来宾脚本。
 - 来宾只开放：LDAP/LDAPS/GC、Kerberos、DNS、SMB、WinRM(5985 仅 Kerberos/NTLM 消息级加密，不开 Basic；5986 HTTPS 用实验室 CA 证书)、OpenSSH（仅公钥，密钥由脚本生成，用于宿主→来宾的编排）。
 
