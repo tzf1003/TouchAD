@@ -97,8 +97,7 @@ func (s *Service) Verify(ctx context.Context, actor access.Actor) (Verification,
 		return Verification{}, err
 	}
 	vr, err := s.rec.Verify(ctx)
-	_ = gr.Done(ctx, err, map[string]any{"ok": vr.OK, "checked": vr.Checked, "broken_seq": vr.BrokenSeq})
-	if err != nil {
+	if err := gr.Finish(ctx, err, map[string]any{"ok": vr.OK, "checked": vr.Checked, "broken_seq": vr.BrokenSeq}); err != nil {
 		return Verification{}, err
 	}
 	return Verification{OK: vr.OK, Checked: vr.Checked, BrokenSeq: vr.BrokenSeq, Reason: vr.Reason}, nil

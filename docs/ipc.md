@@ -89,6 +89,10 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 1. `phase=decision`：Guard 的决定，`result` 为 `allowed` 或 `denied`；
 2. `phase=outcome`：操作完成后的结果，`result` 为 `ok` / `error` / `cancelled`，`detail` 含错误码与 `duration_ms`。
 
+写操作的动作结果由服务层经 `Grant.Finish` 写入：操作本身成功但 `outcome` 记录写入失败时，调用返回错误（「已生效，但结果记录写入审计失败」），不静默吞掉；连接测试（`Test*`/`Discover`）的结果仍然返回，审计写入失败只记日志。
+
+高风险动作的放开项各有独立的动作名，审计里可区分：`access.enable_read_only` / `access.disable_read_only`、`access.enable_distinct_approver` / `access.disable_distinct_approver`（风险等级由动作注册表决定，不由调用方传入）。`Test*`/`Discover` 在「跳过证书校验 + 已保存凭据」或明文绑定时按高风险走原生确认。
+
 只有 `allowed` 决定而没有 `outcome`（进程在中途退出）时，页面显示「结果未知」。页面按 `requestId` 合并两条。
 
 ## 5. Channel 约定

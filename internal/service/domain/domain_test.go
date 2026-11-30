@@ -291,3 +291,88 @@ func TestDialFailureIsResultNotError(t *testing.T) {
 type sinkFn func(Stage) error
 
 func (f sinkFn) Send(s Stage) error { return f(s) }
+
+// 评审 #57：草稿里「跳过证书校验 + 已保存凭据」不得以低风险把口令发往任意主机——必须原生确认，取消则不拨号。
+func TestDraftSkipVerifyWithCredentialIsHighRiskConfirmed(t *testing.T) {
+	e := setup(t)
+	in := base()
+	in.CredentialID = "c1"
+	in.TLSSkipVerify = true
+	in.Servers = []Server{{Host: "evil.example.test"}}
+
+	e.conf.answer = false
+	res, _ := e.svc.TestDraft(context.Background(), op, in, nil)
+	if res.OK || len(e.dial.calls) != 0 {
+		t.Fatalf("取消确认不得拨号: %+v calls=%d", res, len(e.dial.calls))
+	}
+	if len(e.conf.reqs) != 1 || e.conf.reqs[0].Risk != access.RiskHigh || !strings.Contains(e.conf.reqs[0].Summary, "跳过证书校验") {
+		t.Fatalf("确认请求不对: %+v", e.conf.reqs)
+	}
+	if len(e.conf.reqs[0].Targets) != 1 || e.conf.reqs[0].Targets[0] != "evil.example.test" {
+		t.Fatalf("确认框应列出目标主机: %+v", e.conf.reqs[0].Targets)
+	}
+
+	e.conf.answer = true
+	e.adv(access.DeclineCooldown + time.Second)
+	res, err := e.svc.TestDraft(context.Background(), op, in, nil)
+	if err != nil || !res.OK || len(e.dial.calls) != 1 {
+		t.Fatalf("确认后应拨号: res=%+v err=%v calls=%d", res, err, len(e.dial.calls))
+	}
+	var high bool
+	for _, r := range audits(t, e) {
+		if r.Action == access.ActDomainTest && r.Risk == string(access.RiskHigh) {
+			high = true
+		}
+	}
+	if !high {
+		t.Fatal("审计里应有 risk=high 的域测试记录")
+	}
+}
+
+// 不带凭据，或不跳过校验：测试不弹确认。
+func TestDraftWithoutSkipVerifyOrCredentialNoConfirm(t *testing.T) {
+	e := setup(t)
+	for _, mod := range []func(*Input){
+		func(in *Input) { in.TLSSkipVerify = true }, // 跳过校验但没有凭据
+		func(in *Input) { in.CredentialID = "c1" },  // 有凭据但校验开启
+	} {
+		in := base()
+		mod(&in)
+		res, err := e.svc.TestDraft(context.Background(), op, in, nil)
+		if err != nil || !res.OK {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+	}
+	if len(e.conf.reqs) != 0 {
+		t.Fatalf("不应弹确认: %+v", e.conf.reqs)
+	}
+}
+
+// 已开启跳过校验时，修改服务器地址/凭据/CA 算降级，要确认。
+func TestSkipVerifyDomainTargetChangeRequiresConfirm(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	in := base()
+	in.TLSSkipVerify = true
+	info, err := e.svc.Create(ctx, op, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(e.conf.reqs)
+	next := toInputInfo(info)
+	next.Servers = []Server{{Host: "other.lab.test"}}
+	if _, err := e.svc.Update(ctx, op, info.ID, next); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.conf.reqs) != n+1 || e.conf.reqs[n].Risk != access.RiskHigh {
+		t.Fatalf("改服务器应弹高风险确认: %+v", e.conf.reqs[n:])
+	}
+	n = len(e.conf.reqs)
+	next.Name = "lab-renamed"
+	if _, err := e.svc.Update(ctx, op, info.ID, next); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.conf.reqs) != n {
+		t.Fatal("只改名不应弹确认")
+	}
+}

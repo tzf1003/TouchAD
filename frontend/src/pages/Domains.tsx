@@ -20,7 +20,7 @@ const DECLINED = "access.confirm_declined";
 export function emptyInput(): DomainInputDTO {
   return {
     name: "", dnsName: "", baseDn: "", netbiosName: "", servers: [], port: 0, transport: "ldaps", useGc: false, authType: "simple",
-    credentialId: "", realm: "", kdcs: [], tlsCaPem: "", timeoutSec: 10, tlsSkipVerify: false, allowPlaintextBind: false, readOnly: false,
+    credentialId: "", realm: "", kdcs: [], tlsCaPem: "", timeoutSec: 10, tlsSkipVerify: false, allowPlaintextBind: false, readOnly: true,
   };
 }
 

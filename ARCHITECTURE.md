@@ -668,5 +668,5 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 界面语言 | 简体中文 + 英文，默认中文；文案全部走 `frontend/src/i18n`（两份同键有测试）；后端错误按 `code` 本地化（负责人决定） | `frontend/src/i18n` |
 | Samba 靶场签名策略 | Samba 默认 `ldap server require strong auth = yes` 在 TLS 上也拒绝未签名 GSSAPI，go-ldap 的 Kerberos 路径因此在默认 Samba 上不可用；strict 域控用 `allow_sasl_over_tls`（明文拒绝、TLS 放行），lenient 用 `no`。这是 Samba 行为，不等于 Windows，Windows 上结论待 `winlab`（#21/#51） | `deploy/samba-ad` |
 | StartTLS 诊断 | go-ldap 的 `StartTLS` 用 `%v` 丢掉握手错误类型，诊断对该路径按文本兜底 | `internal/protocol/ldapx/errors.go` |
-| CSP 的 `style-src` | 基线要求 `style-src 'self'`；目前 `index.html` 带 `'unsafe-inline'`（React 内联 style 属性所需），收紧需逐处改造，留待后续并在 PR 里说明；MyGo 桥接所需 `connect-src` 在 Windows/macOS 实机未测 | `frontend/index.html` |
+| CSP 的 `style-src` | 生产构建的 `index.html` 就是基线：`style-src 'self'`，不含 `'unsafe-inline'`（由 `internal/archtest` 的 `TestCSPBaseline*` 守护）；只有 Vite 开发服务器在 dev 时替换 CSP（放宽 HMR 所需的 `connect-src ws://localhost:5173` 与内联样式），不进入构建产物。MyGo 桥接所需 `connect-src` 在 Windows/macOS 实机未测 | `frontend/index.html` |
 | 凭据指纹 | 不存储、不返回口令的 SHA-256 之类指纹 | `internal/service/credential` |

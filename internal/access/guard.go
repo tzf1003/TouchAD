@@ -200,6 +200,19 @@ type Grant struct {
 // RequestID 返回关联判定与结果记录的请求 ID。
 func (gr *Grant) RequestID() string { return gr.requestID }
 
+// Finish 是 Done 的返回值版本：动作本身失败时原样返回 opErr；动作已成功但结果记录写不进审计时，
+// 返回带说明的错误（动作已生效，调用方不应回滚，但不能把「审计缺口」静默吞掉）。
+func (gr *Grant) Finish(ctx context.Context, opErr error, detail any) error {
+	derr := gr.Done(ctx, opErr, detail)
+	if opErr != nil {
+		return opErr
+	}
+	if derr != nil {
+		return fmt.Errorf("access: 操作已生效，但结果记录写入审计失败: %w", derr)
+	}
+	return nil
+}
+
 // Done 写结果记录（phase=outcome）：err==nil 记 ok，否则记 error（错误文本脱敏）。可多次调用，只记一次。
 // 返回审计写入错误（调用方应记录日志，但不应因此回滚已完成的动作）。
 func (gr *Grant) Done(ctx context.Context, err error, detail any) error {

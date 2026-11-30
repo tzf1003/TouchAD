@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"sort"
 	"strings"
@@ -131,10 +132,11 @@ func (s *Service) Create(ctx context.Context, actor access.Actor, in Input) (Inf
 	d.ID, d.ProjectID, d.CreatedAt, d.UpdatedAt = id, store.DefaultProjectID, now, now
 	if err := s.st.Domains().Create(ctx, d); err != nil {
 		err = s.mapStoreErr(err, in.Name)
-		_ = gr.Done(ctx, err, nil)
-		return Info{}, err
+		return Info{}, gr.Finish(ctx, err, nil)
 	}
-	_ = gr.Done(ctx, nil, map[string]any{"id": id})
+	if err := gr.Finish(ctx, nil, map[string]any{"id": id}); err != nil {
+		return toInfo(d), err
+	}
 	return toInfo(d), nil
 }
 
@@ -161,10 +163,11 @@ func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in 
 	next.NamingContexts, next.LastTestAt, next.LastTestStatus, next.LastTestError = cur.NamingContexts, cur.LastTestAt, cur.LastTestStatus, cur.LastTestError
 	if err := s.st.Domains().Update(ctx, next); err != nil {
 		err = s.mapStoreErr(err, in.Name)
-		_ = gr.Done(ctx, err, nil)
-		return Info{}, err
+		return Info{}, gr.Finish(ctx, err, nil)
 	}
-	_ = gr.Done(ctx, nil, map[string]any{"id": id})
+	if err := gr.Finish(ctx, nil, map[string]any{"id": id}); err != nil {
+		return toInfo(next), err
+	}
 	return toInfo(next), nil
 }
 
@@ -179,9 +182,7 @@ func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) err
 	if err != nil {
 		return err
 	}
-	err = s.st.Domains().Delete(ctx, id)
-	_ = gr.Done(ctx, err, nil)
-	return err
+	return gr.Finish(ctx, s.st.Domains().Delete(ctx, id), nil)
 }
 
 func (s *Service) mapStoreErr(err error, name string) error {
@@ -229,10 +230,26 @@ func downgrades(cur *store.Domain, in Input) []string {
 	if in.AllowPlaintextBind && (cur == nil || !cur.AllowPlaintextBind) {
 		out = append(out, "开启「允许明文绑定」（口令明文经网络传输；Kerberos 在明文连接上只保护口令，不保护会话内容）")
 	}
+	// 已经开着「跳过证书校验」时，再改服务器地址/凭据/CA，等于把已保存凭据发往未验证的新目标：同样按降级确认。
+	if cur != nil && cur.TLSSkipVerify && in.TLSSkipVerify && skipVerifyTargetChanged(cur, in) {
+		out = append(out, "「跳过证书校验」已开启，且服务器地址/凭据/CA 发生变化（已保存的凭据会发往未验证身份的目标）")
+	}
 	if cur != nil && cur.ReadOnly && !in.ReadOnly {
 		out = append(out, "关闭该域的「只读」（之后允许对该域做写操作）")
 	}
 	return out
+}
+
+func skipVerifyTargetChanged(cur *store.Domain, in Input) bool {
+	if cur.CredentialID != in.CredentialID || cur.TLSCAPEM != in.TLSCAPEM || len(cur.Servers) != len(in.Servers) {
+		return true
+	}
+	for i, sv := range cur.Servers {
+		if sv.Host != in.Servers[i].Host || sv.Addr != in.Servers[i].Addr {
+			return true
+		}
+	}
+	return false
 }
 
 func digest(in Input) string {
@@ -543,6 +560,14 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 		req.Targets = hostsOf(in.Servers)
 		req.Digest = digest(in)
 	}
+	// 跳过证书校验 + 已保存凭据：口令会发给任何能冒充该地址的主机（草稿里的服务器地址由页面传入，可以是任意主机）。
+	// 与明文绑定同级，必须经 Go 侧原生确认，不能以低风险直接发出。
+	if in.TLSSkipVerify && in.CredentialID != "" && !plaintext {
+		req.Risk = access.RiskHigh
+		req.Summary = summary + "：跳过证书校验并向未验证身份的主机发送已保存的凭据"
+		req.Targets = hostsOf(in.Servers)
+		req.Digest = digest(in)
+	}
 	var res TestResult
 	emit := func(st Stage) {
 		res.Stages = append(res.Stages, st)
@@ -569,7 +594,9 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 	}
 	plan, err := s.buildAuth(ctx, in)
 	if err != nil {
-		_ = gr.Done(ctx, err, nil)
+		if derr := gr.Done(ctx, err, nil); derr != nil {
+			slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDomainTest, "err", derr)
+		}
 		return res, err
 	}
 	defer plan.zero()
@@ -629,7 +656,10 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 			doneErr = errors.New("connection test failed")
 		}
 	}
-	_ = gr.Done(ctx, doneErr, detail)
+	if derr := gr.Done(ctx, doneErr, detail); derr != nil {
+		// 测试结果本身有效，不因审计写入失败而丢弃；记日志以便排查。
+		slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDomainTest, "err", derr)
+	}
 	return res, nil
 }
 
