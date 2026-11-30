@@ -20,7 +20,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 ## Phase 1 遗留（未完成）
 
 1. **#12 实机验证**（issue 仍开着）。CI 只验证了构建、单测与安装包存在，下面三项要在真实 Windows/macOS 上看：
-   - Windows 10 上没有 WebView2 Runtime 时的行为。MyGo 的 NSIS 安装包不引导安装运行时，缺失时首个窗口报错；`windows-latest` 预装了运行时，CI 复现不了，需要一台没有运行时的 Win10 出截图或日志。
+   - Windows 10 上没有 WebView2 Runtime 时的行为。MyGo 的 NSIS 安装包不引导安装运行时，缺失时首个窗口报错；`windows-latest` 预装了运行时，CI 复现不了，需要一台没有运行时的 Win10 出截图或日志（已用 `deploy/windows-lab` 的 `winlab.sh w10 up` 复现：无窗口、退出码 2、stderr panic，见 README 与 #12；窗口/导航锁定、钥匙串、生产 CSP 三项仍待真机）。
    - 窗口与导航锁定（§2.2）、钥匙串读写、MyGo 桥接在生产 CSP（`connect-src 'self'`）下是否正常。
    - 安装包未签名时的系统提示（签名/公证本身在 #49）。
 2. **#17 要补的两处差距**（Phase 1 实现与负责人决定之间，见 ARCHITECTURE §13.5）：

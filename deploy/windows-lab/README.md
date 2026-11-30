@@ -47,6 +47,7 @@ go test -count=1 -tags winlab -v ./internal/protocol/ldapx/ -run Winlab
 | 内容 | 来源 | 校验 |
 | --- | --- | --- |
 | Windows Server 2022 评估版 ISO（英文，build 20348.169，180 天） | 微软评估中心，`https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US`（重定向到 `software-static.download.prss.microsoft.com`） | SHA-256 `3e4fa6d8507b554856fc9ca6079cc402df11a8b79344871669f0251535255325`（写死在 `winlab.sh`；校验不符就拒绝使用，不继续） |
+| Windows 10 企业评估版 ISO（英文，19045 / 22H2 旧版，仅 `w10` 复现 #12 用） | 微软评估中心，`https://go.microsoft.com/fwlink/p/?LinkID=2208844&clcid=0x409&culture=en-us&country=US` | SHA-256 `ef7312733a9f5d7d51cfa04ac497671995674ca5e1058d5164d6028f0938d668`（`WINLAB_W10_ISO_SHA256` 可覆盖） |
 | Win32-OpenSSH 10.0.0.0p2-Preview MSI | `https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64-v10.0.0.0.msi` | SHA-256 `ddec9c53864280759cf9f74791cefd387100e3946aa849a1c138a4ed1b96b7d9` |
 
 微软会不定期重发评估 ISO，重发后校验和会变：脚本会明确报错，确认新 ISO 来源可信后用 `WINLAB_ISO_SHA256=<新值>` 覆盖，再把新值更新进脚本。映像按**名称**选（`Windows Server 2022 SERVERSTANDARDCORE`），不依赖下标。可用 `WINLAB_ISO=/path/to.iso` 改用本地已下载的 ISO。
@@ -71,6 +72,15 @@ go test -count=1 -tags winlab -v ./internal/protocol/ldapx/ -run Winlab
 | `strict` | 2 | 2（始终要求通道绑定） | 观察 Kerberos 通道绑定拒绝（`80090346`） |
 
 快照在 `default` 下制作；`reset` 之后回到 `default`。测试用 `TOUCHAD_WINLAB_POLICY=default|sign|strict` 告诉用例当前策略，用例据此断言。
+
+## Windows 10 缺少 WebView2 的复现（#12）
+
+`./winlab.sh w10 up`：另起一台 `winlab-w10`（3 GB 内存、不加域、不进快照），无人值守装 Windows 10 企业评估版，只接隔离网络（无外网，所以 WebView2 不会被自动装上）。自动登录后脚本从 CI 产物（`gh run download`，或 `WINLAB_TOUCHAD_DIR` 指向已下载目录）取 `TouchAD.exe` 与 NSIS 安装包，运行并把结果经串口写进 `logs/winlab-w10.serial.log`，宿主自动截图到 `out/w10-*.png`（`w10 shot|log|down`）。约 8 分钟。**实测（master 的 CI 产物，MyGo v0.10.0）：**
+
+- 干净的 Win10 22H2 没有 WebView2（注册表 `EdgeUpdate\Clients\{F3017226-…}`、`EdgeWebView` 目录均不存在，也没有新版 Edge）。
+- 直接运行 `TouchAD.exe`：进程立即退出，退出码 2，**屏幕上没有任何窗口或对话框**（应用是 GUI 子系统，stderr 用户看不到）；stderr 为 `panic: mygo: cannot create window: mygo: the Microsoft Edge WebView2 Runtime is not installed; get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703`，调用栈在 `mygo/window.go:689`。
+- NSIS 安装包 `/S` 静默安装退出码 0，装完 WebView2 注册表项仍不存在：**安装包没有装运行时**（隔离网络下无法验证联网时安装包会不会下载引导；HANDOFF 的既有判断是「不引导」，本次只证实了离线静默安装不装）。
+- 结论：缺运行时的 Win10 用户会遇到「双击没有任何反应」。建议（另开 issue）：启动前自己检测运行时，缺失时用原生消息框提示并给出下载链接，或在安装包里打包 Evergreen 引导程序。
 
 ## 集成测试（不进 CI）
 

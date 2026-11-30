@@ -34,6 +34,12 @@ IMAGE_NAME='Windows Server 2022 SERVERSTANDARDCORE'   # 按名称选映像（ins
 ISO_SERVER_URL='https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US'
 ISO_SERVER_SHA256=${WINLAB_ISO_SHA256:-3e4fa6d8507b554856fc9ca6079cc402df11a8b79344871669f0251535255325}
 ISO_SERVER_FILE=server2022-eval-x64-en-us.iso
+# Windows 10 企业评估版（#12：复现「没有 WebView2 Runtime 的 Win10」）；90 天评估，build 19045.2006（22H2，2022-09 发布），SHA-256 为本机下载后的实测值。
+ISO_W10_URL='https://go.microsoft.com/fwlink/p/?LinkID=2208844&clcid=0x409&culture=en-us&country=US'
+ISO_W10_SHA256=${WINLAB_W10_ISO_SHA256:-ef7312733a9f5d7d51cfa04ac497671995674ca5e1058d5164d6028f0938d668}
+ISO_W10_FILE=win10-eval-x64-en-us.iso
+IMAGE_NAME_W10='Windows 10 Enterprise Evaluation'
+W10_VM=winlab-w10; W10_MEM_MB=${WINLAB_W10_MEM_MB:-3072}
 SSH_MSI_URL=https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64-v10.0.0.0.msi
 SSH_MSI_SHA256=ddec9c53864280759cf9f74791cefd387100e3946aa849a1c138a4ed1b96b7d9
 SSH_MSI_FILE=OpenSSH-Win64-v10.0.0.0.msi
@@ -149,7 +155,7 @@ EOF
   V net-autostart --disable "$NET_NAME" >/dev/null 2>&1 || true
 }
 
-domain_xml() { # name mem_mb disk cfgiso serial
+domain_xml() { # name mem_mb disk cfgiso serial [bootiso]
   cat <<EOF
 <domain type='kvm'>
   <name>$1</name>
@@ -164,7 +170,7 @@ domain_xml() { # name mem_mb disk cfgiso serial
   <devices>
     <emulator>/usr/bin/qemu-system-x86_64</emulator>
     <disk type='file' device='disk'><driver name='qemu' type='qcow2' cache='writeback' discard='unmap'/><source file='$3'/><target dev='sda' bus='sata'/></disk>
-    <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='$D_ISO/$ISO_SERVER_FILE'/><target dev='sdb' bus='sata'/><readonly/></disk>
+    <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='${6:-$D_ISO/$ISO_SERVER_FILE}'/><target dev='sdb' bus='sata'/><readonly/></disk>
     <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='$4'/><target dev='sdc' bus='sata'/><readonly/></disk>
     <interface type='network'><source network='$NET_NAME'/><model type='e1000e'/></interface>
     <serial type='file'><source path='$5' append='on'/><target type='isa-serial' port='0'/></serial>
@@ -388,6 +394,86 @@ cmd_dc_policy() {
   say "域控已按 '$p' 运行"
 }
 
+# ---- #12：Windows 10 企业评估版（无 WebView2 Runtime）复现 -------------------------------------------
+# 与域环境相互独立：自己的虚拟机 winlab-w10，只接隔离网络（无外网，所以 WebView2 不会被自动装上），不加域、不做快照。
+w10_fetch() {
+  ensure_dirs
+  local iso=$D_ISO/$ISO_W10_FILE
+  if [ -n "${WINLAB_W10_ISO:-}" ]; then
+    [ -f "$WINLAB_W10_ISO" ] || die "WINLAB_W10_ISO 不存在：$WINLAB_W10_ISO"
+    verify_sha "$WINLAB_W10_ISO" "$ISO_W10_SHA256"; ln -sfn "$(readlink -f "$WINLAB_W10_ISO")" "$iso"
+  elif [ -e "$iso" ]; then verify_sha "$iso" "$ISO_W10_SHA256"
+  else
+    say "下载 Windows 10 企业评估版 ISO（约 5.5 GB，可断点续传）；使用即表示接受微软评估版许可条款"
+    curl -L -C - --retry 5 --fail -o "$iso.part" "$ISO_W10_URL"
+    verify_sha "$iso.part" "$ISO_W10_SHA256"; mv "$iso.part" "$iso"
+  fi
+}
+
+# 待测的 TouchAD 产物：WINLAB_TOUCHAD_DIR 里要有 TouchAD.exe 与 touchad-setup-*.exe（CI 的 touchad-Windows 产物里的 windows-amd64/）。
+w10_artifact() {
+  local d=${WINLAB_TOUCHAD_DIR:-}
+  if [ -z "$d" ]; then
+    command -v gh >/dev/null || die "设 WINLAB_TOUCHAD_DIR=<含 TouchAD.exe 与 touchad-setup-*.exe 的目录>（或装 gh 自动取最新 master 的 CI 产物）"
+    d=$D_OUT/touchad-artifact; rm -rf "$d"; mkdir -p "$d"
+    local rid; rid=$(gh run list --branch master --workflow CI --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+    gh run download "$rid" -n touchad-Windows -D "$d" >&2; d=$d/windows-amd64
+    say "使用 master 的 CI 产物（run $rid）" 
+  fi
+  ls "$d"/TouchAD.exe "$d"/touchad-setup-*.exe >/dev/null 2>&1 || die "$d 里缺 TouchAD.exe 或 touchad-setup-*.exe"
+  echo "$d"
+}
+
+w10_up() {
+  ensure_dirs; check_acl; preflight "$W10_MEM_MB"; ensure_network; w10_fetch
+  V dominfo "$W10_VM" >/dev/null 2>&1 && die "$W10_VM 已存在：./winlab.sh w10 down 后重来"
+  if running "$DC_VM" || running "$MEMBER_VM"; then warn "域环境虚拟机还在运行，内存会很紧；建议先 ./winlab.sh stop"; fi
+  local art pw d=$D_CFG/w10 log=$D_LOG/$W10_VM.serial.log disk=$D_DISK/$W10_VM.qcow2 t0; t0=$(now)
+  art=$(w10_artifact); pw=$(gen_pw)
+  rm -rf "$d"; mkdir -p "$d"
+  { printf '\xef\xbb\xbf'; cat "$HERE/guest/webview2-check.ps1"; } > "$d/check.ps1"
+  sed -e "s|@IMAGE_NAME@|$IMAGE_NAME_W10|" -e "s|@PASSWORD@|$pw|g" "$HERE/guest/webview2-unattend.xml.tmpl" > "$d/autounattend.xml"
+  cp "$art/TouchAD.exe" "$d/"; cp "$(ls "$art"/touchad-setup-*.exe | head -1)" "$d/touchad-setup.exe"
+  genisoimage -quiet -V W10CFG -J -r -o "$D_CFG/w10.iso" "$d"; chmod 640 "$D_CFG/w10.iso"
+  qemu-img create -q -f qcow2 "$disk" 40G; : > "$log"; chmod 666 "$log" 2>/dev/null || true
+  local x; x=$(mktemp); domain_xml "$W10_VM" "$W10_MEM_MB" "$disk" "$D_CFG/w10.iso" "$log" "$D_ISO/$ISO_W10_FILE" > "$x"
+  V define "$x" >/dev/null; rm -f "$x"; V start "$W10_VM" >/dev/null
+  say "$W10_VM 已启动（Windows 10 无人值守安装，约 15 分钟）；VNC $(V vncdisplay "$W10_VM" 2>/dev/null)"
+  for _ in $(seq 1 45); do V send-key "$W10_VM" KEY_ENTER >/dev/null 2>&1 || true; sleep 1; done
+  local seen=0 n
+  while ! grep -q '^W10 READY' "$log"; do
+    n=$(wc -l < "$log"); [ "$n" -gt "$seen" ] && { tail -n +"$((seen + 1))" "$log" | tr -d '\r' | grep '^W10 ' >&2 || true; seen=$n; }
+    [ $(($(now) - t0)) -lt "${WINLAB_BUILD_TIMEOUT:-3600}" ] || die "超时；VNC $(V vncdisplay "$W10_VM")"
+    [ "$(grep -c 'scenario1-done' "$log")" -eq 1 ] && [ ! -f "$D_OUT/w10-scenario1.png" ] && { sleep 3; w10_shot "$D_OUT/w10-scenario1.png" || true; }
+    sleep 10
+  done
+  tail -n +"$((seen + 1))" "$log" | tr -d '\r' | grep '^W10 ' >&2 || true
+  w10_shot "$D_OUT/w10-final.png" || true
+  say "完成，用时 $(fmt $(($(now) - t0)))；日志 $log，截图 $D_OUT/w10-*.png"
+}
+
+w10_shot() { # [输出.png]
+  local out=${1:-$D_OUT/w10-$(date +%H%M%S).png} tmp; tmp=$(mktemp)
+  V screenshot "$W10_VM" "$tmp" >/dev/null || return 1
+  if file "$tmp" | grep -q PNG; then mv "$tmp" "$out"; else
+    python3 -I -c 'import sys;from PIL import Image;Image.open(sys.argv[1]).save(sys.argv[2])' "$tmp" "$out" 2>/dev/null || { mv "$tmp" "${out%.png}.ppm"; out=${out%.png}.ppm; }
+    rm -f "$tmp"
+  fi
+  echo "$out"
+}
+
+cmd_w10() {
+  local sub=${1:-}; shift || true
+  case $sub in
+    up) w10_up "$@";;
+    shot) w10_shot "$@";;
+    log) cat "$D_LOG/$W10_VM.serial.log";;
+    down) V destroy "$W10_VM" >/dev/null 2>&1 || true; V undefine "$W10_VM" >/dev/null 2>&1 || true
+          rm -rf "$D_DISK/$W10_VM.qcow2" "$D_CFG/w10" "$D_CFG/w10.iso" "$D_LOG/$W10_VM.serial.log"; say "$W10_VM 已销毁";;
+    *) die "w10 up|shot [文件]|log|down";;
+  esac
+}
+
 cmd_vnc() { V vncdisplay "${1:-$DC_VM}"; }
 
 cmd_setup_host() {
@@ -423,6 +509,7 @@ winlab.sh <命令>
   ssh dc|member [命令] 经公钥 SSH 在虚拟机里执行 PowerShell
   dc-policy default|sign|strict   切换域控的 LDAP 签名/通道绑定策略
   vnc [虚拟机名]       显示 VNC 地址（仅 127.0.0.1）
+  w10 up|shot|log|down 复现 #12：Windows 10 企业评估版（无 WebView2）上运行 TouchAD，记录行为并截图
 EOF
 }
 
@@ -432,7 +519,7 @@ main() {
     setup-host) cmd_setup_host "$@";; fetch) cmd_fetch;; up) cmd_up "$@";; down) cmd_down "$@";;
     start) cmd_start "$@";; stop) cmd_stop;; snapshot) cmd_snapshot "$@";; restore) cmd_restore "$@";; reset) cmd_reset "$@";;
     status) cmd_status;; env) cmd_env;; test) cmd_test "$@";; ssh) cmd_ssh "$@";; dc-policy) cmd_dc_policy "$@";;
-    vnc) cmd_vnc "$@";; help|-h|--help) cmd_help;; *) cmd_help; exit 2;;
+    vnc) cmd_vnc "$@";; w10) cmd_w10 "$@";; help|-h|--help) cmd_help;; *) cmd_help; exit 2;;
   esac
 }
 main "$@"
