@@ -500,7 +500,8 @@ EOF
 
 cmd_test() { # 运行 -tags winlab 的集成测试
   local root; root=$(cd "$HERE/../.." && pwd)
-  ( cd "$root" && eval "$(cmd_env)" && go test -count=1 -v -tags winlab "${@:-./internal/protocol/... ./internal/service/...}" )
+  [ $# -gt 0 ] || set -- ./internal/protocol/... ./internal/service/...   # 必须是多个参数，写在双引号默认值里会变成一个包路径
+  ( cd "$root" && eval "$(cmd_env)" && go test -count=1 -v -tags winlab "$@" )
 }
 
 cmd_ssh() { local r=${1:-}; [ -n "$r" ] || die "ssh dc|member [命令]"; shift; ssh_ "$r" "$@"; }

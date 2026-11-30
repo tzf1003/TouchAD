@@ -175,7 +175,7 @@ func TestWinlabDomainConnectionTest(t *testing.T) {
 	all, _, _ := e.rec.List(ctx, store.AuditFilter{}, store.Page{Limit: 500})
 	for _, r := range all {
 		if strings.Contains(string(r.Detail), e.pass) {
-			t.Fatalf("审计里出现了口令明文: %s", r.Detail)
+			t.Fatalf("审计记录 %s（%s）里出现了口令明文（已省略内容）", r.ID, r.Action)
 		}
 	}
 	if v, err := e.rec.Verify(ctx); err != nil || !v.OK {

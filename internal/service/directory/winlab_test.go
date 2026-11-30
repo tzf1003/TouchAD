@@ -9,7 +9,7 @@ package directory
 //	deploy/windows-lab/winlab.sh up
 //	deploy/windows-lab/winlab.sh test ./internal/service/...
 //
-// 没设 TOUCHAD_WINLAB=1 时整组跳过。需要 PowerShell 对照值的断言经 `winlab.sh ssh dc` 取（取不到则只记日志，不静默通过）。
+// 没设 TOUCHAD_WINLAB=1 时整组跳过。需要 PowerShell 对照值的断言经 `winlab.sh ssh dc` 取（取不到则让用例失败，不静默通过）。
 
 import (
 	"context"
@@ -365,35 +365,38 @@ func TestWinlabDirectoryRead(t *testing.T) {
 	})
 
 	t.Run("laps_bitlocker_masked", func(t *testing.T) {
-		// 在 OU=Workstations 建一个带 ms-Mcs-AdmPwd 之类属性的对象不现实（评估版架构没有 LAPS 扩展）；
-		// 这里用 BitLocker 恢复对象（msFVE-RecoveryInformation 是内建类）验证 8.3 清单里的 msFVE-RecoveryPassword 被屏蔽。
-		script := `$p="CN=WS01,OU=Workstations,OU=Corp,` + e.baseDN + `"; ` +
-			`if(-not (Get-ADObject -SearchBase $p -Filter 'objectClass -eq "msFVE-RecoveryInformation"' -ErrorAction SilentlyContinue)){` +
+		// 评估版架构没有 LAPS 扩展；用 BitLocker 恢复对象（msFVE-RecoveryInformation 是内建类，父对象必须是计算机）
+		// 验证 8.3 清单里的 msFVE-RecoveryPassword 被屏蔽。对象建在临时 OU 下，随临时 OU 递归删除。
+		tmp := wlTempOU(t, lb, e.baseDN)
+		const bitlockerPW = "111111-222222-333333-444444-555555-666666-777777-888888"
+		script := `$o='` + tmp + `'; New-ADComputer -Name WLBL01 -Path $o -Enabled $false; $p='CN=WLBL01,'+$o; ` +
 			`New-ADObject -Name '2024-01-01T00:00:00-00:00{11111111-2222-3333-4444-555555555555}' -Type msFVE-RecoveryInformation -Path $p ` +
-			`-OtherAttributes @{'msFVE-RecoveryPassword'='111111-222222-333333-444444-555555-666666-777777-888888';'msFVE-RecoveryGuid'=[guid]'11111111-2222-3333-4444-555555555555'}}; 'ok'`
+			`-OtherAttributes @{'msFVE-RecoveryPassword'='` + bitlockerPW + `';'msFVE-RecoveryGuid'=[guid]'11111111-2222-3333-4444-555555555555'}; 'ok'`
 		if out, err := wlPS(t, script); err != nil || !strings.HasSuffix(out, "ok") {
-			t.Skipf("建 BitLocker 恢复对象失败（%v %q）；该项未测", err, out)
+			t.Fatalf("建 BitLocker 恢复对象失败（%v %q）", err, out)
 		}
-		pg, err := lb.svc.Search(ctx, lb.op, SearchRequest{DomainID: lb.domID, BaseDN: "OU=Workstations," + corp, Scope: ScopeSub, Filter: "(objectClass=msFVE-RecoveryInformation)", Attributes: []string{"cn", "msFVE-RecoveryPassword"}})
+		pg, err := lb.svc.Search(ctx, lb.op, SearchRequest{DomainID: lb.domID, BaseDN: tmp, Scope: ScopeSub, Filter: "(objectClass=msFVE-RecoveryInformation)", Attributes: []string{"cn", "msFVE-RecoveryPassword"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(pg.Entries) == 0 {
-			t.Fatal("应读到恢复对象")
-		}
+		var withAttr int
 		for _, en := range pg.Entries {
 			a, ok := wlAttr(en, "msFVE-RecoveryPassword")
 			if !ok {
 				continue
 			}
+			withAttr++
 			if !a.Masked {
-				t.Errorf("msFVE-RecoveryPassword 应被屏蔽: %+v", a)
+				t.Errorf("msFVE-RecoveryPassword 应被屏蔽（Masked=true）")
 			}
 			for _, v := range a.Values {
 				if v.Raw != "" || strings.Contains(v.Display, "111111-222222") {
-					t.Errorf("BitLocker 恢复口令泄露: %+v", v)
+					t.Errorf("BitLocker 恢复口令泄露（已省略内容）")
 				}
 			}
+		}
+		if withAttr == 0 {
+			t.Fatalf("应读到带 msFVE-RecoveryPassword 属性（被屏蔽）的恢复对象，实际 %d 个条目都没有该属性", len(pg.Entries))
 		}
 	})
 
@@ -404,6 +407,13 @@ func TestWinlabDirectoryRead(t *testing.T) {
 			in.KDCs = []string{e.dcAddr + ":88"}
 		})
 		pg, err := lb.svc.Search(ctx, lb.op, SearchRequest{DomainID: kid, BaseDN: "OU=Users," + corp, Scope: ScopeOne, Filter: "(sAMAccountName=alice)", Attributes: []string{"cn"}})
+		if os.Getenv("TOUCHAD_WINLAB_POLICY") == "strict" {
+			// 已知限制（ARCHITECTURE.md §6.2）：LdapEnforceChannelBinding=2 时 Kerberos 缺通道绑定，应得到明确的通道绑定诊断。
+			if err == nil || !strings.Contains(err.Error(), "channel_binding") && !strings.Contains(wlCodeOf(err), "channel_binding") {
+				t.Fatalf("strict 策略下 Kerberos 读取应报 channel_binding：err=%v", err)
+			}
+			return
+		}
 		if err != nil {
 			t.Fatalf("Kerberos（GSSAPI over LDAPS）读取失败：%v", err)
 		}
@@ -513,6 +523,20 @@ func TestWinlabExplorer(t *testing.T) {
 
 // ---- #17 写操作 ----
 
+// setDomainReadOnly 把域条目的只读开关设成 ro（其余字段保持不变）。
+func (lb *wlLab) setDomainReadOnly(ctx context.Context, ro bool) error {
+	cur, err := lb.dom.Get(ctx, lb.op, lb.domID)
+	if err != nil {
+		return err
+	}
+	in := domain.Input{Name: cur.Name, DNSName: cur.DNSName, BaseDN: cur.BaseDN, NetBIOSName: cur.NetBIOSName, Servers: cur.Servers, Port: cur.Port, Transport: cur.Transport,
+		AuthType: cur.AuthType, CredentialID: cur.CredentialID, TLSCAPEM: cur.TLSCAPEM, ReadOnly: ro, TimeoutSec: cur.TimeoutSec}
+	_, err = lb.dom.Update(ctx, lb.op, lb.domID, in)
+	return err
+}
+
+// wlTempOU 在 base 下建一个临时 OU，并登记清理：先恢复时钟/确认/写模式/域的可写状态，再递归删除；
+// 任何一步失败都用 t.Error 报出来（否则会在实验域里静默留下 OU=wlw*）。
 func wlTempOU(t *testing.T, lb *wlLab, base string) string {
 	t.Helper()
 	ou := fmt.Sprintf("wlw%d", time.Now().UnixNano())
@@ -521,10 +545,18 @@ func wlTempOU(t *testing.T, lb *wlLab, base string) string {
 		t.Fatalf("建临时 OU：%v", err)
 	}
 	t.Cleanup(func() {
+		ctx := context.Background()
 		lb.g.SetClock(time.Now)
 		lb.conf.set(true)
-		_ = lb.g.EnableWriteMode(context.Background(), lb.op, 0)
-		_, _ = lb.svc.DeleteEntry(context.Background(), lb.op, DeleteRequest{DomainID: lb.domID, DN: res.DN, Recursive: true})
+		if err := lb.g.EnableWriteMode(ctx, lb.op, 0); err != nil {
+			t.Errorf("清理：开启写模式失败：%v", err)
+		}
+		if err := lb.setDomainReadOnly(ctx, false); err != nil {
+			t.Errorf("清理：恢复域可写失败：%v", err)
+		}
+		if _, err := lb.svc.DeleteEntry(ctx, lb.op, DeleteRequest{DomainID: lb.domID, DN: res.DN, Recursive: true}); err != nil {
+			t.Errorf("清理：删除临时 OU %s 失败（会残留在实验域里）：%v", res.DN, err)
+		}
 	})
 	return res.DN
 }
@@ -620,7 +652,7 @@ func TestWinlabWriteLifecycle(t *testing.T) {
 	rs, _, _ := lb.rec.List(ctx, store.AuditFilter{}, store.Page{Limit: 500})
 	for _, r := range rs {
 		if strings.Contains(string(r.Detail), pw) || strings.Contains(string(r.Detail), e.adminPass) {
-			t.Fatalf("审计泄露了口令: %+v", r)
+			t.Fatalf("审计记录 %s（%s）里出现了口令（已省略内容）", r.ID, r.Action)
 		}
 	}
 	if v, err := lb.rec.Verify(ctx); err != nil || !v.OK {
@@ -664,7 +696,10 @@ func TestWinlabWriteGuard(t *testing.T) {
 	}
 
 	// 非叶子：预检失败不弹确认；递归删除只弹一次
-	parent, _ := lb.svc.AddEntry(ctx, op, AddRequest{DomainID: lb.domID, ParentDN: ou, RDN: "OU=tree", ObjectClasses: []string{"top", "organizationalUnit"}})
+	parent, err := lb.svc.AddEntry(ctx, op, AddRequest{DomainID: lb.domID, ParentDN: ou, RDN: "OU=tree", ObjectClasses: []string{"top", "organizationalUnit"}})
+	if err != nil {
+		t.Fatalf("建 OU=tree：%v", err)
+	}
 	for i := 0; i < 3; i++ {
 		if _, err := lb.svc.AddEntry(ctx, op, AddRequest{DomainID: lb.domID, ParentDN: parent.DN, RDN: fmt.Sprintf("OU=c%d", i), ObjectClasses: []string{"top", "organizationalUnit"}}); err != nil {
 			t.Fatal(err)
@@ -735,16 +770,18 @@ func TestWinlabWriteGuard(t *testing.T) {
 	if err := lb.g.EnableWriteMode(ctx, op, 0); err != nil {
 		t.Fatal(err)
 	}
-	cur, _ := lb.dom.Get(ctx, op, lb.domID)
-	ro := domain.Input{Name: cur.Name, DNSName: cur.DNSName, BaseDN: cur.BaseDN, NetBIOSName: cur.NetBIOSName, Servers: cur.Servers, Port: cur.Port, Transport: cur.Transport,
-		AuthType: cur.AuthType, CredentialID: cur.CredentialID, TLSCAPEM: cur.TLSCAPEM, ReadOnly: true, TimeoutSec: cur.TimeoutSec}
-	if _, err := lb.dom.Update(ctx, op, lb.domID, ro); err != nil {
+	if err := lb.setDomainReadOnly(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	try("域只读", "access.domain_read_only")
+	try("域只读", "access.domain_read_only") // 清理由 wlTempOU 的 Cleanup 先恢复域可写再删 OU
+
 }
 
-// systemFlags 禁止改名：确认框必须点明风险；确认被拒则不发请求；同意后服务器本身也拒绝（纵深防御），对象保持原名。
+// systemFlags 禁止改名：确认框必须点明风险；确认被拒则不发请求，对象保持原名。
+// 只测「拒绝确认」这一支：普通 OU 的 systemFlags 是系统属性，没法在测试 OU 上人为设出 DISALLOW_RENAME
+// （Set-ADObject/New-ADObject 均报 "owned by the system"），而同意确认会真的对 OU=Domain Controllers 发改名请求，
+// 测试不应动关键对象。「同意后服务器也拒绝」（rc53 WILL_NOT_PERFORM）在 #51 的一次性实测里验证过，不进常驻测试。
+// 另测删除保护：ProtectedFromAccidentalDeletion 的 OU 在同意确认后仍被服务器拒绝（建在临时 OU 下，清理时先取消保护）。
 func TestWinlabSystemFlagsRenameForbidden(t *testing.T) {
 	e := wlRequire(t)
 	lb := newWlLab(t, e, e.adminUser, e.adminPass)
@@ -755,7 +792,7 @@ func TestWinlabSystemFlagsRenameForbidden(t *testing.T) {
 	if sf, ok := lb.attr(t, dcOU, "systemFlags"); !ok || len(sf) == 0 {
 		t.Fatalf("Domain Controllers 应有 systemFlags: %v", sf)
 	}
-	// 1) 拒绝确认：不改名；确认请求里有 systemFlags 风险项
+	// 拒绝确认：不改名；确认请求里有 systemFlags 风险项
 	lb.conf.set(false)
 	before := lb.conf.count()
 	_, err := lb.svc.RenameEntry(ctx, op, RenameRequest{DomainID: lb.domID, DN: dcOU, NewRDN: "OU=DC-Renamed"})
@@ -778,38 +815,33 @@ func TestWinlabSystemFlagsRenameForbidden(t *testing.T) {
 	if _, ok := lb.attr(t, dcOU, "ou"); !ok {
 		t.Fatal("被拒后对象应保持原名")
 	}
-	// 2) 同意确认：服务器拒绝（受保护对象），对象仍在原处；并且审计里有失败的 outcome
-	lb.conf.set(true)
-	lb.skip(access.DeclineCooldown + time.Second)
-	_, err = lb.svc.RenameEntry(ctx, op, RenameRequest{DomainID: lb.domID, DN: dcOU, NewRDN: "OU=DC-Renamed"})
-	if err == nil {
-		// 防止测试把实验域搞坏：改回去再失败。
-		_, _ = lb.svc.RenameEntry(ctx, op, RenameRequest{DomainID: lb.domID, DN: "OU=DC-Renamed," + e.baseDN, NewRDN: "OU=Domain Controllers"})
-		t.Fatal("服务器不应允许给 Domain Controllers 改名（systemFlags 禁止改名）")
-	}
-	t.Logf("同意后服务器拒绝：code=%s err=%v", wlCodeOf(err), err)
-	if _, ok := lb.attr(t, dcOU, "ou"); !ok {
-		t.Fatal("服务器拒绝后对象应仍在原名")
-	}
-	var failed int
+	var denied, outcome int
 	for _, r := range lb.audits(t, access.ActDirectoryRename) {
-		if r.Phase == store.PhaseOutcome && r.Result != store.ResultOK {
-			failed++
+		if r.Phase == store.PhaseDecision && r.Result == store.ResultDenied {
+			denied++
+		}
+		if r.Phase == store.PhaseOutcome {
+			outcome++
 		}
 	}
-	if failed == 0 {
-		t.Error("审计应有失败的 rename outcome")
+	if denied != 1 || outcome != 0 {
+		t.Fatalf("拒绝确认应只留一条 denied 判定、无 outcome：denied=%d outcome=%d", denied, outcome)
 	}
-	// 3) 删除保护：ProtectedFromAccidentalDeletion 的 OU 在同意确认后仍被服务器拒绝（ACL 拒绝删除），对象保留。
-	out, perr := wlPS(t, `$n='wlprot'+(Get-Random); New-ADOrganizationalUnit -Name $n -Path '`+e.baseDN+`' -ProtectedFromAccidentalDeletion $true; $n`)
-	if perr != nil || out == "" {
-		t.Skipf("建受保护 OU 失败（%v %q）；该项未测", perr, out)
+	lb.conf.set(true)
+
+	// 删除保护：受保护 OU 在同意确认后仍被服务器拒绝，对象保留。
+	tmp := wlTempOU(t, lb, e.baseDN)
+	name := fmt.Sprintf("wlprot%d", time.Now().UnixNano())
+	dn := "OU=" + name + "," + tmp
+	if out, err := wlPS(t, `New-ADOrganizationalUnit -Name '`+name+`' -Path '`+tmp+`' -ProtectedFromAccidentalDeletion $true; 'ok'`); err != nil || !strings.HasSuffix(out, "ok") {
+		t.Fatalf("建受保护 OU 失败（%v %q）", err, out)
 	}
-	name := strings.Fields(out)[len(strings.Fields(out))-1]
-	dn := "OU=" + name + "," + e.baseDN
-	t.Cleanup(func() {
-		_, _ = wlPS(t, `Set-ADObject -Identity '`+dn+`' -ProtectedFromAccidentalDeletion $false; Remove-ADOrganizationalUnit -Identity '`+dn+`' -Confirm:$false`)
+	t.Cleanup(func() { // 后注册先执行：先取消保护，临时 OU 的清理才能递归删除
+		if out, err := wlPS(t, `Set-ADObject -Identity '`+dn+`' -ProtectedFromAccidentalDeletion $false; 'ok'`); err != nil || !strings.HasSuffix(out, "ok") {
+			t.Errorf("清理：取消 %s 的删除保护失败（%v %q）；临时 OU 会残留", dn, err, out)
+		}
 	})
+	lb.skip(access.DeclineCooldown + time.Second)
 	_, err = lb.svc.DeleteEntry(ctx, op, DeleteRequest{DomainID: lb.domID, DN: dn})
 	if err == nil {
 		t.Fatal("受保护 OU 应不能被删除")
@@ -861,7 +893,7 @@ func TestWinlabSecurityViews(t *testing.T) {
 		}
 		// 与 PowerShell 的 ACE 条数对照
 		if out, err := wlPS(t, `Import-Module ActiveDirectory; (Get-Acl "AD:\`+usersOU+`").Access.Count`); err != nil {
-			t.Logf("取不到 PowerShell 对照（%v）", err)
+			t.Fatalf("取不到 PowerShell 对照（Get-Acl）：%v", err)
 		} else if out != fmt.Sprint(acl.ACETotal) {
 			t.Errorf("ACE 条数 %d 与 Get-Acl 的 %s 不一致", acl.ACETotal, out)
 		}
