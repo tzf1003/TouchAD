@@ -82,6 +82,17 @@ func TestCannotBypassReadOnlyThroughSet(t *testing.T) {
 	}
 }
 
+// 证书 pin 不能经通用 Set 写入：pin 只有 DomainService.PinCertificate（Go 侧取指纹 + 原生确认）一条路（#60）。
+func TestCannotWritePinsThroughSet(t *testing.T) {
+	s, _, _, _ := setup(t)
+	for _, k := range []string{"domains.tls_pins", "tls.pins", "domain.tls_pin", "sec.tls_pins"} {
+		err := s.Set(context.Background(), op, k, json.RawMessage(`[]`))
+		if errs.Code(err) != errs.CodeSettingNotAllowed {
+			t.Fatalf("%s: err = %v", k, err)
+		}
+	}
+}
+
 func TestValidation(t *testing.T) {
 	s, _, _, _ := setup(t)
 	ctx := context.Background()

@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { ErrorState } from "@/components/ErrorState";
+import { Notice } from "@/components/Notice";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useI18n } from "@/i18n";
 import { toAppError } from "@/lib/errors";
-import { SystemService } from "@/mygo";
+import { DomainService, SystemService } from "@/mygo";
 
 function Row({ k, v }: { k: string; v: string }) {
   return (
@@ -19,6 +20,9 @@ export function Overview() {
   const { t } = useI18n();
   const info = useQuery({ queryKey: ["system", "info"], queryFn: () => SystemService.info() });
   const health = useQuery({ queryKey: ["system", "health"], queryFn: () => SystemService.health() });
+  // 已固定的证书临近到期（30 天）或已过期：在总览提示，换发前先把新公钥加为备用（#60）。查询失败不在这里报错（域页自己会报）。
+  const domains = useQuery({ queryKey: ["domains"], queryFn: () => DomainService.list() });
+  const expiring = (domains.data ?? []).flatMap((d) => d.tlsPins.filter((p) => p.expiry !== "ok").map((p) => ({ domain: d.name, host: p.host, expiry: p.expiry, date: p.notAfter.slice(0, 10) })));
 
   return (
     <div className="mx-auto max-w-3xl space-y-4">
@@ -42,6 +46,18 @@ export function Overview() {
           )}
         </CardContent>
       </Card>
+      {expiring.length > 0 ? (
+        <Notice tone="warning">
+          <div className="font-medium">{t("pin.expiry.warn")}</div>
+          <ul className="mt-1 list-disc pl-4">
+            {expiring.map((e) => (
+              <li key={`${e.domain}/${e.host}/${e.date}`}>
+                {e.domain} · {e.host} · {e.expiry === "expired" ? t("pin.expiry.expired") : t("pin.expiry.soon")} ({e.date})
+              </li>
+            ))}
+          </ul>
+        </Notice>
+      ) : null}
       {health.isError ? <ErrorState error={toAppError(health.error)} title={t("overview.healthFailed")} /> : null}
       <Card>
         <CardHeader>

@@ -19,6 +19,7 @@ import * as mygo from "@/mygo";
 import { ThemeProvider } from "@/lib/theme";
 import { Audit, isUnknown, mergeRows } from "./Audit";
 import { Domains } from "./Domains";
+import { Overview } from "./Overview";
 import { Settings } from "./Settings";
 
 type Mock = ReturnType<typeof vi.fn>;
@@ -88,6 +89,118 @@ describe("域页：安全开关的原生确认被取消", () => {
     expect(await screen.findByText("已取消")).toBeInTheDocument();
     expect(screen.getByLabelText(/允许明文绑定/)).not.toBeChecked();
     expect(screen.queryByText("操作失败")).toBeNull();
+  });
+});
+
+const pin = (over: Record<string, unknown> = {}) => ({
+  host: "dc1.lab.test", spkiSha256: "ab".repeat(32), certSha256: "cd".repeat(32), subject: "CN=dc1.lab.test", issuer: "CN=Lab CA",
+  notBefore: "2026-01-01T00:00:00Z", notAfter: "2027-01-01T00:00:00Z", pinnedAt: "2026-06-01T00:00:00Z", expiry: "ok", ...over,
+});
+const dom = (over: Record<string, unknown> = {}) => ({
+  id: "d1", name: "lab", dnsName: "lab.test", baseDn: "", netbiosName: "", servers: [{ host: "dc1.lab.test" }], port: 0, effectivePort: 636, transport: "ldaps",
+  useGc: false, authType: "simple", credentialId: "", realm: "", kdcs: [], tlsCaPem: "", timeoutSec: 10, tlsSkipVerify: false, allowPlaintextBind: false,
+  readOnly: true, namingContexts: [], lastTestStatus: "", lastTestError: "", tlsPins: [], createdAt: "", updatedAt: "", ...over,
+});
+
+describe("域页：证书固定", () => {
+  it("同钥换发过证书：显示「证书已换发，公钥未变」；没换发过则不显示", async () => {
+    m.DomainService!.list!.mockResolvedValue([dom({ tlsPins: [pin({ reissuedAt: "2026-09-01T00:00:00Z" })] })]);
+    const { unmount } = renderPage(<Domains />);
+    expect(await screen.findByText(/证书已换发，公钥未变（2026-09-01 起记录已刷新）/)).toBeInTheDocument();
+    unmount();
+    m.DomainService!.list!.mockResolvedValue([dom({ tlsPins: [pin()] })]);
+    renderPage(<Domains />);
+    await screen.findByText("当前");
+    expect(screen.queryByText(/证书已换发/)).toBeNull();
+  });
+
+  it("未固定：点击后只传主机与模式（指纹不经页面），取消原生确认只提示「已取消」", async () => {
+    m.DomainService!.list!.mockResolvedValue([dom()]);
+    m.DomainService!.pinCertificate!.mockRejectedValue(callError("access.confirm_declined"));
+    const user = userEvent.setup();
+    renderPage(<Domains />);
+    await user.click(await screen.findByRole("button", { name: "按指纹固定当前证书" }));
+    await waitFor(() => expect(m.DomainService!.pinCertificate).toHaveBeenCalledWith("d1", "dc1.lab.test", "replace"));
+    expect(await screen.findByText("已取消")).toBeInTheDocument();
+    expect(screen.queryByText("操作失败")).toBeNull();
+  });
+
+  it("已固定：显示当前/备用与到期提示；可加备用与移除；已有 2 个时不再给「加为备用」", async () => {
+    m.DomainService!.list!.mockResolvedValue([dom({ tlsPins: [pin({ expiry: "soon" }), pin({ spkiSha256: "ef".repeat(32) })] })]);
+    m.DomainService!.unpinCertificate!.mockResolvedValue(dom());
+    const user = userEvent.setup();
+    renderPage(<Domains />);
+    expect(await screen.findByText("当前")).toBeInTheDocument();
+    expect(screen.getByText("备用")).toBeInTheDocument();
+    expect(screen.getByText("30 天内到期")).toBeInTheDocument();
+    expect(screen.getAllByText("AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB:AB").length).toBe(1);
+    expect(screen.queryByRole("button", { name: "加为备用" })).toBeNull();
+    await user.click(screen.getAllByRole("button", { name: "移除" })[1]!);
+    await waitFor(() => expect(m.DomainService!.unpinCertificate).toHaveBeenCalledWith("d1", "dc1.lab.test", "ef".repeat(32)));
+  });
+
+  it("连接状态 tls_error 有独立徽标", async () => {
+    m.DomainService!.list!.mockResolvedValue([dom({ lastTestStatus: "tls_error", tlsPins: [pin()] })]);
+    renderPage(<Domains />);
+    expect(await screen.findByText("证书不符")).toBeInTheDocument();
+  });
+
+  it("pin 不符的诊断卡：并排显示，只有「核对后替换」，没有跳过校验的建议", async () => {
+    m.DomainService!.list!.mockResolvedValue([dom({ tlsPins: [pin()] })]);
+    m.DomainService!.test!.mockResolvedValue({
+      ok: false, secure: false, elapsedMs: 5, stages: [], server: "dc1.lab.test",
+      error: { code: "ldap.tls.pin_mismatch", message: "m", hint: "h", retryable: false },
+      pinMismatch: { host: "dc1.lab.test", pinned: [pin()], peer: { spkiSha256: "12".repeat(32), certSha256: "34".repeat(32), certSha1: "", subject: "CN=other", issuer: "CN=other", notBefore: "2026-01-01T00:00:00Z", notAfter: "2027-01-01T00:00:00Z" } },
+    });
+    m.DomainService!.pinCertificate!.mockResolvedValue(dom());
+    const user = userEvent.setup();
+    renderPage(<Domains />);
+    await user.click(await screen.findByRole("button", { name: /测试/ }));
+    expect(await screen.findByText("dc1.lab.test 出示的证书与已固定的不一致")).toBeInTheDocument();
+    expect(screen.getByText("已固定")).toBeInTheDocument();
+    expect(screen.getByText("服务器这次出示")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/跳过证书校验|跳过校验：|关闭证书校验/);
+    expect(screen.queryByRole("button", { name: /跳过/ })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "核对后替换 pin" }));
+    await waitFor(() => expect(m.DomainService!.pinCertificate).toHaveBeenCalledWith("d1", "dc1.lab.test", "replace"));
+  });
+
+  it("TLS 不被信任（非 pin 不符）：诊断里给出「按指纹固定」", async () => {
+    m.DomainService!.list!.mockResolvedValue([dom()]);
+    m.DomainService!.test!.mockResolvedValue({
+      ok: false, secure: false, elapsedMs: 5, stages: [], server: "dc1.lab.test",
+      error: { code: "ldap.tls.unknown_authority", message: "x", hint: "", retryable: false },
+    });
+    const user = userEvent.setup();
+    renderPage(<Domains />);
+    await user.click(await screen.findByRole("button", { name: /测试/ }));
+    expect((await screen.findAllByRole("button", { name: "按指纹固定 dc1.lab.test 的证书" })).length).toBe(1);
+  });
+
+  it("明文 LDAP 的域不显示固定入口", async () => {
+    m.DomainService!.list!.mockResolvedValue([dom({ transport: "ldap" })]);
+    renderPage(<Domains />);
+    await screen.findByText("lab");
+    expect(screen.queryByText("已固定的服务器证书")).toBeNull();
+  });
+});
+
+describe("总览：固定证书到期提示", () => {
+  it("有 pin 临近到期时给出提示，列出域与主机", async () => {
+    m.SystemService!.info!.mockResolvedValue({ version: "x", os: "linux", arch: "amd64", dev: true, dataDir: "/d", operator: "op" });
+    m.SystemService!.health!.mockResolvedValue({ status: "ok", components: [] });
+    m.DomainService!.list!.mockResolvedValue([dom({ tlsPins: [pin({ expiry: "expired", notAfter: "2026-01-01T00:00:00Z" })] })]);
+    renderPage(<Overview />);
+    expect(await screen.findByText(/lab · dc1.lab.test · 已过期 \(2026-01-01\)/)).toBeInTheDocument();
+  });
+
+  it("没有到期问题时不出现提示", async () => {
+    m.SystemService!.info!.mockResolvedValue({ version: "x", os: "linux", arch: "amd64", dev: true, dataDir: "/d", operator: "op" });
+    m.SystemService!.health!.mockResolvedValue({ status: "ok", components: [] });
+    m.DomainService!.list!.mockResolvedValue([dom({ tlsPins: [pin()] })]);
+    renderPage(<Overview />);
+    await screen.findByText("linux/amd64");
+    expect(screen.queryByText(/到期/)).toBeNull();
   });
 });
 

@@ -12,6 +12,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/netprobe"
 	"github.com/tzf1003/touchad/internal/secret"
@@ -39,6 +40,12 @@ const (
 type TLSOptions struct {
 	CAPEM      string // 额外信任的 CA（PEM，可多段）；与系统根证书并用
 	SkipVerify bool   // 跳过证书校验（高风险，须经 Guard 与原生确认）
+	// Pins 是该主机已固定的叶证书公钥指纹（SPKI SHA-256，小写十六进制，至多 certpin.MaxPinsPerHost 个）。
+	// 非空即固定模式：证书是否可信只取决于是否命中 pin，SkipVerify、CAPEM、主机名与有效期都不参与；
+	// 不符即握手失败（ldap.tls.pin_mismatch），绝不回退到 CA 链、跳过校验或明文，更不会发送凭据（ARCHITECTURE.md §6.1）。
+	Pins []string
+	// Observer 可选：接收握手里服务器出示的叶证书（含 pin 不符时的那一张），供调用方展示与记录。
+	Observer *certpin.Observer
 }
 
 // Endpoint 描述一个要连接的服务器。
@@ -121,6 +128,9 @@ type Conn interface {
 // Dialer 建立连接。report 实时上报各阶段（可为 nil）。
 type Dialer interface {
 	Dial(ctx context.Context, ep Endpoint, auth Auth, report diag.Reporter) (Conn, error)
+	// FetchCert 只做 TCP 与 TLS 握手（StartTLS 则先升级）取回服务器的叶证书，不校验也不发送任何凭据、不做绑定。
+	// 用于「固定证书」时由 Go 侧自己取指纹，而不是信任页面传来的值（ARCHITECTURE.md §6.1）。
+	FetchCert(ctx context.Context, ep Endpoint) (certpin.Info, error)
 }
 
 // NetDialer 是基于真实网络的 Dialer。

@@ -13,6 +13,7 @@ import (
 	goldap "github.com/go-ldap/ldap/v3"
 	"github.com/go-ldap/ldap/v3/gssapi"
 
+	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/kerb"
 	"github.com/tzf1003/touchad/internal/protocol/netprobe"
@@ -51,7 +52,7 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 	secure := false
 	switch ep.Transport {
 	case TransportLDAPS:
-		tc, e := tlsConfig(ep)
+		tc, obs, e := tlsConfig(ep)
 		if e != nil {
 			report.Report(diag.Fail(diag.StageTLS, 0, e))
 			return nil, e
@@ -62,17 +63,17 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 		herr := tconn.HandshakeContext(hctx)
 		cancel()
 		if herr != nil {
-			e := classifyTLS(herr, ep.Host, false)
+			e := classifyTLS(herr, ep, false, obs)
 			report.Report(diag.Fail(diag.StageTLS, time.Since(start), e))
 			return nil, e
 		}
-		report.Report(diag.OK(diag.StageTLS, time.Since(start), tlsDetail(tconn.ConnectionState(), ep.TLS.SkipVerify)))
+		report.Report(diag.OK(diag.StageTLS, time.Since(start), tlsDetail(tconn.ConnectionState(), ep)))
 		raw = tconn
 		lc = goldap.NewConn(tconn, true)
 		lc.Start()
 		secure = true
 	case TransportStartTLS:
-		tc, e := tlsConfig(ep)
+		tc, obs, e := tlsConfig(ep)
 		if e != nil {
 			report.Report(diag.Fail(diag.StageTLS, 0, e))
 			return nil, e
@@ -85,11 +86,11 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 			// StartTLS 失败即失败：不回退成明文，也不发送任何绑定。
 			lc.Close()
 			closeRaw = false
-			e := classifyTLS(serr, ep.Host, true)
+			e := classifyTLS(serr, ep, true, obs)
 			report.Report(diag.Fail(diag.StageTLS, time.Since(start), e))
 			return nil, e
 		}
-		report.Report(diag.OK(diag.StageTLS, time.Since(start), "已通过 StartTLS 升级为 TLS"))
+		report.Report(diag.OK(diag.StageTLS, time.Since(start), "已通过 StartTLS 升级为 TLS"+pinNote(ep)))
 		secure = true
 	default:
 		lc = goldap.NewConn(raw, false)
@@ -203,7 +204,9 @@ func asDiag(err error, stage diag.Stage) *diag.Error {
 	return diag.New(stage, "ldap.failed", "连接失败", "", true, err)
 }
 
-func tlsConfig(ep Endpoint) (*tls.Config, *diag.Error) {
+// tlsConfig 构造 tls.Config 与证书观察器。固定模式（ep.TLS.Pins 非空）下校验完全交给 certpin：
+// 此时 SkipVerify 与 CAPEM 都不参与，不符即失败，不回退。
+func tlsConfig(ep Endpoint) (*tls.Config, *certpin.Observer, *diag.Error) {
 	cfg := &tls.Config{ServerName: ep.Host, MinVersion: tls.VersionTLS12}
 	// Host 是 IP 时也保持 ServerName=Host：Go 不会把 IP 放进 SNI，并按证书的 IP SAN 校验；
 	// 置空会让开启校验的握手直接失败（且被误诊为服务器不支持 StartTLS）。
@@ -216,18 +219,71 @@ func tlsConfig(ep Endpoint) (*tls.Config, *diag.Error) {
 			pool = x509.NewCertPool()
 		}
 		if !pool.AppendCertsFromPEM([]byte(ep.TLS.CAPEM)) {
-			return nil, diag.New(diag.StageTLS, "ldap.tls.bad_ca", "导入的 CA 证书无法解析", "确认是 PEM 格式的证书（-----BEGIN CERTIFICATE-----）", false, errors.New("no PEM certificate found"))
+			return nil, nil, diag.New(diag.StageTLS, "ldap.tls.bad_ca", "导入的 CA 证书无法解析", "确认是 PEM 格式的证书（-----BEGIN CERTIFICATE-----）", false, errors.New("no PEM certificate found"))
 		}
 		cfg.RootCAs = pool
 	}
-	return cfg, nil
+	obs := certpin.Apply(cfg, ep.Host, ep.TLS.Pins, ep.TLS.Observer)
+	return cfg, obs, nil
 }
 
-func tlsDetail(st tls.ConnectionState, skip bool) string {
+func pinNote(ep Endpoint) string {
+	if len(ep.TLS.Pins) > 0 {
+		return "；证书公钥与已固定的指纹一致"
+	}
+	return ""
+}
+
+func tlsDetail(st tls.ConnectionState, ep Endpoint) string {
 	v := map[uint16]string{tls.VersionTLS12: "TLS 1.2", tls.VersionTLS13: "TLS 1.3"}[st.Version]
 	s := fmt.Sprintf("%s，%s", v, tls.CipherSuiteName(st.CipherSuite))
-	if skip {
+	switch {
+	case len(ep.TLS.Pins) > 0:
+		s += "（证书公钥与已固定的指纹一致）"
+	case ep.TLS.SkipVerify:
 		s += "（已跳过证书校验）"
 	}
 	return s
+}
+
+// FetchCert 实现 Dialer：只握手取证书，不校验、不绑定、不发送凭据。
+func (d NetDialer) FetchCert(ctx context.Context, ep Endpoint) (certpin.Info, error) {
+	switch ep.Transport {
+	case TransportLDAPS, TransportStartTLS:
+	default:
+		return certpin.Info{}, diag.New(diag.StageTLS, "ldap.tls.pin_needs_tls", "明文 LDAP 没有证书可固定", "固定证书只适用于 LDAPS 或 StartTLS", false, nil)
+	}
+	probe, err := netprobe.Connect(ctx, d.Resolver, netprobe.Target{Host: ep.Host, Addr: ep.Addr, Port: ep.port(), Timeout: ep.timeout()}, nil)
+	if err != nil {
+		return certpin.Info{}, err
+	}
+	raw := probe.Conn
+	defer raw.Close()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
+
+	// 取证书时不校验（无从校验：这正是要固定的东西）；调用方须让操作员带外核对指纹。
+	cfg := &tls.Config{ServerName: ep.Host, MinVersion: tls.VersionTLS12, InsecureSkipVerify: true} //nolint:gosec // 仅取证书，不发送凭据
+	obs := certpin.Apply(cfg, ep.Host, nil, nil)
+	if ep.Transport == TransportLDAPS {
+		hctx, cancel := context.WithTimeout(ctx, ep.timeout())
+		defer cancel()
+		if herr := tls.Client(raw, cfg).HandshakeContext(hctx); herr != nil {
+			return certpin.Info{}, classifyTLS(herr, ep, false, obs)
+		}
+	} else {
+		lc := goldap.NewConn(raw, false)
+		lc.Start()
+		lc.SetTimeout(ep.timeout())
+		serr := lc.StartTLS(cfg)
+		lc.Close()
+		if serr != nil {
+			return certpin.Info{}, classifyTLS(serr, ep, true, obs)
+		}
+	}
+	info, ok := obs.Peer()
+	if !ok {
+		return certpin.Info{}, diag.New(diag.StageTLS, "ldap.tls.no_certificate", "服务器没有出示证书", "", false, certpin.ErrNoPeerCertificate)
+	}
+	return info, nil
 }

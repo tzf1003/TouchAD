@@ -2,6 +2,8 @@ package domain
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/access/accesstest"
 	"github.com/tzf1003/touchad/internal/audit"
+	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
 	"github.com/tzf1003/touchad/internal/secret"
@@ -26,6 +29,20 @@ type fakeDialer struct {
 	calls []ldapx.Endpoint
 	auths []ldapx.Auth
 	err   error
+	peer  *x509.Certificate // 非空：模拟 TLS 握手里服务器出示的叶证书，按 ep.TLS.Pins 做与 ldapx 相同的 pin 校验
+	fetch int
+}
+
+// FetchCert 返回 peer 的指纹（没有设置 peer 时返回错误）。
+func (f *fakeDialer) FetchCert(_ context.Context, ep ldapx.Endpoint) (certpin.Info, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fetch++
+	f.calls = append(f.calls, ep)
+	if f.peer == nil {
+		return certpin.Info{}, errors.New("no peer")
+	}
+	return certpin.Describe(f.peer), nil
 }
 
 func (f *fakeDialer) Dial(_ context.Context, ep ldapx.Endpoint, a ldapx.Auth, report diag.Reporter) (ldapx.Conn, error) {
@@ -35,6 +52,17 @@ func (f *fakeDialer) Dial(_ context.Context, ep ldapx.Endpoint, a ldapx.Auth, re
 	f.mu.Unlock()
 	if report != nil {
 		report(diag.StageResult{Stage: diag.StageTCP, Status: diag.StatusOK, Elapsed: time.Millisecond})
+	}
+	if f.peer != nil && ep.TLS.Observer != nil {
+		cfg := &tls.Config{}
+		certpin.Apply(cfg, ep.Host, ep.TLS.Pins, ep.TLS.Observer)
+		if err := cfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{f.peer}}); err != nil {
+			var me *certpin.MismatchError
+			if errors.As(err, &me) {
+				return nil, diag.New(diag.StageTLS, ldapx.CodePinMismatch, "服务器证书的公钥与已固定的指纹不一致", "", false, err)
+			}
+			return nil, err
+		}
 	}
 	if f.err != nil {
 		return nil, f.err
@@ -58,12 +86,16 @@ func (fakeCreds) Resolve(context.Context, string) (credential.Resolved, error) {
 }
 
 type scriptedConfirm struct {
-	answer bool
-	reqs   []access.ConfirmRequest
+	answer    bool
+	reqs      []access.ConfirmRequest
+	onConfirm func(access.ConfirmRequest) // 模拟确认框等待期间别处发生的改动
 }
 
 func (c *scriptedConfirm) Confirm(_ context.Context, r access.ConfirmRequest) (bool, error) {
 	c.reqs = append(c.reqs, r)
+	if c.onConfirm != nil {
+		c.onConfirm(r)
+	}
 	return c.answer, nil
 }
 

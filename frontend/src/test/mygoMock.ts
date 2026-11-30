@@ -22,7 +22,7 @@ function event() {
 export function createMygoMock() {
   return {
     SystemService: service("health", "info", "openExternal"),
-    DomainService: service("create", "delete", "discover", "get", "list", "test", "testDraft", "update"),
+    DomainService: service("create", "delete", "discover", "get", "list", "pinCertificate", "test", "testDraft", "unpinCertificate", "update"),
     AccessService: service("enableWriteMode", "setDistinctApprover", "setReadOnly", "state"),
     CredentialService: service("create", "delete", "list", "update"),
     AuditService: service("list", "verify"),

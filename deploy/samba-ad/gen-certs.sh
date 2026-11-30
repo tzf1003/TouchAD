@@ -15,3 +15,5 @@ printf 'subjectAltName=DNS:dc1.lab.touchad.test,DNS:lab.touchad.test,DNS:localho
 openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out cert.pem -days 3650 -extfile san.ext
 rm -f ca.key server.csr san.ext ca.srl   # 丢弃 CA 私钥：证书不可再签发
 chmod 600 key.pem
+# 备份出厂证书：证书轮换测试（rotate-cert.sh）结束后可 reset 回来。
+mkdir -p "$OUT/orig" && cp cert.pem key.pem "$OUT/orig/"

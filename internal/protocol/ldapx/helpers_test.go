@@ -171,3 +171,21 @@ func (c *countConn) Read(p []byte) (int, error) {
 }
 
 func newLDAPErrForTest(code uint16, text string) error { return goldap.NewError(code, errString(text)) }
+
+// reissue 用同一对密钥重新签发一张证书（序列号不同、有效期更长），模拟「同钥续期」。
+func reissue(t *testing.T, old tls.Certificate) tls.Certificate {
+	t.Helper()
+	leaf, err := x509.ParseCertificate(old.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := *leaf
+	tpl.SerialNumber = big.NewInt(2)
+	tpl.NotAfter = leaf.NotAfter.Add(24 * time.Hour)
+	tpl.Raw, tpl.RawTBSCertificate, tpl.RawSubjectPublicKeyInfo, tpl.Signature = nil, nil, nil, nil
+	der, err := x509.CreateCertificate(rand.Reader, &tpl, &tpl, leaf.PublicKey, old.PrivateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: old.PrivateKey}
+}

@@ -4,6 +4,47 @@ import (
 	"time"
 )
 
+// 状态码：LastTestStatus 在 ok / failed 之外还有 tls_error——服务器出示的证书公钥与已固定的不一致（§6.1）。
+const StatusTLSError = "tls_error"
+
+// PinMode 是 PinCertificate 的写入方式。
+const (
+	PinReplace = "replace" // 该主机只保留新取到的公钥（首次固定与「核对后替换」）
+	PinAdd     = "add"     // 把新取到的公钥加为备用（计划内换密钥：先固定新钥，再换证书）
+)
+
+// CertView 是服务器出示的叶证书的展示信息（全部来自 Go 侧握手，不取自页面）。
+type CertView struct {
+	SPKISHA256 string
+	CertSHA256 string
+	CertSHA1   string
+	Subject    string
+	Issuer     string
+	NotBefore  time.Time
+	NotAfter   time.Time
+}
+
+// PinInfo 是一条已固定的公钥（公钥指纹不是秘密）。
+type PinInfo struct {
+	Host       string
+	SPKISHA256 string
+	CertSHA256 string
+	Subject    string
+	Issuer     string
+	NotBefore  time.Time
+	NotAfter   time.Time
+	PinnedAt   time.Time
+	ReissuedAt time.Time // 非零：同一把公钥换发过证书（记录已刷新，公钥未变）
+	Expiry     string    // ok | soon（30 天内到期）| expired
+}
+
+// PinMismatch 是 pin 不符时的并排对照：已固定的公钥与服务器这次出示的证书。
+type PinMismatch struct {
+	Host   string
+	Pinned []PinInfo
+	Peer   CertView
+}
+
 // Server 是域控候选。Host 用于 TLS 证书校验与 Kerberos SPN；Addr 可选，指定实际拨号地址（IP 直连）。
 type Server struct {
 	Host string
@@ -55,9 +96,10 @@ type Info struct {
 	AllowPlaintextBind bool
 	ReadOnly           bool
 	TimeoutSec         int
+	TLSPins            []PinInfo
 	NamingContexts     []string
 	LastTestAt         *time.Time
-	LastTestStatus     string // "" | ok | failed
+	LastTestStatus     string // "" | ok | failed | tls_error
 	LastTestError      string
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
@@ -111,4 +153,6 @@ type TestResult struct {
 	Stages    []Stage
 	Error     *StageError
 	Discovery *Discovery
+	// PinMismatch 非空表示失败原因是证书公钥与已固定的不一致；此时没有向服务器发送任何凭据。
+	PinMismatch *PinMismatch
 }

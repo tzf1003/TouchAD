@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
 	"github.com/tzf1003/touchad/internal/service/credential"
@@ -153,6 +154,9 @@ func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in 
 	if err := s.checkCredential(ctx, in); err != nil {
 		return Info{}, err
 	}
+	if h := pinnedHostRemoved(cur, in); h != "" {
+		return Info{}, invalid("服务器 " + clip(h) + " 已固定证书，不能从列表中移除或改名；请先在域详情里移除它的固定")
+	}
 	down, downEN := downgradeTexts(&cur, in)
 	gr, err := s.guard.Check(ctx, s.writeRequest(actor, access.ActDomainUpdate, id, in, down, downEN, "修改域 "+cur.Name, "Update domain "+cur.Name))
 	if err != nil {
@@ -161,6 +165,7 @@ func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in 
 	next := fromInput(in)
 	next.ID, next.ProjectID, next.CreatedAt, next.UpdatedAt = cur.ID, cur.ProjectID, cur.CreatedAt, store.Now()
 	next.NamingContexts, next.LastTestAt, next.LastTestStatus, next.LastTestError = cur.NamingContexts, cur.LastTestAt, cur.LastTestStatus, cur.LastTestError
+	next.TLSPins = cur.TLSPins // pin 只能经 PinCertificate/UnpinCertificate 改（原生确认），通用更新路径不碰
 	if err := s.st.Domains().Update(ctx, next); err != nil {
 		err = s.mapStoreErr(err, in.Name)
 		return Info{}, gr.Finish(ctx, err, nil)
@@ -241,6 +246,10 @@ func downgradeTexts(cur *store.Domain, in Input) (zh, en []string) {
 	if cur != nil && cur.TLSSkipVerify && in.TLSSkipVerify && skipVerifyTargetChanged(cur, in) {
 		add("「跳过证书校验」已开启，且服务器地址/凭据/CA 发生变化（已保存的凭据会发往未验证身份的目标）",
 			"“Skip certificate verification” is on and the servers/credential/CA changed (the saved credential will be sent to a target whose identity is not verified)")
+	}
+	if cur != nil && len(cur.TLSPins) > 0 && cur.Transport != TransportLDAP && in.Transport == TransportLDAP {
+		add("改为明文 LDAP（已固定的服务器证书将不再生效，凭据不再受加密保护）",
+			"Switch to plaintext LDAP (the pinned server certificates stop applying and credentials are no longer encrypted)")
 	}
 	if cur != nil && cur.ReadOnly && !in.ReadOnly {
 		add("关闭该域的「只读」（之后允许对该域做写操作）", "Turn off “read-only” for this domain (write operations on it will then be allowed)")
@@ -438,6 +447,7 @@ func toInfo(d store.Domain) Info {
 	return Info{ID: d.ID, Name: in.Name, DNSName: in.DNSName, BaseDN: in.BaseDN, NetBIOSName: in.NetBIOSName, Servers: in.Servers, Port: d.Port, EffectivePort: port,
 		Transport: in.Transport, UseGC: in.UseGC, AuthType: in.AuthType, CredentialID: in.CredentialID, Realm: in.Realm, KDCs: in.KDCs, TLSCAPEM: in.TLSCAPEM,
 		TLSSkipVerify: in.TLSSkipVerify, AllowPlaintextBind: in.AllowPlaintextBind, ReadOnly: in.ReadOnly, TimeoutSec: in.TimeoutSec,
+		TLSPins:        pinInfos(d.TLSPins, time.Now()),
 		NamingContexts: d.NamingContexts, LastTestAt: d.LastTestAt, LastTestStatus: d.LastTestStatus, LastTestError: d.LastTestError,
 		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt}
 }
@@ -450,13 +460,16 @@ func (s *Service) Test(ctx context.Context, actor access.Actor, id string, sink 
 	if err != nil {
 		return TestResult{}, err
 	}
-	res, err := s.probe(ctx, actor, id, toInput(d), "测试域连接 "+d.Name, "Test connection to domain "+d.Name, sink)
+	res, err := s.probe(ctx, actor, id, toInput(d), d.TLSPins, "测试域连接 "+d.Name, "Test connection to domain "+d.Name, sink)
 	if err != nil {
 		return res, err
 	}
 	status, errText := "ok", ""
 	if !res.OK {
 		status = "failed"
+		if res.PinMismatch != nil {
+			status = StatusTLSError
+		}
 		if res.Error != nil {
 			errText = res.Error.Message
 		}
@@ -483,7 +496,55 @@ func (s *Service) TestDraft(ctx context.Context, actor access.Actor, in Input, s
 	if err != nil {
 		return TestResult{}, err
 	}
-	return s.probe(ctx, actor, "", in, "测试域连接 "+in.Name, "Test connection to domain "+in.Name, sink)
+	// 草稿也必须使用已保存的 pin（pin 跟主机走，§6.1）：否则编辑已固定的域时，草稿测试会退回 CA 链/跳过校验并带着已保存凭据绑定。
+	pins, err := s.savedPins(ctx, in)
+	if err != nil {
+		return TestResult{}, err
+	}
+	return s.probe(ctx, actor, "", in, pins, "测试域连接 "+in.Name, "Test connection to domain "+in.Name, sink)
+}
+
+// savedPins 汇集所有已保存域里、属于 in 各服务器主机的 pin（同主机同公钥去重）。
+// 主机变了（新主机没有 pin）就不会带出任何 pin：该主机按普通校验处理，开着跳过校验时 probe 会走高风险确认。
+func anyUnpinned(servers []Server, pins []store.TLSPin) bool {
+	for _, sv := range servers {
+		if len(pinsOfHost(pins, sv.Host)) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasHost(servers []Server, host string) bool {
+	for _, sv := range servers {
+		if strings.EqualFold(sv.Host, host) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) savedPins(ctx context.Context, in Input) ([]store.TLSPin, error) {
+	if in.Transport == TransportLDAP {
+		return nil, nil // 明文连接没有握手，pin 不适用
+	}
+	ds, err := s.st.Domains().List(ctx, store.DefaultProjectID)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.TLSPin
+	seen := map[string]bool{}
+	for _, d := range ds {
+		for _, p := range d.TLSPins {
+			k := strings.ToLower(p.Host) + "|" + p.SPKISHA256
+			if seen[k] || !hasHost(in.Servers, p.Host) {
+				continue
+			}
+			seen[k] = true
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // Discover 连接并读取 RootDSE 等信息，供新建域时自动填表。结果即 TestResult.Discovery。
@@ -521,14 +582,16 @@ func (s *Service) buildAuth(ctx context.Context, in Input) (authPlan, error) {
 	return authPlan{auth: a, zero: zero}, nil
 }
 
-func endpoint(in Input, sv Server) ldapx.Endpoint {
+// endpoint 构造拨号目标。pins 是已保存的固定公钥：只取与 sv.Host 对应的那些——pin 跟主机走，
+// 636、GC 3269 与 389/3268 上的 StartTLS 共用同一组（明文连接没有握手，pin 不适用）。
+func endpoint(in Input, sv Server, pins []store.TLSPin) ldapx.Endpoint {
 	port := in.Port
 	if port == 0 {
 		port = defaultPort(in.Transport, in.UseGC)
 	}
 	return ldapx.Endpoint{Host: sv.Host, Addr: sv.Addr, Port: port, Transport: ldapx.Transport(in.Transport),
-		TLS: ldapx.TLSOptions{CAPEM: in.TLSCAPEM, SkipVerify: in.TLSSkipVerify}, Timeout: time.Duration(in.TimeoutSec) * time.Second,
-		AllowPlaintextBind: in.AllowPlaintextBind}
+		TLS:     ldapx.TLSOptions{CAPEM: in.TLSCAPEM, SkipVerify: in.TLSSkipVerify, Pins: pinsFor(pins, sv.Host), Observer: &certpin.Observer{}},
+		Timeout: time.Duration(in.TimeoutSec) * time.Second, AllowPlaintextBind: in.AllowPlaintextBind}
 }
 
 func stageOf(server string, r diag.StageResult) Stage {
@@ -556,7 +619,7 @@ func stageError(err error) *StageError {
 }
 
 // probe 是 Test/TestDraft/Discover 共用的拨号流程：Guard → 逐个服务器尝试 → RootDSE 发现。
-func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string, in Input, summary, summaryEN string, sink Sink) (TestResult, error) {
+func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string, in Input, pins []store.TLSPin, summary, summaryEN string, sink Sink) (TestResult, error) {
 	started := time.Now()
 	plaintext := in.Transport == TransportLDAP && in.CredentialID != ""
 	req := access.Request{Actor: actor, Action: access.ActDomainTest, TargetType: "domain", TargetID: domainID, DomainID: domainID, Summary: summary, SummaryEN: summaryEN,
@@ -571,7 +634,8 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 	}
 	// 跳过证书校验 + 已保存凭据：口令会发给任何能冒充该地址的主机（草稿里的服务器地址由页面传入，可以是任意主机）。
 	// 与明文绑定同级，必须经 Go 侧原生确认，不能以低风险直接发出。
-	if in.TLSSkipVerify && in.CredentialID != "" && !plaintext {
+	// 有 pin 的服务器只认 pin、不受「跳过校验」影响（§6.1），所以只有存在未固定的服务器时才需要这道确认。
+	if in.TLSSkipVerify && in.CredentialID != "" && !plaintext && anyUnpinned(in.Servers, pins) {
 		req.Risk = access.RiskHigh
 		req.Risks = []string{"跳过证书校验并向未验证身份的主机发送已保存的凭据"}
 		req.RisksEN = []string{"Skip certificate verification and send the saved credential to a host whose identity is not verified"}
@@ -613,7 +677,8 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var lastErr error
+	var lastErr, pinErr error
+	var refresh *pinRefresh
 	for _, sv := range in.Servers {
 		server := sv.Host
 		report := func(r diag.StageResult) {
@@ -625,9 +690,17 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 				}
 			}
 		}
-		conn, derr := s.dialer.Dial(cctx, endpoint(in, sv), plan.auth, report)
+		ep := endpoint(in, sv, pins)
+		conn, derr := s.dialer.Dial(cctx, ep, plan.auth, report)
 		if derr != nil {
 			lastErr = derr
+			if de, ok := diag.As(derr); ok && de.Code == ldapx.CodePinMismatch && pinErr == nil {
+				// 其它服务器可能还能连上，但 pin 不符是安全信号：保留第一次，最终没连上时以它为准，并给出并排对照。
+				pinErr = derr
+				if peer, ok := ep.TLS.Observer.Peer(); ok {
+					res.PinMismatch = &PinMismatch{Host: sv.Host, Pinned: pinInfos(pinsOfHost(pins, sv.Host), time.Now()), Peer: certView(peer)}
+				}
+			}
 			if cctx.Err() != nil {
 				break
 			}
@@ -643,11 +716,17 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 		}
 		res.OK, res.Server, res.Secure = true, server, secure
 		res.Discovery = toDiscovery(disc)
-		lastErr = nil
+		lastErr, pinErr, res.PinMismatch = nil, nil, nil
+		if peer, ok := ep.TLS.Observer.Peer(); ok && domainID != "" {
+			refresh = refreshFor(pinsOfHost(pins, sv.Host), sv.Host, peer)
+		}
 		break
 	}
 	res.ElapsedMs = time.Since(started).Milliseconds()
 	if !res.OK {
+		if pinErr != nil {
+			lastErr = pinErr
+		}
 		if lastErr == nil {
 			lastErr = ctx.Err()
 		}
@@ -669,6 +748,9 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 	if derr := gr.Done(ctx, doneErr, detail); derr != nil {
 		// 测试结果本身有效，不因审计写入失败而丢弃；记日志以便排查。
 		slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDomainTest, "err", derr)
+	}
+	if refresh != nil {
+		s.refreshPin(ctx, actor, domainID, *refresh)
 	}
 	return res, nil
 }

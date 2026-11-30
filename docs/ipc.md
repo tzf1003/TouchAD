@@ -33,9 +33,9 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | 通用 | `internal` `cancelled` `timeout` `invalid_argument` `not_found` `conflict` `app.not_ready` | `app.not_ready` 与 `timeout` 可重试 |
 | access（Guard 拒绝） | `access.read_only` `access.domain_read_only` `access.confirm_required` `access.confirm_declined` `access.confirm_busy` `access.confirm_rate_limited` `access.approver_required` `access.policy` `access.unknown_action` `access.actor` | 用户取消原生确认 = `access.confirm_declined`，页面须把相关开关恢复原状并显示「已取消」 |
 | credential | `credential.keystore_unavailable` `credential.in_use` `credential.decrypt_failed` | 钥匙串不可用时拒绝保存凭据 |
-| domain | `domain.name_taken` | |
+| domain | `domain.name_taken` `domain.pin_needs_tls` `domain.pin_no_such_host` `domain.pin_unchanged` `domain.pin_full` `domain.pin_changed` | pin 相关：明文域不能固定；主机不在服务器列表；公钥已固定；该主机已有 2 个 pin；确认框等待期间该主机的 pin 被别处改动（重新操作即可） |
 | settings | `settings.key_not_allowed` `settings.invalid_value` | 通用设置只接受界面偏好白名单 |
-| net / ldap | `net.dns.*` `net.tcp.*` `ldap.tls.*` `ldap.bind.*` `ldap.kerberos.*` `ldap.rootdse.failed` `ldap.config.*` `ldap.modify.insecure_password` | 来自协议层，随 `stage` 给出失败阶段 |
+| net / ldap | `net.dns.*` `net.tcp.*` `ldap.tls.*`（含 `ldap.tls.pin_mismatch`）`ldap.bind.*` `ldap.kerberos.*` `ldap.rootdse.failed` `ldap.config.*` `ldap.modify.insecure_password` | 来自协议层，随 `stage` 给出失败阶段 |
 | 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |
 
 ## 3. 服务
@@ -53,7 +53,11 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | `List()` / `Get(id)` | 读取，**不含**任何口令；含 `lastTest*`、`namingContexts` |
 | `Create(input)` / `Update(id, input)` | `Update` 是整体替换。安全降级（`readOnly` 关、`tlsSkipVerify` 开、`allowPlaintextBind` 开）每一项都是**高风险**，触发原生确认；取消则整个调用失败且不改库 |
 | `Delete(id)` | 删除域；其审计保留 |
+| `PinCertificate(id, host, mode)` | 固定某台服务器的证书公钥（SPKI SHA-256，#60）。**指纹不取自页面**：Go 侧重新握手取得，经原生确认框（主机、主题、颁发者、有效期、SPKI/证书 SHA-256 与 SHA-1、**带外核对指纹的提示**，中英双语）确认后写入；`mode=replace` 只保留新公钥（首次固定与「核对后替换」），`mode=add` 加为备用（每台至多 2 个）。高风险，动作 `domain.tls_pin`，审计两段并记录新旧指纹；取消则不生效。明文 LDAP 域返回 `domain.pin_needs_tls` |
+| `UnpinCertificate(id, host, spkiSha256)` | 移除该主机的 pin（`spkiSha256` 为空 = 全部）。同样高风险、原生确认。`Update`/`SettingsService.Set` **都不能**写 pin；`Update` 保持 pin 不变，也不允许把带 pin 的服务器从列表里拿掉 |
 | `Test(id, diag)` / `TestDraft(input, diag)` / `Discover(input, diag)` | 真实连接。`diag` 是 `Channel<StageDTO>`，按 dns→tcp→tls→kerberos→bind→rootdse 实时推送；返回 `TestResultDTO`。**连接失败是结果（`ok:false`+`error`），不是调用错误**；Guard 拒绝才是调用错误（明文绑定被拒例外：作为 bind 阶段失败返回，便于页面直接展示） |
+
+`DomainDTO.tlsPins[]`：已固定的公钥（`host/spkiSha256/certSha256/subject/issuer/notBefore/notAfter/pinnedAt/reissuedAt?/expiry`，`expiry` 为 `ok|soon|expired`，30 天内到期为 `soon`）。`lastTestStatus=tls_error` 表示服务器出示的公钥与已固定的不一致；此时 `TestResultDTO.pinMismatch{host,pinned[],peer}` 给出并排对照，错误码 `ldap.tls.pin_mismatch`，**没有向服务器发送任何凭据**，诊断里也不提供「跳过校验」的出路。pin 跟主机走，636 / GC 3269 / StartTLS 共用；明文 389/3268 不适用。同一把密钥换发新证书时 pin 仍然匹配，Go 侧自动刷新记录的证书信息并写一条 `domain.tls_pin_refresh` 审计；`reissuedAt` 记录最近一次换发刷新的时间（界面据此显示「证书已换发，公钥未变」）。`TestDraft` / `Discover` 同样按主机使用已保存的 pin：编辑已固定的域时草稿测试不会退回 CA 链或跳过校验；改成没有 pin 的新主机则不继承 pin，开着跳过校验并带已保存凭据时走高风险确认。
 
 事件 `domain:status`（`DomainDTO`）：测试结果落库后广播，列表据此刷新。
 
