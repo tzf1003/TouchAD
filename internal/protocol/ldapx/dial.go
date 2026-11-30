@@ -116,7 +116,7 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 		}
 		c.krb = sess
 		start := time.Now()
-		gc := &mutualGSSClient{Client: &gssapi.Client{Client: sess.Client}}
+		gc := newMutualGSSClient(&gssapi.Client{Client: sess.Client})
 		if berr := lc.GSSAPIBind(gc, "ldap/"+ep.Host, ""); berr != nil {
 			c.Close()
 			e := classifyGSSAPI(berr, auth.Realm)
@@ -292,12 +292,28 @@ func (d NetDialer) FetchCert(ctx context.Context, ep Endpoint) (certpin.Info, er
 // mutualGSSClient 在 AP-REQ 里置 mutual-required 位。go-ldap 的 gssapi.Client 在 GSS 上下文标志里声明了 Mutual，
 // 却不在 AP-REQ 的 ap-options 里置位；MIT/Heimdal/Samba 容忍，但 Windows 域控把这种自相矛盾的请求当作无效参数拒绝
 // （LDAP 49，AcceptSecurityContext 80090308 data 57，安全日志 4625 状态 0xC000000D）。实测与排查过程见 ARCHITECTURE.md §6.2。
-type mutualGSSClient struct{ *gssapi.Client }
+type mutualGSSClient struct{ inner gssapiInner }
+
+// gssapiInner 是 mutualGSSClient 依赖的 go-ldap GSSAPIClient 子集（生产里是 *gssapi.Client，测试里换成记录选项的替身）。
+type gssapiInner interface {
+	InitSecContextWithOptions(target string, input []byte, apOptions []int) ([]byte, bool, error)
+	NegotiateSaslAuth(input []byte, authzid string) ([]byte, error)
+	DeleteSecContext() error
+}
+
+func newMutualGSSClient(inner gssapiInner) *mutualGSSClient { return &mutualGSSClient{inner: inner} }
 
 func (c *mutualGSSClient) InitSecContext(target string, input []byte) ([]byte, bool, error) {
-	return c.Client.InitSecContextWithOptions(target, input, []int{gokrbflags.APOptionMutualRequired})
+	return c.inner.InitSecContextWithOptions(target, input, []int{gokrbflags.APOptionMutualRequired})
 }
 
 func (c *mutualGSSClient) InitSecContextWithOptions(target string, input []byte, apOptions []int) ([]byte, bool, error) {
-	return c.Client.InitSecContextWithOptions(target, input, append([]int{gokrbflags.APOptionMutualRequired}, apOptions...))
+	opts := append([]int{gokrbflags.APOptionMutualRequired}, apOptions...)
+	return c.inner.InitSecContextWithOptions(target, input, opts)
 }
+
+func (c *mutualGSSClient) NegotiateSaslAuth(input []byte, authzid string) ([]byte, error) {
+	return c.inner.NegotiateSaslAuth(input, authzid)
+}
+
+func (c *mutualGSSClient) DeleteSecContext() error { return c.inner.DeleteSecContext() }

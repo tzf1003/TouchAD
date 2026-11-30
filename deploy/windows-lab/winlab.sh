@@ -5,6 +5,8 @@
 # ISO、磁盘镜像、口令、SSH 密钥都在 $WINLAB_HOME（默认 ~/.local/share/touchad-winlab），不进仓库。
 # 用法见 README.md；`./winlab.sh help` 列出全部命令。
 set -euo pipefail
+# 口令、私钥与含口令的无人值守文件一律只给属主读写；libvirt-qemu 需要读写的文件另用 ACL 精确授权（见 grant_qemu）。
+umask 077
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 WINLAB_HOME=${WINLAB_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/touchad-winlab}
@@ -76,11 +78,53 @@ preflight() {
   [ "${free:-0}" -gt 40000 ] || warn "$WINLAB_HOME 所在分区可用空间 ${free:-?} MB，建议 ≥ 40 GB（ISO 5 GB + 两块磁盘）"
 }
 
+MARKER=$WINLAB_HOME/.touchad-winlab   # 「这是 winlab 创建的目录」的标记；down 只删有标记的目录
+
 ensure_dirs() {
   mkdir -p "$D_ISO" "$D_DISK" "$D_CFG" "$D_LOG" "$D_SEC" "$D_OUT"
-  # setup-host 给 $WINLAB_HOME 设了 libvirt-qemu 的默认 ACL；口令与私钥不能继承它（ssh 会因 mask 位拒绝私钥）。
-  setfacl -R -b "$D_SEC" 2>/dev/null || true
-  chmod 700 "$D_SEC"; chmod 600 "$D_SEC"/* 2>/dev/null || true
+  [ -f "$MARKER" ] || echo "touchad winlab (#51)：./winlab.sh down 只会清理带本标记的目录" > "$MARKER"
+  # setup-host 给 $WINLAB_HOME 设了 libvirt-qemu 的默认 ACL（新文件会继承它，且盖过 umask）。
+  # 口令与私钥不能继承它（ssh 会因 mask 位拒绝私钥）；配置目录里的暂存文件含口令，同样不继承，
+  # libvirt-qemu 只对其中的配置光盘文件另授 r（见 grant_qemu）。
+  setfacl -R -b "$D_SEC" "$D_CFG" 2>/dev/null || true
+  chmod 700 "$D_SEC" "$D_CFG"; chmod 600 "$D_SEC"/* 2>/dev/null || true
+  setfacl -m u:libvirt-qemu:x "$D_CFG" 2>/dev/null || true
+  # 旧版本留下的串口日志是 666：收紧为 属主 + libvirt-qemu。
+  local f; for f in "$D_LOG"/*.serial.log; do [ -f "$f" ] && grant_qemu "$f" rw; done
+  return 0
+}
+
+# 给 libvirt-qemu 单独授权某个文件（权限 perm 形如 r / rw），同时保证属主自己仍可读写。
+grant_qemu() { # file perm
+  chmod 600 "$1"
+  setfacl -m "u:libvirt-qemu:$2,u:$(id -un):rw" "$1" 2>/dev/null || chmod 660 "$1"
+}
+
+# 含口令的暂存文件与配置光盘：无论成功、失败还是 Ctrl-C，退出时都删除（口令只留在 secrets 里和客机内部）。
+CLEAN_PATHS=()
+cleanup_paths() {
+  local p
+  for p in ${CLEAN_PATHS[@]+"${CLEAN_PATHS[@]}"}; do rm -rf -- "$p"; done
+}
+trap cleanup_paths EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# 替换模板里的 @IMAGE_NAME@/@HOSTNAME@/@PASSWORD@，值从环境变量 WL_IMAGE_NAME/WL_HOSTNAME/WL_PASSWORD 读，
+# 不出现在任何命令行参数里（/proc/<pid>/cmdline 对同机其他用户可见，environ 不可见）。
+render_tmpl() { # template > stdout
+  awk '
+    function sub_all(s, k, v,   out, i) {
+      out = ""
+      while ((i = index(s, k)) > 0) { out = out substr(s, 1, i - 1) v; s = substr(s, i + length(k)) }
+      return out s
+    }
+    { l = $0
+      l = sub_all(l, "@IMAGE_NAME@", ENVIRON["WL_IMAGE_NAME"])
+      l = sub_all(l, "@HOSTNAME@", ENVIRON["WL_HOSTNAME"])
+      l = sub_all(l, "@ADMIN_PASSWORD@", ENVIRON["WL_PASSWORD"])
+      l = sub_all(l, "@PASSWORD@", ENVIRON["WL_PASSWORD"])
+      print l }' "$1"
 }
 
 # libvirt-qemu 需要能进入 $HOME 并读写工作目录（见 README「宿主准备」）。
@@ -151,6 +195,10 @@ ensure_network() {
 EOF
     V net-define "$x" >/dev/null; rm -f "$x"
   fi
+  # 已存在的同名网络可能被人改过：有 <forward>（NAT/路由）或 <dhcp> 就不再是隔离网络，拒绝使用。
+  if V net-dumpxml "$NET_NAME" 2>/dev/null | grep -Eq '<(forward|dhcp)'; then
+    die "libvirt 网络 $NET_NAME 带有 forward/dhcp，不是隔离网络；先 ./winlab.sh down 再重建"
+  fi
   net_active || V net-start "$NET_NAME" >/dev/null
   V net-autostart --disable "$NET_NAME" >/dev/null 2>&1 || true
 }
@@ -184,12 +232,14 @@ EOF
 }
 
 render_cfg() { # role hostname ip dnsserver
-  local role=$1 host=$2 ip=$3 dns=$4 d=$D_CFG/$role
-  rm -rf "$d"; mkdir -p "$d"
+  local role=$1 host=$2 ip=$3 dns=$4
+  local d=$D_CFG/$role
+  CLEAN_PATHS+=("$d" "$D_CFG/$role.iso")   # 先登记再创建：中途失败也会被清掉
+  rm -rf "$d" "$D_CFG/$role.iso"; mkdir -p "$d"
   # PowerShell 5.1 把无 BOM 的文件当 ANSI 读：统一加 UTF-8 BOM，避免注释/字符串里的中文被误解析。
   for f in bootstrap.ps1 winlab-setup.ps1; do { printf '\xef\xbb\xbf'; cat "$HERE/guest/$f"; } > "$d/$f"; done
-  sed -e "s|@IMAGE_NAME@|$IMAGE_NAME|" -e "s|@HOSTNAME@|$host|" -e "s|@ADMIN_PASSWORD@|$ADMIN_PASSWORD|" \
-    "$HERE/guest/autounattend.xml.tmpl" > "$d/autounattend.xml"
+  WL_IMAGE_NAME=$IMAGE_NAME WL_HOSTNAME=$host WL_PASSWORD=$ADMIN_PASSWORD \
+    render_tmpl "$HERE/guest/autounattend.xml.tmpl" > "$d/autounattend.xml"
   cat > "$d/config.json" <<EOF
 { "role": "$role", "hostname": "$host", "ip": "$ip", "prefix": $NET_PREFIX, "dnsServer": "$dns",
   "domain": "$DOMAIN", "netbios": "$NETBIOS", "dcIp": "$DC_IP",
@@ -198,12 +248,13 @@ render_cfg() { # role hostname ip dnsserver
 EOF
   cp "$D_ISO/$SSH_MSI_FILE" "$d/"
   genisoimage -quiet -V WINLAB -J -r -o "$D_CFG/$role.iso" "$d"
-  chmod 640 "$D_CFG/$role.iso"
+  rm -rf "$d"                               # 暂存目录（含口令的明文文件）用完即删，光盘随 EXIT 清理
+  grant_qemu "$D_CFG/$role.iso" r
 }
 
 ssh_() { # role cmd...
   local ip; case $1 in dc) ip=$DC_IP;; member) ip=$MEMBER_IP;; *) die "角色应为 dc 或 member";; esac; shift
-  ssh -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile="$KNOWN" \
+  ssh -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$KNOWN" \
       -o LogLevel=ERROR -o ConnectTimeout=8 "Administrator@$ip" "$@"
 }
 
@@ -225,8 +276,16 @@ wait_ready() { # role vm timeout_s
   done
 }
 
+# 弹出安装光盘与配置光盘，并确认虚拟机持久配置里已不再引用它们：之后配置光盘文件会被删除，
+# 定义里残留引用会让 start / snapshot-revert 失败。弹不出来就报错，不留着「口令光盘」。
 eject_media() { # vm
-  for dev in sdb sdc; do V change-media "$1" "$dev" --eject --config --live >/dev/null 2>&1 || V change-media "$1" "$dev" --eject --config >/dev/null 2>&1 || true; done
+  local dev
+  for dev in sdb sdc; do
+    V change-media "$1" "$dev" --eject --config --live >/dev/null 2>&1 || V change-media "$1" "$dev" --eject --config >/dev/null 2>&1 || true
+  done
+  if V domblklist "$1" --inactive 2>/dev/null | awk '$1=="sdb"||$1=="sdc"{print $2}' | grep -qv '^-$'; then
+    die "$1 的光盘没有成功弹出（virsh domblklist $1 --inactive 里 sdb/sdc 仍有来源）；为避免残留含口令的配置光盘，已中止"
+  fi
 }
 
 build_vm() { # role vm host ip dns mem
@@ -235,15 +294,17 @@ build_vm() { # role vm host ip dns mem
   if V dominfo "$vm" >/dev/null 2>&1; then
     # 幂等：已存在就不重建；若上次中断在安装途中（串口里还没有 READY），接着等。
     if ! grep -qs "WINLAB .*READY role=$role" "$D_LOG/$vm.serial.log"; then
-      running "$vm" || V start "$vm" >/dev/null
+      # 配置光盘在上次退出时已删除（含口令，不留盘）；虚拟机定义里还挂着它，重新启动前要重做一份。
+      running "$vm" || { render_cfg "$role" "$host" "$ip" "$dns"; V start "$vm" >/dev/null; }
       say "$vm 上次未完成，继续等待就绪…"; wait_ready "$role" "$vm" "${WINLAB_BUILD_TIMEOUT:-5400}"; eject_media "$vm"
     else say "$vm 已存在且就绪，跳过（要重建先 ./winlab.sh down）"; fi
     return
   fi
   local disk=$D_DISK/$vm.qcow2 log=$D_LOG/$vm.serial.log
+  ssh-keygen -q -R "$ip" -f "$KNOWN" >/dev/null 2>&1 || true   # 重建后主机密钥会变；accept-new 只在第一次信任
   render_cfg "$role" "$host" "$ip" "$dns"
   qemu-img create -q -f qcow2 "$disk" "${DISK_GB}G"
-  : > "$log"; chmod 666 "$log" 2>/dev/null || true
+  : > "$log"; grant_qemu "$log" rw          # 串口日志只给属主与 libvirt-qemu，不再 666
   local x; x=$(mktemp); domain_xml "$vm" "$mem" "$disk" "$D_CFG/$role.iso" "$log" > "$x"
   V define "$x" >/dev/null; rm -f "$x"
   V start "$vm" >/dev/null
@@ -252,7 +313,7 @@ build_vm() { # role vm host ip dns mem
   for _ in $(seq 1 45); do V send-key "$vm" KEY_ENTER >/dev/null 2>&1 || true; sleep 1; done
   wait_ready "$role" "$vm" "${WINLAB_BUILD_TIMEOUT:-5400}"
   eject_media "$vm"
-  rm -rf "$D_CFG/$role" "$D_CFG/$role.iso"   # 口令只在配置光盘里，装好就删
+  rm -rf "$D_CFG/$role" "$D_CFG/$role.iso"   # 口令只在配置光盘里，装好就删（失败/中断时由 EXIT trap 删）
   say "$vm 就绪，用时 $(fmt $(($(now) - t0)))"
 }
 
@@ -280,7 +341,13 @@ cmd_up() {
 }
 
 cmd_down() {
+  # 只删 winlab 自己建的目录：没有标记文件（或路径指向 / 与 $HOME）一律拒绝，防止 WINLAB_HOME 被设错时误删。
+  case "$WINLAB_HOME" in ''|/|"$HOME"|"$HOME"/) die "WINLAB_HOME=$WINLAB_HOME 不安全，拒绝销毁";; esac
+  if [ -e "$WINLAB_HOME" ] && [ ! -f "$MARKER" ]; then
+    die "$WINLAB_HOME 里没有 winlab 标记文件（.touchad-winlab），不像是本脚本创建的目录，拒绝删除；确认无误后可手动 touch 该文件"
+  fi
   say "销毁：虚拟机、磁盘、快照、隔离网络、本机口令与 SSH 密钥（ISO 缓存保留；加 --purge 一并删除）"
+  w10_down >/dev/null 2>&1 || true
   for vm in "$DC_VM" "$MEMBER_VM"; do
     if V dominfo "$vm" >/dev/null 2>&1; then
       V destroy "$vm" >/dev/null 2>&1 || true
@@ -383,14 +450,24 @@ cmd_dc_policy() {
   local p=${1:-}; local ps
   case $p in
     default) ps='Remove-ItemProperty -Path $k -Name LDAPServerIntegrity,LdapEnforceChannelBinding -ErrorAction SilentlyContinue' ;;
-    sign)    ps='Set-ItemProperty -Path $k -Name LDAPServerIntegrity -Value 2 -Type DWord; Remove-ItemProperty -Path $k -Name LdapEnforceChannelBinding -ErrorAction SilentlyContinue' ;;
-    strict)  ps='Set-ItemProperty -Path $k -Name LDAPServerIntegrity -Value 2 -Type DWord; Set-ItemProperty -Path $k -Name LdapEnforceChannelBinding -Value 2 -Type DWord' ;;
+    sign)    ps='Set-ItemProperty -Path $k -Name LDAPServerIntegrity -Value 2 -Type DWord -ErrorAction Stop; Remove-ItemProperty -Path $k -Name LdapEnforceChannelBinding -ErrorAction SilentlyContinue' ;;
+    strict)  ps='Set-ItemProperty -Path $k -Name LDAPServerIntegrity -Value 2 -Type DWord -ErrorAction Stop; Set-ItemProperty -Path $k -Name LdapEnforceChannelBinding -Value 2 -Type DWord -ErrorAction Stop' ;;
     *) die "dc-policy default|sign|strict" ;;
   esac
-  ssh_ dc "\$k='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters'; $ps; Restart-Service NTDS -Force; foreach (\$n in 'Netlogon','kdc','DNS','DFSR','ismserv') { Start-Service \$n -ErrorAction SilentlyContinue }" || true   # -Force 会停掉依赖 NTDS 的服务（KDC 等）却不会再拉起
+  # 注册表写入失败要报错（Set-ItemProperty -ErrorAction Stop，且不吞掉 ssh 的失败退出码）；Restart-Service -Force 会停掉依赖 NTDS 的服务
+  # （KDC 等）却不会再拉起，所以逐个启动。这里不能设全局 ErrorActionPreference=Stop：Restart-Service 对依赖服务的非终止错误
+  # 会变成终止错误，中断后面的启动循环，留下一台没有 KDC 的域控（实测）。连接会随 NTDS 重启短暂中断，因此重启放在最后一步，失败与否由下面的读回确认。
+  ssh_ dc "\$k='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters'; $ps; Restart-Service NTDS -Force; foreach (\$n in 'Netlogon','kdc','DNS','DFSR','ismserv') { Start-Service \$n -ErrorAction SilentlyContinue }" \
+    || warn "切换命令的连接报错（NTDS 重启时连接可能中断），以下读回为准"
   say "已切换到 '$p'，等域控 LDAPS 恢复…"; sleep 20
   local t0; t0=$(now); until nc -z -w2 "$DC_IP" 636 2>/dev/null && nc -z -w2 "$DC_IP" 88 2>/dev/null; do [ $(($(now) - t0)) -lt 300 ] || die "域控没恢复"; sleep 3; done
   sleep 10   # 端口通了 NTDS 还要几秒才开始处理绑定/KDC 请求
+  # 读回确认策略真的生效（缺失 = default）。
+  local want_i want_c got
+  case $p in default) want_i=-; want_c=-;; sign) want_i=2; want_c=-;; strict) want_i=2; want_c=2;; esac
+  got=$(ssh_ dc "\$k='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters'; \$i=(Get-ItemProperty \$k -Name LDAPServerIntegrity -EA SilentlyContinue).LDAPServerIntegrity; \$c=(Get-ItemProperty \$k -Name LdapEnforceChannelBinding -EA SilentlyContinue).LdapEnforceChannelBinding; if (\$null -eq \$i) {\$i='-'}; if (\$null -eq \$c) {\$c='-'}; \"\$i \$c\"" | tr -d '\r') \
+    || die "读回域控策略失败（ssh 不通）"
+  [ "$got" = "$want_i $want_c" ] || die "域控策略读回为「$got」，预期「$want_i $want_c」（LDAPServerIntegrity / LdapEnforceChannelBinding）"
   say "域控已按 '$p' 运行"
 }
 
@@ -430,12 +507,12 @@ w10_up() {
   if running "$DC_VM" || running "$MEMBER_VM"; then warn "域环境虚拟机还在运行，内存会很紧；建议先 ./winlab.sh stop"; fi
   local art pw d=$D_CFG/w10 log=$D_LOG/$W10_VM.serial.log disk=$D_DISK/$W10_VM.qcow2 t0; t0=$(now)
   art=$(w10_artifact); pw=$(gen_pw)
-  rm -rf "$d"; mkdir -p "$d"
+  CLEAN_PATHS+=("$d" "$D_CFG/w10.iso"); rm -rf "$d" "$D_CFG/w10.iso"; mkdir -p "$d"
   { printf '\xef\xbb\xbf'; cat "$HERE/guest/webview2-check.ps1"; } > "$d/check.ps1"
-  sed -e "s|@IMAGE_NAME@|$IMAGE_NAME_W10|" -e "s|@PASSWORD@|$pw|g" "$HERE/guest/webview2-unattend.xml.tmpl" > "$d/autounattend.xml"
+  WL_IMAGE_NAME=$IMAGE_NAME_W10 WL_HOSTNAME=WLW10 WL_PASSWORD=$pw render_tmpl "$HERE/guest/webview2-unattend.xml.tmpl" > "$d/autounattend.xml"
   cp "$art/TouchAD.exe" "$d/"; cp "$(ls "$art"/touchad-setup-*.exe | head -1)" "$d/touchad-setup.exe"
-  genisoimage -quiet -V W10CFG -J -r -o "$D_CFG/w10.iso" "$d"; chmod 640 "$D_CFG/w10.iso"
-  qemu-img create -q -f qcow2 "$disk" 40G; : > "$log"; chmod 666 "$log" 2>/dev/null || true
+  genisoimage -quiet -V W10CFG -J -r -o "$D_CFG/w10.iso" "$d"; rm -rf "$d"; grant_qemu "$D_CFG/w10.iso" r
+  qemu-img create -q -f qcow2 "$disk" 40G; : > "$log"; grant_qemu "$log" rw
   local x; x=$(mktemp); domain_xml "$W10_VM" "$W10_MEM_MB" "$disk" "$D_CFG/w10.iso" "$log" "$D_ISO/$ISO_W10_FILE" > "$x"
   V define "$x" >/dev/null; rm -f "$x"; V start "$W10_VM" >/dev/null
   say "$W10_VM 已启动（Windows 10 无人值守安装，约 15 分钟）；VNC $(V vncdisplay "$W10_VM" 2>/dev/null)"
@@ -449,6 +526,7 @@ w10_up() {
   done
   tail -n +"$((seen + 1))" "$log" | tr -d '\r' | grep '^W10 ' >&2 || true
   w10_shot "$D_OUT/w10-final.png" || true
+  eject_media "$W10_VM"; rm -rf "$D_CFG/w10" "$D_CFG/w10.iso"   # 配置光盘里有本地管理员口令：成功后立即删（失败/中断由 EXIT trap 删）
   say "完成，用时 $(fmt $(($(now) - t0)))；日志 $log，截图 $D_OUT/w10-*.png"
 }
 
@@ -462,14 +540,18 @@ w10_shot() { # [输出.png]
   echo "$out"
 }
 
+w10_down() {
+  V destroy "$W10_VM" >/dev/null 2>&1 || true
+  V undefine "$W10_VM" --nvram >/dev/null 2>&1 || V undefine "$W10_VM" >/dev/null 2>&1 || true
+  rm -rf "$D_DISK/$W10_VM.qcow2" "$D_CFG/w10" "$D_CFG/w10.iso" "$D_LOG/$W10_VM.serial.log"; say "$W10_VM 已销毁"
+}
 cmd_w10() {
   local sub=${1:-}; shift || true
   case $sub in
     up) w10_up "$@";;
     shot) w10_shot "$@";;
     log) cat "$D_LOG/$W10_VM.serial.log";;
-    down) V destroy "$W10_VM" >/dev/null 2>&1 || true; V undefine "$W10_VM" >/dev/null 2>&1 || true
-          rm -rf "$D_DISK/$W10_VM.qcow2" "$D_CFG/w10" "$D_CFG/w10.iso" "$D_LOG/$W10_VM.serial.log"; say "$W10_VM 已销毁";;
+    down) w10_down;;
     *) die "w10 up|shot [文件]|log|down";;
   esac
 }
