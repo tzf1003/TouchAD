@@ -74,6 +74,10 @@ function AccessSection() {
             <Check id="distinct-approver" label={t("settings.access.distinct")} checked={s.distinctApprover} disabled={run.isPending} onChange={(on) => run.mutate(() => AccessService.setDistinctApprover(on))} />
             <p className="text-xs text-muted-foreground">{t("settings.access.distinctHint")}</p>
           </div>
+          <div className="space-y-1">
+            <Check id="start-read-only" label={t("settings.access.startReadOnly")} checked={s.startReadOnly} disabled={run.isPending} onChange={(on) => run.mutate(() => AccessService.setStartReadOnly(on))} />
+            <p className="text-xs text-muted-foreground">{t("settings.access.startReadOnlyHint")}</p>
+          </div>
         </>
       ) : null}
       {cancelled ? <Notice>{t("common.cancelled")}</Notice> : null}

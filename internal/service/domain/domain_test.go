@@ -83,6 +83,17 @@ func (fakeConn) Alive() bool  { return true }
 func (fakeConn) Secure() bool { return true }
 func (fakeConn) Close() error { return nil }
 
+// 连接测试不做任何写操作；被调用说明测试路径越界。
+func (fakeConn) Add(context.Context, string, []ldapx.NewAttr) error   { return errNoWrite }
+func (fakeConn) Modify(context.Context, string, []ldapx.Change) error { return errNoWrite }
+func (fakeConn) Delete(context.Context, string) error                 { return errNoWrite }
+func (fakeConn) DeleteTree(context.Context, string) error             { return errNoWrite }
+func (fakeConn) ModifyDN(context.Context, string, string, string, bool) error {
+	return errNoWrite
+}
+
+var errNoWrite = errors.New("fakeConn: 不应有写操作")
+
 type fakeCreds struct{}
 
 func (fakeCreds) Resolve(context.Context, string) (credential.Resolved, error) {

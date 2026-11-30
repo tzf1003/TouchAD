@@ -596,3 +596,110 @@ func TestConfirmRequestCarriesSummaryEN(t *testing.T) {
 		t.Fatalf("calls = %+v", c.calls)
 	}
 }
+
+// advancingConfirmer 在「确认框挂着」期间推进时钟或切回只读，然后才回答。
+type advancingConfirmer struct {
+	during func()
+	answer bool
+}
+
+func (a *advancingConfirmer) Confirm(context.Context, ConfirmRequest) (bool, error) {
+	a.during()
+	return a.answer, nil
+}
+
+// 确认框没有超时：它挂着期间写模式到期，确认后不得再放行写入（只读闸门不能被绕过）。
+func TestWriteModeExpiringDuringConfirmDeniesAfterConfirm(t *testing.T) {
+	ctx := context.Background()
+	g, rec, _ := setup(t)
+	clk := &fakeClock{t: time.Now()}
+	g.now = clk.Now
+	g.SetConfirmer(&advancingConfirmer{answer: true, during: func() { clk.advance(25 * time.Hour) }})
+	_, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDirectoryDelete, DomainID: "d1", Risk: RiskHigh})
+	var de *DeniedError
+	if !errors.As(err, &de) || de.Code != "access.read_only" {
+		t.Fatalf("确认期间写模式到期后应按 access.read_only 拒绝，got %v", err)
+	}
+	var denied, allowed int
+	for _, r := range records(t, rec) {
+		if r.Action != ActDirectoryDelete {
+			continue
+		}
+		switch r.Result {
+		case store.ResultDenied:
+			denied++
+		case store.ResultAllowed:
+			allowed++
+		}
+	}
+	if denied != 1 || allowed != 0 {
+		t.Fatalf("应只有一条拒绝判定、没有放行判定: denied=%d allowed=%d", denied, allowed)
+	}
+}
+
+// 确认期间被手动切回只读，同样拒绝。
+func TestSetReadOnlyDuringConfirmDeniesAfterConfirm(t *testing.T) {
+	ctx := context.Background()
+	g, _, _ := setup(t)
+	g.SetConfirmer(&advancingConfirmer{answer: true, during: func() {
+		if err := g.persistWriteMode(ctx, false, time.Time{}); err != nil {
+			t.Error(err)
+		}
+	}})
+	_, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDirectoryDelete, DomainID: "d1", Risk: RiskHigh})
+	var de *DeniedError
+	if !errors.As(err, &de) || de.Code != "access.read_only" {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// Finish 在动作成功但结果审计写失败时返回带错误码的 AuditOutcomeError，且不吞掉动作自己的错误。
+func TestFinishReportsOutcomeAuditFailureWithCode(t *testing.T) {
+	ctx := context.Background()
+	g, _, db := setup(t)
+	flaky := &failOutcomeRepo{AuditRepo: db.Audit()}
+	g.rec = audit.New(flaky)
+	gr, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDirectoryModify, DomainID: "d1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flaky.fail = true
+	ferr := gr.Finish(ctx, nil, nil)
+	var ao *AuditOutcomeError
+	if !errors.As(ferr, &ao) || ao.ErrorCode() != CodeAuditOutcomeFailed {
+		t.Fatalf("got %v", ferr)
+	}
+}
+
+type failOutcomeRepo struct {
+	store.AuditRepo
+	fail bool
+}
+
+func (f *failOutcomeRepo) AppendChained(ctx context.Context, build func(prev *store.AuditRecord) (store.AuditRecord, error)) (store.AuditRecord, error) {
+	if f.fail {
+		return store.AuditRecord{}, errors.New("audit disk full")
+	}
+	return f.AuditRepo.AppendChained(ctx, build)
+}
+
+// 启动策略：开启「以只读启动」时，即使意图审计写不进去，未到期的写窗口也必须被丢弃（fail-closed）。
+func TestApplyStartupPolicyFailsClosedWhenAuditFails(t *testing.T) {
+	ctx := context.Background()
+	g, _, db := setup(t) // 写模式开启 24h
+	flaky := &failOutcomeRepo{AuditRepo: db.Audit(), fail: true}
+	g.rec = audit.New(flaky)
+	if ro, _, err := g.writeState(ctx); err != nil || ro {
+		t.Fatalf("前置：应处于写模式 ro=%v err=%v", ro, err)
+	}
+	reverted, err := g.ApplyStartupPolicy(ctx)
+	if err == nil {
+		t.Fatal("审计失败应报告错误")
+	}
+	if !reverted {
+		t.Fatal("审计失败时仍应回到只读")
+	}
+	if ro, _, werr := g.writeState(ctx); werr != nil || !ro {
+		t.Fatalf("审计失败后必须是只读: ro=%v err=%v", ro, werr)
+	}
+}

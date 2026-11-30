@@ -54,8 +54,18 @@ export interface AccessStateDTO {
   /** RFC3339，仅可写时有值 */
   writeUntil?: string;
   distinctApprover: boolean;
+  /** 以只读启动（默认 true） */
+  startReadOnly: boolean;
   defaultMinutes: number;
   maxMinutes: number;
+}
+
+/** AttrChangeDTO 是对一个属性的一项修改。op：add | replace | delete；base64 为 true 时 values 是 base64 编码的二进制值。 */
+export interface AttrChangeDTO {
+  op: string;
+  attr: string;
+  values: string[];
+  base64?: boolean;
 }
 
 /** AttrDTO 是条目的一个属性。 */
@@ -162,6 +172,15 @@ export interface CredentialUpdateDTO {
   password: string | null;
 }
 
+/** DirAddDTO 新建条目。 */
+export interface DirAddDTO {
+  domainId: string;
+  parentDn: string;
+  rdn: string;
+  objectClasses: string[];
+  attributes: AttrChangeDTO[];
+}
+
 /** DirConnectionDTO 是目录连接的状态与服务器能力。 */
 export interface DirConnectionDTO {
   domainId: string;
@@ -181,10 +200,34 @@ export interface DirConnectionDTO {
   at?: string;
 }
 
+/** DirDeleteDTO 删除条目；recursive 为 true 时连同子树一起删除。 */
+export interface DirDeleteDTO {
+  domainId: string;
+  dn: string;
+  recursive: boolean;
+  expect: ExpectDTO;
+}
+
 /** DirEntryDTO 是一个目录条目。 */
 export interface DirEntryDTO {
   dn: string;
   attributes: AttrDTO[];
+}
+
+/** DirModifyDTO 修改条目属性。 */
+export interface DirModifyDTO {
+  domainId: string;
+  dn: string;
+  changes: AttrChangeDTO[];
+  expect: ExpectDTO;
+}
+
+/** DirMoveDTO 把条目移到另一个父容器。 */
+export interface DirMoveDTO {
+  domainId: string;
+  dn: string;
+  newParentDn: string;
+  expect: ExpectDTO;
 }
 
 /** DirPageDTO 是一页结果；cursor 非空表示还有下一页（交回 Search/Children 即可继续）。 */
@@ -197,6 +240,14 @@ export interface DirPageDTO {
   returned: number;
   elapsedMs: number;
   baseDn: string;
+}
+
+/** DirRenameDTO 改名（RDN）。 */
+export interface DirRenameDTO {
+  domainId: string;
+  dn: string;
+  newRdn: string;
+  expect: ExpectDTO;
 }
 
 /** DirSearchDTO 是一次搜索的参数。cursor 非空时表示继续上一页（其余字段忽略）。 */
@@ -281,6 +332,12 @@ export interface DomainInputDTO {
   tlsSkipVerify: boolean;
   allowPlaintextBind: boolean;
   readOnly: boolean;
+}
+
+/** ExpectDTO 是乐观并发的期望值：打开条目时读到的 whenChanged / uSNChanged。 */
+export interface ExpectDTO {
+  whenChanged?: string;
+  usnChanged?: string;
 }
 
 /** FilterCheckDTO 是过滤器校验结果（纯本地解析，不发请求）。 */
@@ -511,6 +568,8 @@ export interface TestResultDTO {
   discovery?: DiscoveryDTO;
   /** PinMismatch 非空：失败原因是证书公钥与已固定的不一致；此时没有向服务器发送任何凭据，也没有「跳过校验」的出路。 */
   pinMismatch?: PinMismatchDTO;
+  /** AuditFailed：测试已完成、结果有效，但「结果」记录没能写进审计日志；界面须明确提示，不得当作成功静默放过。 */
+  auditFailed?: boolean;
 }
 
 /** Trust 是一个 trustedDomain 对象。不读取也不返回 trustAuthIncoming/Outgoing（信任口令）。 */
@@ -572,6 +631,18 @@ export interface WMIFilter {
   found: boolean;
 }
 
+/** WriteResultDTO 是写入结果；whenChanged/usnChanged 是写后读回的新基线。 */
+export interface WriteResultDTO {
+  dn: string;
+  risk: string;
+  changed?: string[];
+  deleted?: number;
+  whenChanged?: string;
+  usnChanged?: string;
+  /** 写入已执行但结果审计写入失败 */
+  auditFailed?: boolean;
+}
+
 // ---- Services ----
 
 /** SystemService 是绑定给前端的薄适配层。导出方法即页面可调用的全部接口。实现在 AttachSystem 之后才可用（启动无副作用，见 AGENTS.md）。 */
@@ -619,6 +690,8 @@ export const DirectoryService = {
    * 经 Guard（动作 directory.read_acl）并写审计（只记 DN 与 ACE 数，不记描述符内容）。目录不返回描述符时报 directory.acl_denied。
    */
   acl: bind<[string, string], ACLResult>("DirectoryService.ACL", (domainID: string, dn: string) => [domainID, dn]),
+  /** AddEntry 新建条目。 */
+  addEntry: bind<[DirAddDTO], WriteResultDTO>("DirectoryService.AddEntry", (in_: DirAddDTO) => [in_]),
   /** Children 懒加载一个容器的直接子对象（单层搜索，分页）。cursor 非空时取下一页。 */
   children: bind<[string, string, string, number], DirPageDTO>("DirectoryService.Children", (domainID: string, dn: string, cursor: string, pageSize: number) => [domainID, dn, cursor, pageSize]),
   /** CloseCursor 放弃一个未读完的游标（切换节点、关闭页面时调用；幂等）。 */
@@ -627,6 +700,8 @@ export const DirectoryService = {
   connect: bind<[string], DirConnectionDTO>("DirectoryService.Connect", (domainID: string) => [domainID]),
   /** Connection 返回当前连接状态（不发请求）。 */
   connection: bind<[string], DirConnectionDTO>("DirectoryService.Connection", (domainID: string) => [domainID]),
+  /** DeleteEntry 删除条目（总是高风险：系统原生确认框）。 */
+  deleteEntry: bind<[DirDeleteDTO], WriteResultDTO>("DirectoryService.DeleteEntry", (in_: DirDeleteDTO) => [in_]),
   /** DeleteQuery 删除一个保存的查询。 */
   deleteQuery: bind<[string], void>("DirectoryService.DeleteQuery", (id: string) => [id]),
   /** Disconnect 主动断开目录连接（会让该域未读完的游标失效）。 */
@@ -637,6 +712,12 @@ export const DirectoryService = {
   gpOs: bind<[string], GPOResult>("DirectoryService.GPOs", (domainID: string) => [domainID]),
   /** ListQueries 返回保存的查询（domainId 为空 = 全部域通用的与所有域的）。 */
   listQueries: bind<[string], SavedQueryDTO[]>("DirectoryService.ListQueries", (domainID: string) => [domainID]),
+  /** ModifyEntry 修改条目属性（写操作：Guard、审计、写模式；高风险修改会弹系统原生确认框）。 */
+  modifyEntry: bind<[DirModifyDTO], WriteResultDTO>("DirectoryService.ModifyEntry", (in_: DirModifyDTO) => [in_]),
+  /** MoveEntry 移动条目到另一个父容器。 */
+  moveEntry: bind<[DirMoveDTO], WriteResultDTO>("DirectoryService.MoveEntry", (in_: DirMoveDTO) => [in_]),
+  /** RenameEntry 改名（RDN）。 */
+  renameEntry: bind<[DirRenameDTO], WriteResultDTO>("DirectoryService.RenameEntry", (in_: DirRenameDTO) => [in_]),
   /**
    * RevealSecret 取回一个敏感属性（LAPS、BitLocker、gMSA 等）的明文值。
    * 高风险：Go 侧弹系统原生确认框；取消则无值返回并记拒绝审计。页面不得缓存、导出或记录返回值。
@@ -665,6 +746,8 @@ export const AccessService = {
   setDistinctApprover: bind<[boolean], AccessStateDTO>("AccessService.SetDistinctApprover", (on: boolean) => [on]),
   /** SetReadOnly 回到只读（收紧，低风险，立即生效）。要开启写模式请调用 EnableWriteMode。 */
   setReadOnly: bind<[], AccessStateDTO>("AccessService.SetReadOnly", () => []),
+  /** SetStartReadOnly 设置「以只读启动」（开启=收紧低风险；关闭=放松高风险，系统原生确认框）。 */
+  setStartReadOnly: bind<[boolean], AccessStateDTO>("AccessService.SetStartReadOnly", (on: boolean) => [on]),
   /** State 返回当前状态。 */
   state: bind<[], AccessStateDTO>("AccessService.State", () => []),
 } as const;

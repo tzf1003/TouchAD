@@ -76,9 +76,22 @@ func (l *labKS) Put(v int, k []byte) error {
 	return nil
 }
 
-type autoYes struct{}
+// labConfirm 是可切换的确认器：默认同意，并记录每次确认请求（写操作测试据此核对确认框内容与「拒绝则不写」）。
+type labConfirm struct {
+	mu     sync.Mutex
+	answer bool
+	reqs   []access.ConfirmRequest
+}
 
-func (autoYes) Confirm(context.Context, access.ConfirmRequest) (bool, error) { return true, nil }
+func (c *labConfirm) Confirm(_ context.Context, r access.ConfirmRequest) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reqs = append(c.reqs, r)
+	return c.answer, nil
+}
+
+func (c *labConfirm) set(v bool) { c.mu.Lock(); c.answer = v; c.mu.Unlock() }
+func (c *labConfirm) count() int { c.mu.Lock(); defer c.mu.Unlock(); return len(c.reqs) }
 
 func requireLab(t *testing.T) {
 	t.Helper()
@@ -125,6 +138,8 @@ type lab struct {
 	db     *sqlite.DB
 	rec    *audit.Recorder
 	opener *countingOpener
+	g      *access.Guard
+	conf   *labConfirm
 }
 
 // countingOpener 包一层域服务，记录 Open 次数。
@@ -158,7 +173,8 @@ func newLab(t *testing.T, user, pass string, port int, host string) *lab {
 	rec := audit.New(db.Audit())
 	g := access.NewGuard(db, rec, nil, nil)
 	accesstest.EnableWrites(t, db)
-	g.SetConfirmer(autoYes{})
+	conf := &labConfirm{answer: true}
+	g.SetConfirmer(conf)
 	creds := credential.New(db, g, secret.NewVault(&labKS{}))
 	dom := domain.New(db, g, creds, ldapx.NetDialer{})
 	op := access.Local("lab")
@@ -177,7 +193,7 @@ func newLab(t *testing.T, user, pass string, port int, host string) *lab {
 	svc := New(g, co, time.Minute)
 	t.Cleanup(svc.Close)
 	dom.OnChange(svc.Forget)
-	return &lab{svc: svc, dom: dom, domID: info.ID, ca: ca, admin: cred.ID, db: db, rec: rec, opener: co}
+	return &lab{svc: svc, dom: dom, domID: info.ID, ca: ca, admin: cred.ID, db: db, rec: rec, opener: co, g: g, conf: conf}
 }
 
 // ensureBulk 幂等地在 OU=P2Bulk 下创建 bulkCount 个 contact 对象（经管理员 LDAPS 连接）。

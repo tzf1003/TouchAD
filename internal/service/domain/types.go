@@ -155,4 +155,6 @@ type TestResult struct {
 	Discovery *Discovery
 	// PinMismatch 非空表示失败原因是证书公钥与已固定的不一致；此时没有向服务器发送任何凭据。
 	PinMismatch *PinMismatch
+	// AuditFailed 为 true 表示测试已完成、结果有效，但「结果」记录没能写进审计日志（判定记录已写）。界面须提示。
+	AuditFailed bool
 }

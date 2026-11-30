@@ -14,6 +14,8 @@ import (
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
+	"github.com/tzf1003/touchad/internal/redact"
+	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/store"
 )
 
@@ -81,10 +83,7 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 	}
 	plan, err := s.buildAuth(ctx, in)
 	if err != nil {
-		if derr := gr.Done(ctx, err, nil); derr != nil {
-			slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDirectoryConnect, "err", derr)
-		}
-		return Opened{}, err
+		return Opened{}, withAuditGap(err, gr.Done(ctx, err, nil), access.ActDirectoryConnect)
 	}
 	defer plan.zero()
 
@@ -133,14 +132,17 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 		}
 	}
 	detail := map[string]any{"ok": lastErr == nil, "server": res.Server, "secure": res.Secure}
-	if derr := gr.Done(ctx, lastErr, detail); derr != nil {
-		slog.Warn("domain: 审计结果记录写入失败", "action", access.ActDirectoryConnect, "err", derr)
-	}
+	derr := gr.Done(ctx, lastErr, detail)
 	if refresh != nil {
 		s.refreshPin(ctx, actor, *refresh)
 	}
 	if lastErr != nil {
-		return Opened{}, lastErr
+		return Opened{}, withAuditGap(lastErr, derr, access.ActDirectoryConnect)
+	}
+	if derr != nil {
+		// 连接已建立但「结果」记录写不进审计：不把一条没有审计闭环的连接交给后续读写（fail closed）。
+		_ = res.Conn.Close()
+		return Opened{}, withAuditGap(nil, derr, access.ActDirectoryConnect)
 	}
 	return res, nil
 }
@@ -193,4 +195,20 @@ func (s *Service) Domain(ctx context.Context, id string) (Info, error) {
 		return Info{}, err
 	}
 	return toInfo(d), nil
+}
+
+// CodeAuditIncomplete 表示动作的「结果」记录没能写进审计。判定记录已写入（动作确实被授权），但审计链缺一段，必须让用户看到。
+const CodeAuditIncomplete = "domain.audit_incomplete"
+
+// withAuditGap 把「结果记录写审计失败」并入返回给调用方的错误：不静默吞掉，也不覆盖动作本身的错误。
+// opErr 非空时原样保留（附加说明），为空时返回一个专门的错误码。原始审计错误只写本地日志。
+func withAuditGap(opErr, auditErr error, action string) error {
+	if auditErr == nil {
+		return opErr
+	}
+	slog.Warn("domain: 审计结果记录写入失败", "action", action, "err", redact.String(auditErr.Error()))
+	if opErr == nil {
+		return errs.New(CodeAuditIncomplete, "操作已执行，但结果记录没能写入审计日志；请检查本地数据库后再继续")
+	}
+	return fmt.Errorf("%w（另：结果记录写入审计失败）", opErr)
 }

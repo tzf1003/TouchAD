@@ -10,6 +10,7 @@ import { download, toLdif } from "@/lib/export";
 import { toAppError, type AppError } from "@/lib/errors";
 import { DirectoryService, type AttrDTO, type ValueDTO } from "@/mygo";
 import { AclPanel } from "./AclPanel";
+import { EntryActions, type Changed } from "./EntryEditor";
 import { className, entryName } from "./helpers";
 
 function Flags({ v }: { v: ValueDTO }) {
@@ -102,7 +103,7 @@ function SecretRow({ domainId, dn, a, reveal }: { domainId: string; dn: string; 
 }
 
 /** 右侧属性面板：解码/原始切换、多值、二进制、机密遮蔽与按需显示。 */
-export function EntryPanel({ domainId, dn, onError }: { domainId: string; dn: string; onError: (e: AppError) => void }) {
+export function EntryPanel({ domainId, dn, onError, onChanged }: { domainId: string; dn: string; onError: (e: AppError) => void; onChanged?: Changed }) {
   const { t } = useI18n();
   const [decoded, setDecoded] = useState(true);
   const [q, setQ] = useState("");
@@ -155,6 +156,7 @@ export function EntryPanel({ domainId, dn, onError }: { domainId: string; dn: st
           </Button>
         </div>
         <div className="break-all font-mono text-[11px] text-muted-foreground">{e.dn}</div>
+        {onChanged ? <EntryActions domainId={domainId} entry={e} onChanged={onChanged} /> : null}
         <div className="flex gap-1" role="tablist">
           <Button role="tab" aria-selected={tab === "attrs"} variant={tab === "attrs" ? "default" : "outline"} size="sm" onClick={() => setTab("attrs")}>
             {t("ldap.tab.attributes")}

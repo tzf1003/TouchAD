@@ -16,8 +16,8 @@ func TestBoundServicesExportedSurface(t *testing.T) {
 		want []string
 	}{
 		"DomainService":     {NewDomainService(m), []string{"Create", "Delete", "Discover", "Get", "List", "PinCertificate", "Test", "TestDraft", "UnpinCertificate", "Update"}},
-		"DirectoryService":  {NewDirectoryService(m), []string{"ACL", "Children", "CloseCursor", "Connect", "Connection", "DeleteQuery", "Disconnect", "Entry", "GPOs", "ListQueries", "RevealSecret", "SaveQuery", "Schema", "Search", "Trusts", "ValidateFilter"}},
-		"AccessService":     {NewAccessService(m), []string{"EnableWriteMode", "SetDistinctApprover", "SetReadOnly", "State"}},
+		"DirectoryService":  {NewDirectoryService(m), []string{"ACL", "AddEntry", "Children", "CloseCursor", "Connect", "Connection", "DeleteEntry", "DeleteQuery", "Disconnect", "Entry", "GPOs", "ListQueries", "ModifyEntry", "MoveEntry", "RenameEntry", "RevealSecret", "SaveQuery", "Schema", "Search", "Trusts", "ValidateFilter"}},
+		"AccessService":     {NewAccessService(m), []string{"EnableWriteMode", "SetDistinctApprover", "SetReadOnly", "SetStartReadOnly", "State"}},
 		"CredentialService": {NewCredentialService(m), []string{"Create", "Delete", "List", "Update"}},
 		"AuditService":      {NewAuditService(m), []string{"List", "Verify"}},
 		"SettingsService":   {NewSettingsService(m), []string{"Get", "List", "Set"}},

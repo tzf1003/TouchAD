@@ -22,9 +22,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
    - Windows 10 上没有 WebView2 Runtime 时的行为。MyGo 的 NSIS 安装包不引导安装运行时，缺失时首个窗口报错；`windows-latest` 预装了运行时，CI 复现不了，需要一台没有运行时的 Win10 出截图或日志。
    - 窗口与导航锁定（§2.2）、钥匙串读写、MyGo 桥接在生产 CSP（`connect-src 'self'`）下是否正常。
    - 安装包未签名时的系统提示（签名/公证本身在 #49）。
-2. **#17 要补的两处差距**（Phase 1 实现与负责人决定之间，见 ARCHITECTURE §13.5）：
-   - 风险等级仍是 `low`/`medium`/`high` 三值，`medium` 没有独立行为；要收敛为两级。
-   - 设计稿 Settings 里的「以只读启动」没有实现。
+2. **#17 目录写操作（PR 评审中）**：风险收敛为两级、「以只读启动」、目录写服务（增删改/改名/移动）与编辑界面已实现。需要在 Windows 域控上补测（`-tags winlab`，不进 CI）：删除含子树（`LDAP_SERVER_TREE_DELETE_OID`）、跨 OU 移动、`userAccountControl` 等的服务端行为。评审 6112693969 的修订已处理（确认后再判 Guard、高风险属性清单扩充、结果审计失败带 `auditFailed`、启动策略 fail-closed、乐观并发仅客户端比对的说明见 ARCHITECTURE §13.5）；Samba 集成 job 的 apt 源问题由单独的 CI PR 处理。写入重试策略未做：写入请求发出后若连接断开，结果记为 `outcome_unknown`，由操作员重新读取核对，不自动重试。
 3. **#62 界面收尾**（PR 评审中）：token、原生外观同步、原生确认框 zh-CN/en 已实现；待负责人决定是否做设计稿 §7 的 hiddenInset 自绘标题栏（需 Windows/macOS 实机验证），原生外观与英文确认框的实机行为未验证。
 4. 钥匙串不可用时只拒绝保存凭据，没有「本次会话内存凭据」；要不要做在 #41 决定（ARCHITECTURE §8.2）。
 

@@ -40,6 +40,33 @@ type fakeConn struct {
 	breakAt  int         // >0：第 n 次 SearchPage 起返回连接错误
 	pages    int
 	reqs     []ldapx.PageRequest
+	// 写操作：按调用顺序记录（"add|dn"、"modify|dn"、"delete|dn"、"deletetree|dn"、"moddn|dn|rdn|sup"）。
+	writes   []string
+	writeErr error // 非空：所有写操作返回它
+}
+
+func (c *fakeConn) recordWrite(op string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.writeErr != nil {
+		return c.writeErr
+	}
+	c.writes = append(c.writes, op)
+	return nil
+}
+
+func (c *fakeConn) Add(_ context.Context, dn string, _ []ldapx.NewAttr) error {
+	return c.recordWrite("add|" + dn)
+}
+func (c *fakeConn) Modify(_ context.Context, dn string, _ []ldapx.Change) error {
+	return c.recordWrite("modify|" + dn)
+}
+func (c *fakeConn) Delete(_ context.Context, dn string) error { return c.recordWrite("delete|" + dn) }
+func (c *fakeConn) DeleteTree(_ context.Context, dn string) error {
+	return c.recordWrite("deletetree|" + dn)
+}
+func (c *fakeConn) ModifyDN(_ context.Context, dn, rdn, sup string, _ bool) error {
+	return c.recordWrite("moddn|" + dn + "|" + rdn + "|" + sup)
 }
 
 func (c *fakeConn) RootDSE(context.Context) (ldapx.RootDSE, error) {
@@ -146,17 +173,23 @@ func (o *fakeOpener) Fingerprint(context.Context, string) (string, error) {
 type confirm struct {
 	answer bool
 	n      int
+	during func() // 非空时在回答前执行：模拟确认框挂着期间状态变化
 }
 
 func (c *confirm) Confirm(context.Context, access.ConfirmRequest) (bool, error) {
 	c.n++
+	if c.during != nil {
+		c.during()
+	}
 	return c.answer, nil
 }
 
 type env struct {
+	g    *access.Guard
 	svc  *Service
 	op   *fakeOpener
 	rec  *audit.Recorder
+	aud  *flakyAudit
 	conf *confirm
 	conn *fakeConn
 	stat []Status
@@ -181,7 +214,8 @@ func setup(t *testing.T, users int) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	rec := audit.New(db.Audit())
+	flaky := &flakyAudit{AuditRepo: db.Audit()}
+	rec := audit.New(flaky)
 	g := access.NewGuard(db, rec, nil, nil)
 	conf := &confirm{answer: true}
 	g.SetConfirmer(conf)
@@ -205,7 +239,7 @@ func setup(t *testing.T, users int) *env {
 	}
 	clock := time.Now()
 	g.SetClock(func() time.Time { return clock })
-	e := &env{svc: New(g, op, time.Minute), op: op, rec: rec, conf: conf, conn: conn, adv: func(d time.Duration) { clock = clock.Add(d) }}
+	e := &env{g: g, svc: New(g, op, time.Minute), op: op, rec: rec, aud: flaky, conf: conf, conn: conn, adv: func(d time.Duration) { clock = clock.Add(d) }}
 	e.svc.SetNotify(func(s Status) { e.stat = append(e.stat, s) })
 	t.Cleanup(e.svc.Close)
 	return e
@@ -468,4 +502,20 @@ func TestSearchCancelKeepsConnection(t *testing.T) {
 	if _, err := e.svc.Search(context.Background(), local, SearchRequest{DomainID: "d1"}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// flakyAudit 让指定阶段（decision/outcome）的审计写入失败，用来测「审计写不进去」时的行为。
+type flakyAudit struct {
+	store.AuditRepo
+	failPhase string
+}
+
+func (f *flakyAudit) AppendChained(ctx context.Context, build func(prev *store.AuditRecord) (store.AuditRecord, error)) (store.AuditRecord, error) {
+	return f.AuditRepo.AppendChained(ctx, func(prev *store.AuditRecord) (store.AuditRecord, error) {
+		r, err := build(prev)
+		if err == nil && f.failPhase != "" && r.Phase == f.failPhase {
+			return r, errors.New("audit disk full")
+		}
+		return r, err
+	})
 }

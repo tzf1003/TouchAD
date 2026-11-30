@@ -20,6 +20,7 @@ type State struct {
 	ReadOnly         bool       // 当前是否只读（默认 true；写模式到期后也为 true）
 	WriteUntil       *time.Time // 写模式截止时间（仅在可写时有值）
 	DistinctApprover bool       // 审批人须不同于发起人
+	StartReadOnly    bool       // 以只读启动（默认 true）
 	DefaultMinutes   int        // 写模式默认时长（分钟）
 	MaxMinutes       int
 }
@@ -36,6 +37,9 @@ func (s *Service) State(ctx context.Context) (State, error) {
 		st.WriteUntil = &until
 	}
 	if st.DistinctApprover, err = s.guard.DistinctApprover(ctx); err != nil {
+		return st, err
+	}
+	if st.StartReadOnly, err = s.guard.StartReadOnly(ctx); err != nil {
 		return st, err
 	}
 	return st, nil
@@ -62,4 +66,14 @@ func (s *Service) ExpireWriteMode(ctx context.Context) (bool, error) {
 // SetDistinctApprover 设置审批人约束（收紧低风险，放松高风险）。
 func (s *Service) SetDistinctApprover(ctx context.Context, actor access.Actor, on bool) error {
 	return s.guard.SetDistinctApprover(ctx, actor, on)
+}
+
+// SetStartReadOnly 设置「以只读启动」（开启=收紧低风险；关闭=放松高风险，原生确认）。
+func (s *Service) SetStartReadOnly(ctx context.Context, actor access.Actor, on bool) error {
+	return s.guard.SetStartReadOnly(ctx, actor, on)
+}
+
+// ApplyStartupPolicy 启动时调用：开启「以只读启动」则丢弃未到期的写模式。
+func (s *Service) ApplyStartupPolicy(ctx context.Context) (bool, error) {
+	return s.guard.ApplyStartupPolicy(ctx)
 }

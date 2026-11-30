@@ -13,7 +13,7 @@ import { download, entryValues, hasTruncatedValues, LIST_VALUES_PER_ATTR, toCsv,
 import { DirectoryService, DomainService, events, type DirEntryDTO, type DomainDTO, type DirConnectionDTO, type FilterCheckDTO } from "@/mygo";
 import { EntryPanel } from "./ldap/EntryPanel";
 import { DirTree } from "./ldap/Tree";
-import { className, entryName, mergeConn, parseAttrList, TEMPLATES } from "./ldap/helpers";
+import { className, entryName, mergeConn, parentDn, parseAttrList, TEMPLATES } from "./ldap/helpers";
 
 const PAGE = 500;
 const MAX_RESULTS = 10000;
@@ -90,6 +90,7 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
   const [filter, setFilter] = useState("(objectClass=*)");
   const [attrTxt, setAttrTxt] = useState("");
   const [selected, setSelected] = useState("");
+  const [epoch, setEpoch] = useState(0);
   const base = baseDn || dom?.baseDn || "";
   const check = useFilterCheck(domainId, filter);
 
@@ -133,6 +134,8 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
   const saved = useQuery({ queryKey: ["ldap-queries", domainId], queryFn: () => DirectoryService.listQueries(domainId), enabled: !!domainId });
   const [qname, setQname] = useState("");
   const [msg, setMsg] = useState("");
+  // 写入已执行但结果审计没写进去：不是「失败」，要明确告诉用户，免得重复提交。
+  const [auditNotice, setAuditNotice] = useState(false);
   const save = useMutation({
     mutationFn: () => DirectoryService.saveQuery({ id: "", domainId, name: qname.trim(), baseDn: base, scope, filter, attributes: attrs }),
     onSuccess: (q) => {
@@ -188,6 +191,11 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
 
       {connect.error ? <ErrorState error={toAppError(connect.error)} /> : null}
       {err ? <ErrorState error={err} title={t("common.opFailed")} /> : null}
+      {auditNotice ? (
+        <p role="alert" className="text-sm text-danger">
+          {t("ldap.write.auditFailed")}
+        </p>
+      ) : null}
 
       <div className="space-y-2 rounded-lg border p-3">
         <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
@@ -266,7 +274,7 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
 
       <div className="grid min-h-0 flex-1 grid-cols-[260px_1fr_380px] gap-3">
         <div className="min-h-0 overflow-hidden rounded-lg border">
-          {domainId ? <DirTree domainId={domainId} conn={conn} selected={selected} onSelect={setSelected} onError={onError} /> : null}
+          {domainId ? <DirTree domainId={domainId} conn={conn} selected={selected} onSelect={setSelected} onError={onError} epoch={epoch} /> : null}
         </div>
 
         <div className="flex min-h-0 flex-col overflow-hidden rounded-lg border">
@@ -338,7 +346,18 @@ function Explorer({ domainId, domains, onDomain }: { domainId: string; domains: 
         </div>
 
         <div className="min-h-0 overflow-hidden rounded-lg border">
-          <EntryPanel key={`${domainId}|${selected}`} domainId={domainId} dn={selected} onError={onError} />
+          <EntryPanel
+            key={`${domainId}|${selected}|${epoch}`}
+            domainId={domainId}
+            dn={selected}
+            onError={onError}
+            onChanged={(kind, r) => {
+              setEpoch((n) => n + 1);
+              setAuditNotice(!!r.auditFailed);
+              if (kind === "delete") setSelected(parentDn(selected));
+              else if (kind === "rename" || kind === "move") setSelected(r.dn);
+            }}
+          />
         </div>
       </div>
     </div>

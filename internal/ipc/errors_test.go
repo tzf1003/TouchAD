@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/tzf1003/touchad/internal/access"
 )
 
 type codedErr struct{}
@@ -78,5 +80,22 @@ func TestContextErrors(t *testing.T) {
 	}
 	if m.Err(nil) != nil {
 		t.Fatal("nil")
+	}
+}
+
+// access.AuditOutcomeError 必须被编码成自己的错误码，而不是 internal，且底层错误文本不外泄。
+func TestAuditOutcomeErrorEncodedWithOwnCode(t *testing.T) {
+	m := NewMapper(nil, func(s string) string { return s })
+	var _ Coded = (*access.AuditOutcomeError)(nil)
+	err := m.Err(fmt.Errorf("wrap: %w", &access.AuditOutcomeError{Cause: errors.New("disk /var/secret/audit.db full")}))
+	var got AppError
+	if e := json.Unmarshal([]byte(err.Error()), &got); e != nil {
+		t.Fatal(e)
+	}
+	if got.Code != "access.audit_outcome_failed" || got.Stage != "access" || got.Retryable {
+		t.Fatalf("got %+v", got)
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Fatalf("底层错误文本泄露: %s", err.Error())
 	}
 }

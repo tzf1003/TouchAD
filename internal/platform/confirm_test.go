@@ -65,7 +65,7 @@ func TestConfirmTextsCoverSameFields(t *testing.T) {
 	for lang, tx := range confirmTexts {
 		for name, v := range map[string]string{"title": tx.title, "cancel": tx.cancel, "confirm": tx.confirm, "action": tx.action,
 			"actor": tx.actor, "risk": tx.risk, "targets": tx.targets, "digest": tx.digest, "count": tx.targetsCount, "more": tx.targetsMore,
-			"audit": tx.auditNote, "low": tx.riskLow, "medium": tx.riskMedium, "high": tx.riskHigh} {
+			"audit": tx.auditNote, "low": tx.riskLow, "high": tx.riskHigh} {
 			if v == "" {
 				t.Errorf("%s 缺少 %s", lang, name)
 			}

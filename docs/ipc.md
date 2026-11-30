@@ -35,6 +35,8 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | credential | `credential.keystore_unavailable` `credential.in_use` `credential.decrypt_failed` | 钥匙串不可用时拒绝保存凭据 |
 | domain | `domain.name_taken` `domain.pin_needs_tls` `domain.pin_no_such_host` `domain.pin_unchanged` `domain.pin_full` `domain.pin_changed` | pin 相关：明文域不能固定；主机不在服务器列表；公钥已固定；该主机已有 2 个 pin；确认框等待期间该主机的 pin 被别处改动（重新操作即可） |
 | directory（#15；IPC 服务随 #16 绑定） | `directory.invalid_filter` `directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired` `directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter` | `cursor_expired`：连接已重建或游标空闲过期，重新发起查询；结果数恰好是页大小整数倍时，最后会多出一页空页（`done=true`，服务器协议如此）；游标被淘汰/出错/超过总量上限时服务端会收到放弃分页请求；`sensitive_filter`：MCP 来源的过滤器引用了敏感属性，被 Guard 拒绝并审计 |
+| directory（写，#17） | `directory.write_failed` `directory.write_conflict`（`whenChanged`/`uSNChanged` 与预期不符，重新读取后再改）`directory.write_invalid` `directory.write_password_attribute`（Guard 拒绝：口令类属性只能经专门改密流程）`directory.write_protected`（命名上下文根等不可删/移动）`directory.write_access_denied` `directory.write_entry_exists` `directory.write_not_leaf` `directory.write_constraint` `directory.write_unwilling` `directory.write_schema` `ldap.write.outcome_unknown` | 写操作需已加密连接；`outcome_unknown`：请求已发出但没收到结果，目录是否应用未知，**先读回核对再决定是否重试**，不要盲目重试 |
+| domain（审计） | `domain.audit_incomplete` | 动作已执行，但「结果」记录没能写进审计日志；连接测试不报错而是在结果里带 `auditFailed:true` |
 | settings | `settings.key_not_allowed` `settings.invalid_value` | 通用设置只接受界面偏好白名单 |
 | net / ldap | `net.dns.*` `net.tcp.*` `ldap.tls.*`（含 `ldap.tls.pin_mismatch`）`ldap.bind.*` `ldap.kerberos.*` `ldap.rootdse.failed` `ldap.config.*` `ldap.modify.insecure_password` | 来自协议层，随 `stage` 给出失败阶段 |
 | directory | `directory.invalid_filter`（带位置与原因，不发请求）`directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired`（连接重建后旧分页游标失效，重新查询）`directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter`（MCP 来源按敏感属性过滤）`directory.query_name_taken` | 目录读取与保存查询 |
@@ -81,15 +83,25 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | `Trusts(domainId)` | 信任关系（#20）：`CN=System` 下的 `trustedDomain` 对象，解析方向/类型（含 AAD 信任，type 5）/属性位（含 `DISABLE_AUTH_TARGET_VALIDATION`），推出范围（林/林内/外部/Kerberos 领域/AAD）、传递性（外部信任不可传递）、SID 筛选状态 `sidFilter`（`on`/`off`/`n/a`：只有外部信任缺 `QUARANTINED_DOMAIN` 位才为 `off`；林信任在林边界默认筛选，`TREAT_AS_EXTERNAL` 时按外部规则）、选择性身份验证。`directory.read`；**不请求** `trustAuthIncoming/Outgoing` 等信任口令属性。返回 `TrustResult`（无信任时为空列表） |
 | `GPOs(domainId)` | 组策略只读视图（#20）：`CN=Policies` 下的 GPO（版本拆成用户/计算机、启用状态、`gPCFileSysPath`、WMI 过滤器），以及域/OU/站点上的 `gPLink`/`gPOptions`（链接顺序、强制、禁用、阻止继承、指向不存在 GPO 的悬空链接；链接按「域 DN + GUID」匹配本域 GPO，指向其他域策略容器的标 `otherDomain`，不与本域同 GUID 的默认策略错配）。不读 SYSVOL 文件。`directory.read`；返回 `GPOResult`（Go 方法名 `GPOs`，生成的 TS 绑定为 `DirectoryService.gpOs`） |
 
+**写操作（#17）**：以下方法都经 `access.Guard`（动作 `directory.add/modify/delete/move/rename`）并写两段式审计（判定 → 结果）；只读模式、写模式到期、域只读都在 Guard 处拒绝并留审计，**页面直接调 IPC 也绕不过**。写之前 Go 侧先读条目预检（工作区内同一连接，**不盲目重试**），高风险（任何删除、移动/改名容器、改 `userAccountControl`/`adminCount`/安全描述符/`sIDHistory`/委派属性、增删特权组成员、敏感属性等）弹**系统原生确认框**（Summary + 风险项逐条列出，中英各一份）；确认被拒则不写。每个写请求可带 `expect:{whenChanged,uSNChanged}` 做乐观并发，不符返回 `directory.write_conflict`。口令类属性（`unicodePwd` 等）一律拒绝，改密走专门流程（#18）；写操作只在已加密连接上进行。审计只记属性名与脱敏后的值，敏感属性只记属性名。
+
+| 方法 | 说明 |
+|---|---|
+| `ModifyEntry(DirModifyDTO)` | `changes:[{op:add|replace|delete, attr, values, base64}]`，返回 `WriteResultDTO{dn,risk,changed,whenChanged,uSNChanged}` |
+| `AddEntry(DirAddDTO)` | `parentDn/rdn/objectClasses/attributes` 新建条目 |
+| `DeleteEntry(DirDeleteDTO)` | `recursive=true` 用树删除控件（确认框列出子条目数）；非叶子且未 recursive → `directory.write_not_leaf` |
+| `MoveEntry(DirMoveDTO)` / `RenameEntry(DirRenameDTO)` | 移动到新父容器 / 改 RDN |
+
 敏感属性（ARCHITECTURE §8.3）在所有读取路径上都被替换为遮蔽标记（`masked:true`，值为「已屏蔽」），不进日志与审计。
 事件 `domain:connection`（`DirConnectionDTO`）：连接状态变化（connecting/connected/degraded/…）时广播。
 
 ### AccessService
 | 方法 | 说明 |
 |---|---|
-| `State()` | `{readOnly, writeUntil?, distinctApprover, defaultMinutes, maxMinutes}` |
+| `State()` | `{readOnly, writeUntil?, distinctApprover, startReadOnly, defaultMinutes, maxMinutes}` |
 | `EnableWriteMode(minutes)` | 开启**限时**写模式（0 = 默认 45 分钟，上限 8 小时）；高风险，原生确认；到期自动回只读（后端按时间判定，不依赖页面） |
 | `SetReadOnly()` | 立即回到只读（低风险） |
+| `SetStartReadOnly(on)` | 「启动时恢复只读」（默认开）：应用重启后即使上次写模式未到期也回到只读；关闭它是高风险（原生确认） |
 | `SetDistinctApprover(on)` | 「审批人须不同于发起人」。开启时单人模式的高风险操作会被 `access.approver_required` 拒绝；关闭它本身是高风险、允许本人确认 |
 
 默认**只读**（失败即关闭）。事件 `access:changed`（`AccessStateDTO`）：状态变化或写模式到期时广播。

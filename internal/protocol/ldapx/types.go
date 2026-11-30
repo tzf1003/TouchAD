@@ -157,6 +157,14 @@ type Conn interface {
 	Search(ctx context.Context, req SearchRequest) ([]Entry, error)
 	// SearchPage 取分页搜索的一页；取消 ctx 立即返回，但不关闭连接。
 	SearchPage(ctx context.Context, req PageRequest) (PageResult, error)
+	// 写操作（#17）。请求发出后连接中断/取消 → 返回 ldap.write.outcome_unknown，调用方须读回核对，不得盲目重试。
+	Add(ctx context.Context, dn string, attrs []NewAttr) error
+	Modify(ctx context.Context, dn string, changes []Change) error
+	Delete(ctx context.Context, dn string) error
+	// DeleteTree 用树删除控件（critical）一次删除条目及整棵子树。
+	DeleteTree(ctx context.Context, dn string) error
+	// ModifyDN 改名/移动；newSuperior 为空表示只改名。
+	ModifyDN(ctx context.Context, dn, newRDN, newSuperior string, deleteOldRDN bool) error
 	// Alive 报告连接是否仍可用。
 	Alive() bool
 	// Secure 报告连接是否已加密（LDAPS 或已升级的 StartTLS）。
