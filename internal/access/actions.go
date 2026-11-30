@@ -83,6 +83,8 @@ const (
 	ActDirectoryReadSensitive = "directory.read_sensitive"
 	// ActDirectoryReadSecret 读取一个敏感属性（LAPS/BitLocker/gMSA 等）的明文值：高风险，须 Go 侧原生确认，审计只记 DN 与属性名。
 	ActDirectoryReadSecret = "directory.read_secret"
+	// ActDirectoryReadACL 读取对象的安全描述符（所有者、主组、DACL；不含 SACL）：低风险但属敏感读取，允许时写审计（只记 DN 与 ACE 数，不记描述符内容）。
+	ActDirectoryReadACL = "directory.read_acl"
 	// 保存查询（#16）：只改本机数据库里的查询定义（不含结果），不改目标环境，故不受全局只读约束；写操作照样审计。
 	ActDirectoryQueryRead = "directory.query_read"
 	ActDirectoryQuerySave = "directory.query_save"
@@ -118,6 +120,7 @@ func DefaultActions() map[string]ActionSpec {
 		ActDirectoryRead:          {MinRisk: RiskLow},
 		ActDirectoryReadSensitive: {MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryReadSecret:    {MinRisk: RiskHigh, AuditAllowed: true},
+		ActDirectoryReadACL:       {MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryQueryRead:     {MinRisk: RiskLow},
 		ActDirectoryQuerySave:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryQueryDrop:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
