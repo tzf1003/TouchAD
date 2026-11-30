@@ -13,6 +13,8 @@ import (
 	"time"
 
 	ber "github.com/go-asn1-ber/asn1-ber"
+	goldap "github.com/go-ldap/ldap/v3"
+	gokrbflags "github.com/jcmturner/gokrb5/v8/iana/flags"
 
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/secret"
@@ -287,9 +289,9 @@ func TestClassifyBind(t *testing.T) {
 	if classifyBind(errors.New("boom")).Code != "ldap.bind.failed" {
 		t.Fatal("非 LDAP 错误应落到 ldap.bind.failed")
 	}
-	if g := classifyBind(newLDAPErrForTest(49, "... 80090346 ...")); g.Code != "ldap.bind.channel_binding" {
-		// 80090346 常见于 rc=49；确认也能被识别
-		t.Logf("channel binding 诊断：%s", g.Code)
+	if g := classifyBind(newLDAPErrForTest(49, "80090346: LdapErr: DSID-0C09058E, comment: AcceptSecurityContext error, data 80090346, v4563")); g.Code != "ldap.bind.channel_binding" {
+		// 真实 Windows 域控（winlab 实测）以 rc=49 + 80090346 拒绝，必须识别为 channel binding 而不是口令错误
+		t.Fatalf("rc=49 + 80090346 应识别为 channel_binding，得到 %s", g.Code)
 	}
 }
 
@@ -331,4 +333,92 @@ func TestDNSFromDN(t *testing.T) {
 	if DNSFromDN("") != "" {
 		t.Fatal("空 DN")
 	}
+}
+
+// 真实 Windows 域控的 80090346 文本（winlab 实测）必须落到 channel_binding，而不是 invalid_credentials（同为 rc49）。
+func TestClassifyGSSAPIChannelBindingRealText(t *testing.T) {
+	err := newLDAPErrForTest(49, "80090346: LdapErr: DSID-0C09058E, comment: AcceptSecurityContext error, data 80090346, v4563")
+	got := classifyGSSAPI(err, "WIN.TOUCHAD.TEST")
+	if got.Code != "ldap.bind.channel_binding" || got.Stage != diag.StageBind {
+		t.Fatalf("得到 %s/%s", got.Stage, got.Code)
+	}
+}
+
+type recordingGSS struct {
+	opts    [][]int
+	negoted bool
+	deleted bool
+	initErr error
+}
+
+func (r *recordingGSS) InitSecContextWithOptions(_ string, _ []byte, o []int) ([]byte, bool, error) {
+	r.opts = append(r.opts, append([]int(nil), o...))
+	return []byte("tok"), true, r.initErr
+}
+func (r *recordingGSS) NegotiateSaslAuth(in []byte, _ string) ([]byte, error) {
+	r.negoted = true
+	return in, nil
+}
+func (r *recordingGSS) DeleteSecContext() error { r.deleted = true; return nil }
+
+// Windows 要求 AP-REQ 的 mutual-required 位与 GSS 标志一致；两个入口都必须带上它，调用方自带的选项要保留。
+// fakeBinder 记录 gssapiBind 交给 go-ldap 的 GSSAPIClient 是什么类型。
+type fakeBinder struct {
+	got        goldap.GSSAPIClient
+	spn, authz string
+}
+
+func (f *fakeBinder) GSSAPIBind(c goldap.GSSAPIClient, spn, authz string) error {
+	f.got, f.spn, f.authz = c, spn, authz
+	return nil
+}
+
+// Dial 的 Kerberos 路径经 gssapiBind 绑定：交给 go-ldap 的必须是 mutualGSSClient，而不是裸的 gssapi.Client。
+func TestGSSAPIBindUsesMutualWrapper(t *testing.T) {
+	fb := &fakeBinder{}
+	if err := gssapiBind(fb, nil, "ldap/dc.win.touchad.test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fb.got.(*mutualGSSClient); !ok {
+		t.Fatalf("GSSAPIBind 收到 %T，应为 *mutualGSSClient", fb.got)
+	}
+	if fb.spn != "ldap/dc.win.touchad.test" || fb.authz != "" {
+		t.Errorf("spn/authzid 不对：%q %q", fb.spn, fb.authz)
+	}
+}
+
+func TestMutualGSSClientForcesMutualRequired(t *testing.T) {
+	inner := &recordingGSS{}
+	c := newMutualGSSClient(inner)
+
+	if _, _, err := c.InitSecContext("ldap/dc.win.touchad.test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.InitSecContextWithOptions("ldap/dc.win.touchad.test", nil, []int{99}); err != nil {
+		t.Fatal(err)
+	}
+	if len(inner.opts) != 2 {
+		t.Fatalf("应各调用一次内层 InitSecContextWithOptions：%v", inner.opts)
+	}
+	for i, o := range inner.opts {
+		found := false
+		for _, v := range o {
+			if v == gokrbflags.APOptionMutualRequired {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("第 %d 次调用缺少 APOptionMutualRequired：%v", i, o)
+		}
+	}
+	if got := inner.opts[1]; len(got) != 2 || got[1] != 99 {
+		t.Errorf("调用方的选项必须保留：%v", got)
+	}
+	if _, err := c.NegotiateSaslAuth([]byte("x"), ""); err != nil || !inner.negoted {
+		t.Error("NegotiateSaslAuth 应透传")
+	}
+	if err := c.DeleteSecContext(); err != nil || !inner.deleted {
+		t.Error("DeleteSecContext 应透传")
+	}
+	var _ goldap.GSSAPIClient = c // 编译期保证仍满足 go-ldap 接口
 }

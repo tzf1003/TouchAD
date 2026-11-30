@@ -1,0 +1,99 @@
+# 本机 Windows 域实验环境（winlab）
+
+> 隔离实验环境，仅用于 TouchAD 的开发与实机验证（#51）。**不是**生产环境的样板，也不要接到任何真实网络。
+
+在 Linux KVM 主机上用 libvirt/QEMU 一键搭建两台 Windows Server 2022 **评估版** 虚拟机：
+
+| 虚拟机 | 主机名 | 地址 | 角色 |
+| --- | --- | --- | --- |
+| `winlab-dc` | `WLDC1.win.touchad.test` | `192.168.77.10` | Server Core；AD DS + DNS + 带自建 CA 证书的 LDAPS/GC 3269 + WinRM(5985/5986) + OpenSSH |
+| `winlab-ws` | `WLWS1.win.touchad.test` | `192.168.77.20` | Server Core；已加域（`OU=Workstations,OU=Corp`）+ WinRM + OpenSSH + SMB 共享 `labshare` |
+
+域 `win.touchad.test`（NetBIOS `WINLAB`，Realm `WIN.TOUCHAD.TEST`，基 DN `DC=win,DC=touchad,DC=test`）。
+
+为什么是 libvirt 而不是 Vagrant/裸 QEMU：libvirt 自带「隔离网络 + 快照 + 串口日志」，宿主能直接按 IP 访问虚拟机（测试程序不用做端口转发），`virsh` 脚本幂等好写；Vagrant 的 Windows box 多为第三方镜像，来源与许可不如直接用微软评估版 ISO 清楚。
+
+## 快速开始
+
+```sh
+cd deploy/windows-lab
+./winlab.sh setup-host --yes      # 一次：装 libvirt/QEMU、加 libvirt 组（需 sudo；重新登录后生效）
+./winlab.sh up                    # 下载并校验 ISO → 装域控 → 装成员机并加域 → 做 clean 快照
+eval "$(./winlab.sh env)"         # 或直接：./winlab.sh test
+go test -count=1 -tags winlab -v ./internal/protocol/ldapx/ -run Winlab
+./winlab.sh dc-policy sign        # 切到「要求 LDAP 签名」再跑一遍（default|sign|strict，见下）
+./winlab.sh reset                 # 还原到 clean 快照（约 40 秒）
+./winlab.sh down                  # 销毁虚拟机、磁盘、快照、网络与口令（--purge 连 ISO 缓存）
+```
+
+所有命令幂等：`up` 在中途失败后重跑会接着做；`down` 对已销毁的环境也成功（前提是 `$WINLAB_HOME` 里还有标记文件，见下）；`reset` 总是回到同一个干净状态。`./winlab.sh help` 列出全部命令（`start|stop|status|snapshot|ssh|vnc|test`）。
+
+## 资源与耗时（实测：i5-8300H 8 线程 / 13.5 GB 内存 / SSD，宿主同时在跑其他负载）
+
+- 内存：域控 2048 MB + 成员机 1536 MB = **3584 MB**，脚本拒绝超过 **4096 MB** 的配置（`WINLAB_DC_MEM_MB`、`WINLAB_MEMBER_MEM_MB` 可调，`preflight` 会检查宿主可用内存，不足就拒绝；`WINLAB_FORCE=1` 强行上会换页）。每台 2 vCPU。
+- 磁盘：每台 40 GB 稀疏 qcow2，装完实占约 6 GB（共约 12 GB）；ISO 缓存约 5 GB；`$WINLAB_HOME`（默认 `~/.local/share/touchad-winlab`）建议留 ≥ 40 GB。
+- 首次搭建：域控（无人值守安装 + 升级为域控制器 + 证书/种子数据）约 25 分钟；成员机（安装 + 加域）约 5.5 分钟，两台可并行不可行（内存），所以顺序执行；`up` 全程另含快照约 3 分钟。ISO 下载约 5 GB（实测 ~5 MB/s，约 17 分钟，一次性）。
+- 还原：`reset` 把两台还原到 `clean` 快照并等到可用，实测 **40 秒**（还原本身 1 秒；LDAPS 在 28 秒后可达，成员机 WinRM 39 秒）。
+- 网络：libvirt 隔离网络 `touchad-winlab`（网桥 `virbr-winlab`，宿主 `192.168.77.1/24`），**无 DHCP、无网关、无 NAT、不接外网**；虚拟机无法访问互联网，也不改宿主 DNS。
+
+## 凭据与产物都不进仓库
+
+- 所有口令（域管理员、`alice` 等测试用户）与 SSH 密钥在首次 `up` 时**随机生成**，只存在 `$WINLAB_HOME/secrets/`（0600），`./winlab.sh env` 读取后导出为环境变量；`down` 时一并删除。不使用公开的固定口令。
+- 脚本开头 `umask 077`。渲染无人值守文件时要把口令写进暂存文件（`$WINLAB_HOME/cfg/<角色>/autounattend.xml`、`config.json`）和配置光盘：目录 0700、文件 0600（光盘另用 ACL 只给 `libvirt-qemu` 读），**暂存目录在光盘生成后立刻删，光盘在安装成功、失败或 Ctrl-C 时都会删除**（`trap EXIT`）；口令不出现在任何命令行参数里（模板替换走环境变量 + `awk`，不用 `sed -e`）。中断后再 `up` 会重新生成一份光盘接着装。口令只会留在 `secrets/`（0600）与客机内部。
+- 串口日志 `logs/*.serial.log` 为 0600（另给 `libvirt-qemu` 读写 ACL），内容是配置进度，不含口令。
+- **`down` 的安全检查**（libvirt 虚拟机与网络按固定名字全局生效，所以必须先证明它们属于这个实验目录）：① 不论目录是否存在，都必须先找到 `$WINLAB_HOME/.touchad-winlab` 标记文件（由 `up`/`setup-host` 创建），找不到就报错退出、不销毁任何东西；`WINLAB_HOME` 指向 `/` 或 `$HOME` 时拒绝；② `WINLAB_HOME` 显式设成空串直接报错，不回落默认目录；③ 拒绝以 root/`sudo` 运行（sudo 会丢环境变量、换 `$HOME`）：加入 libvirt 组后用普通用户直接运行；④ 销毁每台虚拟机前用 `virsh domblklist` 核对磁盘路径都在 `$WINLAB_HOME` 下（且至少一块在 `disks/`），不符就跳过并报错退出，网络与目录数据都不动；网络只在网桥/网段与本脚本一致且无 forward/dhcp 时才销毁。同时销毁 `winlab-w10`。这些检查有 mock 测试 `test/down_test.sh`（假 `virsh`/`id`，CI 的「一致性检查」里跑）。
+- ISO、qcow2、MSI、日志不入库（见本目录 `.gitignore`）。仓库里只有脚本、`guest/` 下的无人值守模板与来宾脚本。
+- 来宾只开放：LDAP/LDAPS/GC、Kerberos、DNS、SMB、WinRM(5985 仅 Kerberos/NTLM 消息级加密，不开 Basic；5986 HTTPS 用实验室 CA 证书)、OpenSSH（仅公钥，密钥由脚本生成，用于宿主→来宾的编排）。
+
+## 软件来源与校验
+
+| 内容 | 来源 | 校验 |
+| --- | --- | --- |
+| Windows Server 2022 评估版 ISO（英文，build 20348.169，180 天） | 微软评估中心，`https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US`（重定向到 `software-static.download.prss.microsoft.com`） | SHA-256 `3e4fa6d8507b554856fc9ca6079cc402df11a8b79344871669f0251535255325`（写死在 `winlab.sh`；校验不符就拒绝使用，不继续） |
+| Windows 10 企业评估版 ISO（英文，19045 / 22H2 旧版，仅 `w10` 复现 #12 用） | 微软评估中心，`https://go.microsoft.com/fwlink/p/?LinkID=2208844&clcid=0x409&culture=en-us&country=US` | SHA-256 `ef7312733a9f5d7d51cfa04ac497671995674ca5e1058d5164d6028f0938d668`（`WINLAB_W10_ISO_SHA256` 可覆盖） |
+| Win32-OpenSSH 10.0.0.0p2-Preview MSI | `https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64-v10.0.0.0.msi` | SHA-256 `ddec9c53864280759cf9f74791cefd387100e3946aa849a1c138a4ed1b96b7d9` |
+
+微软会不定期重发评估 ISO，重发后校验和会变：脚本会明确报错，确认新 ISO 来源可信后用 `WINLAB_ISO_SHA256=<新值>` 覆盖，再把新值更新进脚本。映像按**名称**选（`Windows Server 2022 SERVERSTANDARDCORE`），不依赖下标。可用 `WINLAB_ISO=/path/to.iso` 改用本地已下载的 ISO。
+
+## 评估版许可与使用边界
+
+- 评估版 180 天后会反复自动关机且无法激活；到期执行 `./winlab.sh down && ./winlab.sh up` 重建（来宾脚本不碰激活）。评估版仅限评估/测试，**禁止用于生产**；ISO 与镜像不得分发、不入库。
+- 本环境只准用于本机隔离网络里的 TouchAD 开发验证。测试口令与种子数据没有任何真实含义。
+
+## 种子数据
+
+`OU=Corp`（`Users`、`Servers`、`Workstations`、`Groups`）；用户 `alice`、`bob`、`svc-ldap`、`svc-http`（SPN `http/web.win.touchad.test`）、`locked`（已禁用）；组 `IT-Admins`（bob）、`Developers`（alice、bob）、`HelpDesk`（svc-ldap）；计算机 `WS01`、`SRV01`；GPO `WinLab-Baseline`（SYSVOL 里有 `GPT.INI`，链接到 `OU=Corp`）；ACL 委派：`HelpDesk` 对 `OU=Users` 有「重置密码」，`IT-Admins` 对 `OU=Workstations` 有完全控制。成员机本地 `Administrators` 含 `IT-Admins`（`Domain Admins` 默认也在）；共享 `\\WLWS1\labshare`（`IT-Admins` 完全控制、`Developers` 只读）。
+
+## 域控策略开关（对应 ARCHITECTURE.md §6.1/§6.2）
+
+`./winlab.sh dc-policy default|sign|strict` 改域控的 `NTDS\Parameters`：
+
+| 策略 | `LDAPServerIntegrity` | `LdapEnforceChannelBinding` | 用途 |
+| --- | --- | --- | --- |
+| `default` | 未设置（系统默认：协商签名） | 未设置（不强制） | 默认行为；此时明文简单绑定能成功，所以客户端必须自己拒绝 |
+| `sign` | 2（要求签名） | 0 | 明文上不能做简单绑定（result code 8） |
+| `strict` | 2 | 2（始终要求通道绑定） | 观察 Kerberos 通道绑定拒绝（`80090346`） |
+
+快照在 `default` 下制作；`reset` 之后回到 `default`。测试用 `TOUCHAD_WINLAB_POLICY=default|sign|strict` 告诉用例当前策略，用例据此断言。
+
+## Windows 10 缺少 WebView2 的复现（#12）
+
+`./winlab.sh w10 up`：另起一台 `winlab-w10`（3 GB 内存、不加域、不进快照），无人值守装 Windows 10 企业评估版，只接隔离网络（无外网，所以 WebView2 不会被自动装上）。自动登录后脚本从 CI 产物（`gh run download`，或 `WINLAB_TOUCHAD_DIR` 指向已下载目录）取 `TouchAD.exe` 与 NSIS 安装包，运行并把结果经串口写进 `logs/winlab-w10.serial.log`，宿主自动截图到 `out/w10-*.png`（`w10 shot|log|down`）。约 8 分钟。**实测（master 的 CI 产物，MyGo v0.10.0）：**
+
+- 干净的 Win10 22H2 没有 WebView2（注册表 `EdgeUpdate\Clients\{F3017226-…}`、`EdgeWebView` 目录均不存在，也没有新版 Edge）。
+- 直接运行 `TouchAD.exe`：进程立即退出，退出码 2，**屏幕上没有任何窗口或对话框**（应用是 GUI 子系统，stderr 用户看不到）；stderr 为 `panic: mygo: cannot create window: mygo: the Microsoft Edge WebView2 Runtime is not installed; get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703`，调用栈在 `mygo/window.go:689`。
+- NSIS 安装包 `/S` 静默安装退出码 0，装完 WebView2 注册表项仍不存在：**安装包没有装运行时**（隔离网络下无法验证联网时安装包会不会下载引导；HANDOFF 的既有判断是「不引导」，本次只证实了离线静默安装不装）。
+- 结论：缺运行时的 Win10 用户会遇到「双击没有任何反应」。建议（另开 issue）：启动前自己检测运行时，缺失时用原生消息框提示并给出下载链接，或在安装包里打包 Evergreen 引导程序。
+
+## 集成测试（不进 CI）
+
+`internal/protocol/ldapx/winlab_test.go`（`//go:build winlab`，没设 `TOUCHAD_WINLAB` 就跳过）覆盖：LDAPS 简单绑定与种子数据读取、StartTLS、证书校验诊断（未知颁发者 / 主机名不符 / IP SAN / SkipVerify）、GC 3268/3269、错误口令与锁定账户、**明文简单绑定默认拒绝（代理上 0 次 BindRequest）**、显式允许明文后在 `sign`/`strict` 下的 `strongerAuthRequired`、StartTLS 失败不回退、Kerberos over LDAPS/StartTLS/GC 3269、GPO 与 ACL（`nTSecurityDescriptor`）读取。实测输出见 #51 与对应 PR。CI 不跑它（`winlab` 标签；要 KVM 与 5 GB ISO）。
+
+宿主→来宾的 WinRM（域管理员，经 pywinrm/NTLM，5985 与 5986 均可）与 SSH 可用 `./winlab.sh ssh dc 'whoami'` 之类手工验证，没有进 Go 测试（避免为一个手工检查引入新依赖）。
+
+## 已知限制 / 排障
+
+- 域控优雅关机偶尔超时，脚本会强制断电；快照是离线内部快照，不影响。
+- 串口日志在 `$WINLAB_HOME/logs/<vm>.serial.log`（来宾阶段性写 `WINLAB ... READY role=...` / `ERROR`）；`./winlab.sh vnc` 给出仅 127.0.0.1 的 VNC 地址看安装界面。
+- 宿主需把 Kerberos 测试的 FQDN 解析到域控：`./winlab.sh env` 里 `TOUCHAD_WINLAB_DC_HOST` 是 FQDN，`TOUCHAD_WINLAB_DC_ADDR` 是 IP；测试通过 `Endpoint.Addr` 直连 IP，不需要改宿主 DNS；只有用 MIT `kinit/ldapsearch` 做对照实验时才需要 `/etc/hosts`。
+- 其他在跑的 `docker compose`（Samba 靶场）与本环境互不影响，但同时跑会争内存；脚本的 `preflight` 会据可用内存报错。

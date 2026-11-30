@@ -34,6 +34,12 @@ func classifyBind(err error) *diag.Error {
 	if le.Err != nil {
 		text = le.Err.Error()
 	}
+	// 真实 Windows 域控在 LdapEnforceChannelBinding=2 时以 result code 49 + 80090346 拒绝（winlab 实测），
+	// 必须先于按结果码的分支判断，否则会被当成口令错误。
+	if strings.Contains(text, "80090346") {
+		return diag.New(diag.StageBind, "ldap.bind.channel_binding", "域控要求 TLS 通道绑定（channel binding），当前的 Kerberos 实现无法满足",
+			"改用 LDAPS/StartTLS 上的简单绑定，或在域控上把 LdapEnforceChannelBinding 调为 1（按需）", false, err)
+	}
 	switch le.ResultCode {
 	case goldap.LDAPResultStrongAuthRequired:
 		return diag.New(diag.StageBind, "ldap.bind.strong_auth_required", "域控要求签名或加密，不接受这条连接上的绑定",
@@ -62,10 +68,6 @@ func classifyBind(err error) *diag.Error {
 		return diag.New(diag.StageBind, "ldap.bind.inappropriate_auth", "服务器不接受这种认证方式", "换用其他认证方式", false, err)
 	case goldap.LDAPResultUnwillingToPerform:
 		return diag.New(diag.StageBind, "ldap.bind.unwilling", "服务器拒绝执行绑定", "多半是服务器策略要求加密连接；改用 LDAPS 或 StartTLS", false, err)
-	}
-	if strings.Contains(text, "80090346") {
-		return diag.New(diag.StageBind, "ldap.bind.channel_binding", "域控要求 TLS 通道绑定（channel binding），当前的 Kerberos 实现无法满足",
-			"改用 LDAPS/StartTLS 上的简单绑定，或在域控上把 LdapEnforceChannelBinding 调为 1（按需）", false, err)
 	}
 	return diag.New(diag.StageBind, "ldap.bind.failed", "绑定失败", "查看本地日志获取详情", false, err)
 }

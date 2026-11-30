@@ -378,7 +378,20 @@ go-ldap v3 的能力边界（对照 v3 源码）：
 3. **「允许明文绑定」是显式的高风险开关，与 `tls_skip_verify` 同级。** 按域连接设置（`domains.allow_plaintext_bind`），开启需经 Guard 与原生确认框并写审计（§3.1），界面在该域的所有页面持续警示，每次明文绑定的审计记录标记 `risk=high`。保留它的理由：没有部署证书的域控不提供 LDAPS/StartTLS，在 #21 有结论之前这是连接这类域的唯一办法。开启后界面建议优先选 Kerberos（口令不上网）。
 4. **不支持用 NTLM 绑定 LDAP。** go-ldap 的 NTLM 没有 channel binding 与签名/封装，在 TLS 上不比简单绑定多任何能力，且微软正在逐步停用 NTLM。**禁止调用 `NTLMBindWithHash`**，也禁止任何以 NT 哈希或票据代替口令的认证方式：那是 pass-the-hash，属于 §1 的非目标。凭据类型里没有「哈希」；CI 的禁用符号检查包含 `NTLMBindWithHash`（#12）。
 
-处理：Phase 1 把 LDAPS 作为默认与推荐传输，Kerberos（gokrb5）支持范围为 LDAPS/StartTLS。P2-7（#21）评估三件事，各自给出「做 / 不做」的结论：Windows 加域机上的 SSPI + channel binding；gokrb5 路径自行构造带 channel binding 的 AP-REQ 校验和（覆盖非加域 Windows 与 macOS）；明文 389 的 SASL 签名/封装（需要 fork go-ldap——上游不接受且 fork 的维护成本不可接受时明确不做，继续靠规则 3 的显式开关）。实验环境提供「严格（`ldap server require strong auth = allow_sasl_over_tls`）」与「宽松（`= no`）」两种配置以覆盖两类域控行为（#11）。不用 Samba 默认值 `yes` 作为「严格」：它在 TLS 上也拒绝未签名的 GSSAPI，而 go-ldap 没有 SASL 签名/封装，会让 TLS 上的 Kerberos 无法测试；`allow_sasl_over_tls` 的行为（明文上拒绝简单绑定与未签名 SASL、TLS 上接受）最接近 Windows「要求签名」+ LDAPS 的现实。该选择在 Windows 域实验环境上的对照复测记在 #51（winlab）。
+处理：Phase 1 把 LDAPS 作为默认与推荐传输，Kerberos（gokrb5）支持范围为 LDAPS/StartTLS。P2-7（#21）评估三件事，各自给出「做 / 不做」的结论：Windows 加域机上的 SSPI + channel binding；gokrb5 路径自行构造带 channel binding 的 AP-REQ 校验和（覆盖非加域 Windows 与 macOS）；明文 389 的 SASL 签名/封装（需要 fork go-ldap——上游不接受且 fork 的维护成本不可接受时明确不做，继续靠规则 3 的显式开关）。实验环境提供「严格（`ldap server require strong auth = allow_sasl_over_tls`）」与「宽松（`= no`）」两种配置以覆盖两类域控行为（#11）。不用 Samba 默认值 `yes` 作为「严格」：它在 TLS 上也拒绝未签名的 GSSAPI，而 go-ldap 没有 SASL 签名/封装，会让 TLS 上的 Kerberos 无法测试；`allow_sasl_over_tls` 的行为（明文上拒绝简单绑定与未签名 SASL、TLS 上接受）最接近 Windows「要求签名」+ LDAPS 的现实。该选择已在真实 Windows 域控上对照复测，结论见下节。
+
+**Windows Server 2022 域控实测（`deploy/windows-lab`，#51；build 20348.169，`-tags winlab`）。** 三种域控策略下 `internal/protocol/ldapx/winlab_test.go` 全部通过，结论如下：
+
+| 域控策略（`NTDS\Parameters`） | TLS 上的简单绑定 | TLS 上的 Kerberos（gokrb5） | 明文 389 上的简单绑定（已显式允许） | 明文 389 上的 Kerberos（已显式允许） |
+|---|---|---|---|---|
+| `default`（`LDAPServerIntegrity` 未设，`LdapEnforceChannelBinding` 未设） | ✅ | ✅（LDAPS 636、StartTLS 389、GC 3269 / 3268+StartTLS） | **域控接受**——只有客户端的默认拒绝（规则 1）挡住它，所以该规则不能依赖服务器拒绝 | ✅ 域控接受（无签名/封装） |
+| `sign`（`LDAPServerIntegrity=2`） | ✅ | ✅（不受影响） | ⛔ 结果码 8，`DSID-0C090254`（`strongerAuthRequired`） | ⛔ 结果码 8 |
+| `strict`（再加 `LdapEnforceChannelBinding=2`） | ✅ | ⛔ 结果码 49 + `80090346`，诊断为 `ldap.bind.channel_binding` | ⛔ 结果码 8 | ⛔ 结果码 8 |
+
+- **`allow_sasl_over_tls` 与真实 Windows 的对应**：Windows「要求签名」+ LDAPS 的行为就是「明文拒绝、TLS 放行」，Samba 的 `allow_sasl_over_tls` 是合适的替身（`sign` 行与 Samba strict 行为一致）。真实 Windows 在 TLS 上还拒绝 SASL 签名/封装：MIT `ldapsearch -Y GSSAPI -ZZ` 默认会协商安全层，认证成功后域控立即断开连接；go-ldap 固定协商「无安全层」，恰好是 Windows 在 TLS 上唯一接受的形态，所以**无需 SASL 安全层，TLS 上的 Kerberos 就能工作**。需要明确的边界：这条路径上的完整性与机密性**完全依赖 TLS**；go-ldap 的 GSSAPI 只解密并校验 AP-REP，不比对其中的 ctime/cusec 与 AP-REQ 是否一致（gokrb5 的 `Client` 同样没有这一步），因此 Kerberos 本身不额外提供对服务端的重放/冒充防护，服务端身份靠 TLS 证书校验（含证书固定）保证。这是 go-ldap 的实现限制，不是本项目的取舍。
+- **channel binding**：`LdapEnforceChannelBinding=2` 下 gokrb5 路径必然失败（`80090346`，结果码 49），与上文一致；`=1`（支持时要求）本次未测。分类器原先先按结果码 49 返回「口令错误」，**永远到不了** `80090346` 分支，实测发现后改为先检查 `80090346`，并有单测与 winlab 用例守护。
+- **go-ldap GSSAPI 与 Windows 不兼容的缺陷（已在 `ldapx` 绕开）**：go-ldap v3.4.15 `gssapi.Client.InitSecContext` 在 GSS 标志里设了 Mutual，却用空的 AP 选项发出 AP-REQ（`mutual-required` 位没置）；Windows 域控把它判为非法参数，返回结果码 49 `80090308 ... data 57`（DC 安全日志 4625，状态 `0xC000000D`），**所有传输与策略下都失败**（Samba 能容忍，所以 Phase 1 的 Samba 集成测试没发现）。`ldapx` 现在用 `mutualGSSClient` 包一层，在 AP 选项里加 `APOptionMutualRequired`；Windows 实测 LDAPS/StartTLS/GC 与 Samba 靶场均通过。这是 go-ldap 的问题，值得向上游报告；若上游修复，可删除该包装。
+- 在 `LdapEnforceChannelBinding=2` 且要保留 Kerberos 的域，P1 的结论不变：诊断提示改用 TLS 上的简单绑定；#21 继续评估 SSPI / 自行构造 channel binding 校验和。
 
 ### 6.3 WinRM/PSRP、SSH、SMB（Phase 3/4）
 
@@ -569,7 +582,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 |---|---|---|---|
 | Samba AD 容器（`deploy/samba-ad`，#11 #22） | LDAP/LDAPS/StartTLS/GC、Kerberos 绑定、目录读写、LDIF、信任/ACL/GPO 的 LDAP 元数据 | ubuntu runner，每个 PR（`-tags integration`） | 不是 Windows：无 WinRM/PSRP/事件日志/Windows 服务 |
 | CI Windows 本机（`windows-latest`，#23 起） | 在 job 内启用 WinRM 与 OpenSSH Server，对 `localhost` 做 WinRM/PSRP/SMB/进程/服务/事件日志/网络/磁盘的真实集成测试 | windows runner，每个 PR（`-tags winhost`）；公开仓库免费 | runner 不能重启，故不在其上建域控；不是域成员，覆盖不到 Kerberos、GPO、域账号授权 |
-| 本机 Windows 域实验环境（`deploy/windows-lab`，#51） | Windows Server Core 域控 + 1 台成员机：加域、Kerberos（到 LDAP 与 WinRM）、LDAP channel binding（#21）、GPO/SYSVOL、ACL，以及发布前的端到端场景（#48） | 开发者本机脚本一键搭建/销毁（QEMU/KVM，libvirt 或 Vagrant），按需启停；`-tags winlab`，结果贴在 PR | 不进 CI；宿主内存紧（8 核 / 13 GB），两台虚拟机不常驻；评估版有期限 |
+| 本机 Windows 域实验环境（`deploy/windows-lab`，#51） | Windows Server Core 域控 + 1 台成员机：加域、Kerberos（到 LDAP 与 WinRM）、LDAP channel binding（#21）、GPO/SYSVOL、ACL，以及发布前的端到端场景（#48） | 开发者本机脚本一键搭建/销毁（QEMU/KVM + libvirt，已落地：`deploy/windows-lab/README.md`；重建约 30 分钟、还原快照约 40 秒、两台共 3.5 GB 内存），按需启停；`-tags winlab`，结果贴在 PR | 不进 CI；宿主内存紧（8 核 / 13 GB），两台虚拟机不常驻；评估版有期限 |
 
 - 本机实验环境使用微软官方免费评估版 ISO（Windows Server 180 天、Windows 11 Enterprise 90 天），由使用者自行获取；ISO、磁盘镜像、产品密钥不入库，到期用脚本重建。
 - 虚拟机只接入仅宿主可达的隔离网络；测试账号口令是公开的测试口令，只用于该环境。
@@ -695,7 +708,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 审批人约束 | 见 §3.1「审批人是否须不同于发起人」 | `internal/access` |
 | 确认只用原生框 | 见 §3.1「风险只有两级」；两级已在 #17 收敛 | `internal/platform/confirm.go` |
 | 界面语言 | 见 §10「界面语言」 | `frontend/src/i18n` |
-| Samba 靶场签名策略 | Samba 默认 `ldap server require strong auth = yes` 在 TLS 上也拒绝未签名 GSSAPI，go-ldap 的 Kerberos 路径因此在默认 Samba 上不可用；strict 域控用 `allow_sasl_over_tls`（明文拒绝、TLS 放行），lenient 用 `no`。这是 Samba 行为，不等于 Windows，Windows 上结论待 `winlab`（#21/#51） | `deploy/samba-ad` |
+| Samba 靶场签名策略 | Samba 默认 `ldap server require strong auth = yes` 在 TLS 上也拒绝未签名 GSSAPI，go-ldap 的 Kerberos 路径因此在默认 Samba 上不可用；strict 域控用 `allow_sasl_over_tls`（明文拒绝、TLS 放行），lenient 用 `no`。这是 Samba 行为；Windows 上的对照实测已完成（§6.2 末，#51）：`sign` 策略与它一致 | `deploy/samba-ad` |
 | StartTLS 诊断 | go-ldap 的 `StartTLS` 用 `%v` 丢掉握手错误类型，诊断对该路径按文本兜底 | `internal/protocol/ldapx/errors.go` |
 | CSP 的 `style-src` | 生产构建的 `index.html` 就是基线：`style-src 'self'`，不含 `'unsafe-inline'`（由 `internal/archtest` 的 `TestCSPBaseline*` 守护）；只有 Vite 开发服务器在 dev 时替换 CSP（放宽 HMR 所需的 `connect-src ws://localhost:5173` 与内联样式），不进入构建产物。MyGo 桥接所需 `connect-src` 在 Windows/macOS 实机未测 | `frontend/index.html` |
 | 凭据指纹 | 不存储、不返回口令的 SHA-256 之类指纹 | `internal/service/credential` |
