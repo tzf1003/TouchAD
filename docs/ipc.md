@@ -95,6 +95,24 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 敏感属性（ARCHITECTURE §8.3）在所有读取路径上都被替换为遮蔽标记（`masked:true`，值为「已屏蔽」），不进日志与审计。
 事件 `domain:connection`（`DirConnectionDTO`）：连接状态变化（connecting/connected/degraded/…）时广播。
 
+### ObjectService
+
+类型化对象管理（#18）：用户、计算机、组、OU 四类页面共用。**不另起写入路径**：所有写方法都在 `directory.Service` 内委托给 #17 的写流水线（Guard 权限 + 只读/写模式限时 + 高风险原生确认 + 两段式审计 + 乐观并发），只额外做「按类型校验目标」「限定可编辑属性」「把启用/解锁/加组翻译成属性变更」。`kind` 取 `user|computer|group|ou`，目标不是声明的类型 → `directory.kind_mismatch`。
+
+| 方法 | 说明 |
+|---|---|
+| `List(ObjectListDTO)` | 按类型分页列出：`kind/baseDn/oneLevel/query`（名称/账号名/显示名/邮箱/描述子串，已转义）、`status`（`enabled|disabled|locked`）、`os`、`scope`、`security`、`memberOf`（直接成员）与 `nested`（含嵌套，`LDAP_MATCHING_RULE_IN_CHAIN`）；`pageSize/max/cursor` 同 `DirectoryService.Search`。返回 `ObjectPageDTO`；计算机行是**目录里的计算机账户记录**，不代表该主机在线（`lastLogonTimestamp` 约每 14 天才同步一次） |
+| `Get(domainId, dn, kind)` | 详情：对象字段 + `memberOf`、成员（上限 5000，超出标 `membersTruncated`）、OU 子项数。敏感属性仍遮蔽 |
+| `Update(ObjectUpdateDTO)` | 按类型白名单修改常用属性（`set:{属性:值}`，空串=清除），无变化不发请求 |
+| `SetEnabled(EnabledDTO)` / `Unlock(domainId, dn, expect)` | 启用/禁用（改 `userAccountControl`，属高风险属性，原生确认）；解锁（`lockoutTime=0`） |
+| `ResetPassword(PasswordResetDTO)` | 管理员重置口令（`unicodePwd` Replace，可选下次登录须改/同时解锁）。动作 `directory.reset_password`，**一律高风险**原生确认；**只在 LDAPS/StartTLS 上发送**，连接未加密时 Guard 与 ldapx 各拒绝一次（`directory.password_insecure_channel`），不会发出口令；口令不进审计/日志 |
+| `ChangePassword(PasswordChangeDTO)` | 用户自改口令（同一请求里 Delete 旧口令 + Add 新口令）。动作 `directory.change_password`；同样只走加密连接 |
+| `AddMembers/RemoveMembers(MembersDTO)` | 组成员增删（一次 ≤500）；特权组变更自动判定为高风险。重复/不存在 → `directory.member_exists/member_missing` |
+| `Move/Rename/Delete` | 类型化移动（一律高风险：会改变适用的组策略与委派）/ 改名 / 删除（一律高风险；系统对象 `directory.object_protected`；非空 OU 需 `recursive`） |
+| `CreateUser/CreateGroup/CreateOU/CreateComputer` | 新建。用户可带口令与启用：依次 `AddEntry → ResetPassword → 启用`，每步各自过 Guard 与审计，后一步失败的错误里会写明已创建、卡在哪步（不回滚） |
+
+新增错误码：`directory.kind_mismatch` `directory.member_exists` `directory.member_missing` `directory.object_protected` `directory.password_insecure_channel`（Guard 拒绝）`directory.password_policy`（长度/复杂度/历史/最短使用期限）`directory.password_invalid` `directory.password_wrong_old` `directory.password_not_account`。
+
 ### AccessService
 | 方法 | 说明 |
 |---|---|

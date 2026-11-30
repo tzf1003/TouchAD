@@ -143,6 +143,39 @@ export interface CertDTO {
   notAfter: string;
 }
 
+/** CreateComputerRequest 新建计算机账户（目录里的账户记录，不会让任何机器加域）。 */
+export interface CreateComputerRequest {
+  domainId: string;
+  parentDn: string;
+  /** 计算机名（不含 $） */
+  name: string;
+  /** 可选 */
+  dnsHostName: string;
+  description: string;
+}
+
+/** CreateGroupRequest 新建组。 */
+export interface CreateGroupRequest {
+  domainId: string;
+  parentDn: string;
+  name: string;
+  /** 空则用 Name */
+  samAccountName: string;
+  /** global|domainLocal|universal */
+  scope: string;
+  security: boolean;
+  description: string;
+  mail: string;
+}
+
+/** CreateOURequest 新建 OU。 */
+export interface CreateOURequest {
+  domainId: string;
+  parentDn: string;
+  name: string;
+  description: string;
+}
+
 /** CredentialCreateDTO 是新建凭据的表单。Password 只在这一次调用里经过页面，随后只留在系统钥匙串加密的库里。 */
 export interface CredentialCreateDTO {
   name: string;
@@ -228,6 +261,57 @@ export interface DirMoveDTO {
   dn: string;
   newParentDn: string;
   expect: ExpectDTO;
+}
+
+/** Object 是列表与详情共用的类型化对象摘要。时间字段是 RFC3339（UTC），空串表示「从未/永不/未设置」。 */
+export interface DirObject {
+  dn: string;
+  kind: Kind;
+  name: string;
+  description?: string;
+  samAccountName?: string;
+  sid?: string;
+  parentDn: string;
+  whenCreated?: string;
+  whenChanged?: string;
+  usnChanged?: string;
+  adminCount?: boolean;
+  /** systemFlags 禁止删除（系统对象） */
+  protected?: boolean;
+  managedBy?: string;
+  /** 用户 */
+  displayName?: string;
+  givenName?: string;
+  surname?: string;
+  userPrincipalName?: string;
+  mail?: string;
+  title?: string;
+  department?: string;
+  company?: string;
+  telephoneNumber?: string;
+  office?: string;
+  manager?: string;
+  /** 用户/计算机账户 */
+  enabled: boolean;
+  locked: boolean;
+  userAccountControl?: number;
+  passwordNeverExpires?: boolean;
+  passwordLastSet?: string;
+  mustChangePassword?: boolean;
+  lastLogonTimestamp?: string;
+  accountExpires?: string;
+  primaryGroupId?: string;
+  /** 计算机（目录里的计算机账户，不是在线设备） */
+  dnsHostName?: string;
+  operatingSystem?: string;
+  operatingSystemVersion?: string;
+  location?: string;
+  isDomainController?: boolean;
+  /** 组 */
+  groupScope?: string;
+  /** 安全组（false = 通讯组） */
+  security?: boolean;
+  info?: string;
 }
 
 /** DirPageDTO 是一页结果；cursor 非空表示还有下一页（交回 Search/Children 即可继续）。 */
@@ -332,6 +416,20 @@ export interface DomainInputDTO {
   tlsSkipVerify: boolean;
   allowPlaintextBind: boolean;
   readOnly: boolean;
+}
+
+/** EnabledDTO 启用/禁用账户。 */
+export interface EnabledDTO {
+  domainId: string;
+  dn: string;
+  enabled: boolean;
+  expect: ExpectDTO;
+}
+
+/** Expect 是乐观并发的期望值：UI 打开条目时读到的 whenChanged / uSNChanged。任一非空且与当前不同即视为冲突。 */
+export interface Expect {
+  whenChanged?: string;
+  usnChanged?: string;
 }
 
 /** ExpectDTO 是乐观并发的期望值：打开条目时读到的 whenChanged / uSNChanged。 */
@@ -448,6 +546,163 @@ export interface HealthDTO {
   /** ok | degraded */
   status: string;
   components: HealthComponentDTO[];
+}
+
+/** Kind 是对象的管理类型。 */
+export type Kind = "user" | "computer" | "group" | "ou" | "other";
+
+/** ListRequest 是一次类型化列表查询。Cursor 非空表示继续上一页。 */
+export interface ListRequest {
+  domainId: string;
+  kind: Kind;
+  /** 空 = 默认命名上下文 */
+  baseDn: string;
+  /** 只列直接子级（OU 树逐层展开用） */
+  oneLevel: boolean;
+  /** 名称/账号名/显示名/邮箱/描述等的子串匹配 */
+  query: string;
+  /** 用户/计算机：enabled|disabled|locked */
+  status: string;
+  /** 计算机：operatingSystem 子串 */
+  os: string;
+  /** 组：global|domainLocal|universal */
+  scope: string;
+  /** 组：security|distribution */
+  security: string;
+  /** 用户/计算机/组：直接属于该组 DN */
+  memberOf: string;
+  /** 与 MemberOf 合用：含嵌套（LDAP_MATCHING_RULE_IN_CHAIN） */
+  nested: boolean;
+  pageSize: number;
+  maxResults: number;
+  cursor: string;
+}
+
+/** MembersRequest 往组里加/移出成员。 */
+export interface MembersRequest {
+  domainId: string;
+  groupDn: string;
+  members: string[];
+  expect: Expect;
+}
+
+/** ObjectDeleteDTO 删除对象；recursive 仅 OU 有意义。 */
+export interface ObjectDeleteDTO {
+  domainId: string;
+  dn: string;
+  kind: string;
+  recursive: boolean;
+  expect: ExpectDTO;
+}
+
+/** ObjectDetail 是详情：摘要 + 成员关系。成员列表最多 MaxValuesPerAttr 个，超出置 *Truncated。 */
+export interface ObjectDetail {
+  dn: string;
+  kind: Kind;
+  name: string;
+  description?: string;
+  samAccountName?: string;
+  sid?: string;
+  parentDn: string;
+  whenCreated?: string;
+  whenChanged?: string;
+  usnChanged?: string;
+  adminCount?: boolean;
+  /** systemFlags 禁止删除（系统对象） */
+  protected?: boolean;
+  managedBy?: string;
+  /** 用户 */
+  displayName?: string;
+  givenName?: string;
+  surname?: string;
+  userPrincipalName?: string;
+  mail?: string;
+  title?: string;
+  department?: string;
+  company?: string;
+  telephoneNumber?: string;
+  office?: string;
+  manager?: string;
+  /** 用户/计算机账户 */
+  enabled: boolean;
+  locked: boolean;
+  userAccountControl?: number;
+  passwordNeverExpires?: boolean;
+  passwordLastSet?: string;
+  mustChangePassword?: boolean;
+  lastLogonTimestamp?: string;
+  accountExpires?: string;
+  primaryGroupId?: string;
+  /** 计算机（目录里的计算机账户，不是在线设备） */
+  dnsHostName?: string;
+  operatingSystem?: string;
+  operatingSystemVersion?: string;
+  location?: string;
+  isDomainController?: boolean;
+  /** 组 */
+  groupScope?: string;
+  /** 安全组（false = 通讯组） */
+  security?: boolean;
+  info?: string;
+  memberOf: string[];
+  memberOfTruncated?: boolean;
+  members?: string[];
+  membersTruncated?: boolean;
+  memberCount: number;
+  /** OU：直接子对象数（读取失败为 0） */
+  childCount?: number;
+  maskedAttributes?: string[];
+}
+
+/** ObjectMoveDTO 移动对象。 */
+export interface ObjectMoveDTO {
+  domainId: string;
+  dn: string;
+  kind: string;
+  newParentDn: string;
+  expect: ExpectDTO;
+}
+
+/** ObjectPage 是一页列表结果。 */
+export interface ObjectPage {
+  objects: DirObject[];
+  cursor?: string;
+  done: boolean;
+  truncated?: boolean;
+  truncatedReason?: string;
+  returned: number;
+  elapsedMs: number;
+  baseDn: string;
+  /** 实际使用的 LDAP 过滤器（便于与 samba-tool/ldapsearch 对照） */
+  filter: string;
+}
+
+/** ObjectRenameDTO 改名（只给名字，不含 CN=/OU= 前缀）。 */
+export interface ObjectRenameDTO {
+  domainId: string;
+  dn: string;
+  kind: string;
+  newName: string;
+  expect: ExpectDTO;
+}
+
+/** PasswordChangeDTO 用户用旧口令改自己的口令。 */
+export interface PasswordChangeDTO {
+  domainId: string;
+  dn: string;
+  oldPassword: string;
+  newPassword: string;
+  expect: ExpectDTO;
+}
+
+/** PasswordResetDTO 管理员重置口令。 */
+export interface PasswordResetDTO {
+  domainId: string;
+  dn: string;
+  password: string;
+  mustChange: boolean;
+  unlock: boolean;
+  expect: ExpectDTO;
 }
 
 /** PinDTO 是一把已固定的服务器证书公钥（SPKI SHA-256，ARCHITECTURE.md §6.1）。公钥指纹不是秘密。 */
@@ -606,6 +861,32 @@ export interface TrustResult {
   trusts: Trust[];
 }
 
+/** UpdateObjectRequest 修改常用属性。Set 的键必须在该类型的可编辑清单里；值为空串表示清除该属性。 */
+export interface UpdateObjectRequest {
+  domainId: string;
+  dn: string;
+  kind: Kind;
+  set: Record<string, string>;
+  expect: Expect;
+}
+
+/** UserCreateDTO 新建用户。password 只经此一次传到 Go 侧，随即转为内存缓冲并在使用后清零，不写日志与审计。 */
+export interface UserCreateDTO {
+  domainId: string;
+  parentDn: string;
+  name: string;
+  samAccountName: string;
+  userPrincipalName: string;
+  givenName: string;
+  surname: string;
+  displayName: string;
+  description: string;
+  mail: string;
+  password: string;
+  mustChange: boolean;
+  enabled: boolean;
+}
+
 /**
  * ValueDTO 是一个属性值：raw 是原始值（二进制为十六进制），display 是解码后的展示值。
  * 被屏蔽的敏感属性只有 kind="masked" 的占位值，明文只能经 RevealSecret 取得。
@@ -733,6 +1014,42 @@ export const DirectoryService = {
   trusts: bind<[string], TrustResult>("DirectoryService.Trusts", (domainID: string) => [domainID]),
   /** ValidateFilter 在本地校验过滤器语法（不发请求）：给出错误位置与原因、白话读法与涉及的属性。 */
   validateFilter: bind<[string, string], FilterCheckDTO>("DirectoryService.ValidateFilter", (domainID: string, filter: string) => [domainID, filter]),
+} as const;
+
+/** ObjectService 提供用户 / 计算机 / 组 / OU 的类型化列表、详情与常用操作。 */
+export const ObjectService = {
+  /** AddMembers 把成员加入组。 */
+  addMembers: bind<[MembersRequest], WriteResultDTO>("ObjectService.AddMembers", (in_: MembersRequest) => [in_]),
+  /** ChangePassword 用户用旧口令改自己的口令。 */
+  changePassword: bind<[PasswordChangeDTO], WriteResultDTO>("ObjectService.ChangePassword", (in_: PasswordChangeDTO) => [in_]),
+  /** CreateComputer 新建计算机账户（目录里的账户记录，不是让某台机器加域）。 */
+  createComputer: bind<[CreateComputerRequest], WriteResultDTO>("ObjectService.CreateComputer", (in_: CreateComputerRequest) => [in_]),
+  /** CreateGroup 新建组。 */
+  createGroup: bind<[CreateGroupRequest], WriteResultDTO>("ObjectService.CreateGroup", (in_: CreateGroupRequest) => [in_]),
+  /** CreateOU 新建 OU。 */
+  createOU: bind<[CreateOURequest], WriteResultDTO>("ObjectService.CreateOU", (in_: CreateOURequest) => [in_]),
+  /** CreateUser 新建用户（可同时设置口令并启用）。 */
+  createUser: bind<[UserCreateDTO], WriteResultDTO>("ObjectService.CreateUser", (in_: UserCreateDTO) => [in_]),
+  /** Delete 删除对象（高风险：原生确认）。 */
+  delete: bind<[ObjectDeleteDTO], WriteResultDTO>("ObjectService.Delete", (in_: ObjectDeleteDTO) => [in_]),
+  /** Get 读取对象详情（含 memberOf / 组成员）。kind 非空时校验类型。 */
+  get: bind<[string, string, string], ObjectDetail>("ObjectService.Get", (domainID: string, dn: string, kind: string) => [domainID, dn, kind]),
+  /** List 分页列出某类对象（带筛选）。首次给条件，之后只传 cursor；总量上限与目录浏览器一致。 */
+  list: bind<[ListRequest], ObjectPage>("ObjectService.List", (in_: ListRequest) => [in_]),
+  /** Move 移动对象到另一个 OU/容器（高风险：原生确认）。 */
+  move: bind<[ObjectMoveDTO], WriteResultDTO>("ObjectService.Move", (in_: ObjectMoveDTO) => [in_]),
+  /** RemoveMembers 把成员移出组。 */
+  removeMembers: bind<[MembersRequest], WriteResultDTO>("ObjectService.RemoveMembers", (in_: MembersRequest) => [in_]),
+  /** Rename 改名。 */
+  rename: bind<[ObjectRenameDTO], WriteResultDTO>("ObjectService.Rename", (in_: ObjectRenameDTO) => [in_]),
+  /** ResetPassword 重置口令。只经 LDAPS/StartTLS 连接发送；明文连接直接拒绝。高风险：原生确认。 */
+  resetPassword: bind<[PasswordResetDTO], WriteResultDTO>("ObjectService.ResetPassword", (in_: PasswordResetDTO) => [in_]),
+  /** SetEnabled 启用或禁用用户/计算机账户（改 userAccountControl：高风险，原生确认）。 */
+  setEnabled: bind<[EnabledDTO], WriteResultDTO>("ObjectService.SetEnabled", (in_: EnabledDTO) => [in_]),
+  /** Unlock 解除账户锁定。 */
+  unlock: bind<[string, string, ExpectDTO], WriteResultDTO>("ObjectService.Unlock", (domainID: string, dn: string, expect: ExpectDTO) => [domainID, dn, expect]),
+  /** Update 修改常用属性（按类型白名单；其余属性走目录浏览器）。 */
+  update: bind<[UpdateObjectRequest], WriteResultDTO>("ObjectService.Update", (in_: UpdateObjectRequest) => [in_]),
 } as const;
 
 /**

@@ -53,7 +53,7 @@ func TestLabObjectsListAndDetail(t *testing.T) {
 	op := access.Local("lab")
 
 	users := lb.mustObjects(t, ListRequest{Kind: KindUser, BaseDN: "OU=Corp," + labBase, Max: 1000})
-	names := map[string]Object{}
+	names := map[string]DirObject{}
 	for _, o := range users.Objects {
 		if o.Kind != KindUser {
 			t.Fatalf("用户列表里混入了 %s: %+v", o.Kind, o)
@@ -133,7 +133,7 @@ func TestLabObjectsListAndDetail(t *testing.T) {
 
 	// OU 列表带子对象数。
 	ous := lb.mustObjects(t, ListRequest{Kind: KindOU, BaseDN: labBase, Max: 100})
-	var corp *Object
+	var corp *DirObject
 	for i := range ous.Objects {
 		if strings.EqualFold(ous.Objects[i].Name, "Corp") {
 			corp = &ous.Objects[i]
@@ -180,7 +180,7 @@ func TestLabObjectsLifecycle(t *testing.T) {
 	}
 	u, err := lb.svc.GetObject(ctx, op, lb.domID, res.DN, KindUser)
 	if err != nil || !u.Enabled || u.DisplayName != "T Eighteen" {
-		t.Fatalf("新建后读回: %+v %v", u.Object, err)
+		t.Fatalf("新建后读回: %+v %v", u.DirObject, err)
 	}
 	if err := bindAs(t, lb.ca, sam+"@lab.touchad.test", pw); err != nil {
 		t.Fatalf("新建用户用初始口令应能绑定: %v", err)
@@ -219,7 +219,7 @@ func TestLabObjectsLifecycle(t *testing.T) {
 	}
 	g, err := lb.svc.GetObject(ctx, op, lb.domID, grp.DN, KindGroup)
 	if err != nil || g.GroupScope != "global" || !g.Security {
-		t.Fatalf("组读回: %+v %v", g.Object, err)
+		t.Fatalf("组读回: %+v %v", g.DirObject, err)
 	}
 	if _, err := lb.svc.AddMembers(ctx, op, MembersRequest{DomainID: lb.domID, GroupDN: grp.DN, Members: []string{res.DN}}); err != nil {
 		t.Fatalf("AddMembers: %v", err)
@@ -254,7 +254,7 @@ func TestLabObjectsLifecycle(t *testing.T) {
 	}
 	c, err := lb.svc.GetObject(ctx, op, lb.domID, comp.DN, KindComputer)
 	if err != nil || c.Enabled || !strings.HasSuffix(c.SAM, "$") {
-		t.Fatalf("新建计算机应为禁用的计算机账户: %+v %v", c.Object, err)
+		t.Fatalf("新建计算机应为禁用的计算机账户: %+v %v", c.DirObject, err)
 	}
 	before = lb.conf.count()
 	mv, err := lb.svc.MoveObject(ctx, op, lb.domID, comp.DN, sub.DN, KindComputer, Expect{})

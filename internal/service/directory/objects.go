@@ -83,7 +83,7 @@ type ListRequest struct {
 }
 
 // Object 是列表与详情共用的类型化对象摘要。时间字段是 RFC3339（UTC），空串表示「从未/永不/未设置」。
-type Object struct {
+type DirObject struct {
 	DN          string `json:"dn"`
 	Kind        Kind   `json:"kind"`
 	Name        string `json:"name"`
@@ -137,20 +137,20 @@ type Object struct {
 
 // ObjectPage 是一页列表结果。
 type ObjectPage struct {
-	Objects   []Object `json:"objects"`
-	Cursor    string   `json:"cursor,omitempty"`
-	Done      bool     `json:"done"`
-	Truncated bool     `json:"truncated,omitempty"`
-	Reason    string   `json:"truncatedReason,omitempty"`
-	Returned  int      `json:"returned"`
-	ElapsedMs int64    `json:"elapsedMs"`
-	BaseDN    string   `json:"baseDn"`
-	Filter    string   `json:"filter"` // 实际使用的 LDAP 过滤器（便于与 samba-tool/ldapsearch 对照）
+	Objects   []DirObject `json:"objects"`
+	Cursor    string      `json:"cursor,omitempty"`
+	Done      bool        `json:"done"`
+	Truncated bool        `json:"truncated,omitempty"`
+	Reason    string      `json:"truncatedReason,omitempty"`
+	Returned  int         `json:"returned"`
+	ElapsedMs int64       `json:"elapsedMs"`
+	BaseDN    string      `json:"baseDn"`
+	Filter    string      `json:"filter"` // 实际使用的 LDAP 过滤器（便于与 samba-tool/ldapsearch 对照）
 }
 
 // ObjectDetail 是详情：摘要 + 成员关系。成员列表最多 MaxValuesPerAttr 个，超出置 *Truncated。
 type ObjectDetail struct {
-	Object
+	DirObject
 	MemberOf         []string `json:"memberOf"`
 	MemberOfTruncate bool     `json:"memberOfTruncated,omitempty"`
 	Members          []string `json:"members,omitempty"`
@@ -326,7 +326,7 @@ func (s *Service) ListObjects(ctx context.Context, actor access.Actor, in ListRe
 }
 
 func objectPage(p Page, k Kind, filter string) ObjectPage {
-	out := ObjectPage{Cursor: p.Cursor, Done: p.Done, Truncated: p.Truncated, Reason: p.Reason, Returned: p.Returned, ElapsedMs: p.ElapsedMs, BaseDN: p.BaseDN, Filter: filter, Objects: make([]Object, 0, len(p.Entries))}
+	out := ObjectPage{Cursor: p.Cursor, Done: p.Done, Truncated: p.Truncated, Reason: p.Reason, Returned: p.Returned, ElapsedMs: p.ElapsedMs, BaseDN: p.BaseDN, Filter: filter, Objects: make([]DirObject, 0, len(p.Entries))}
 	for _, e := range p.Entries {
 		o := ObjectOf(e)
 		if k != "" && o.Kind == KindOther {
@@ -353,7 +353,7 @@ func (s *Service) GetObject(ctx context.Context, actor access.Actor, domainID, d
 	if kind != "" && o.Kind != kind {
 		return ObjectDetail{}, errs.New(CodeKindMismatch, "该对象不是所选的类型")
 	}
-	d := ObjectDetail{Object: o, MemberOf: []string{}}
+	d := ObjectDetail{DirObject: o, MemberOf: []string{}}
 	for _, a := range r.Entry.Attributes {
 		if a.Masked {
 			d.Masked = append(d.Masked, a.Name)
@@ -390,7 +390,7 @@ func valuesOf(a Attr) []string {
 }
 
 // ObjectOf 把目录条目转成类型化摘要。
-func ObjectOf(e Entry) Object {
+func ObjectOf(e Entry) DirObject {
 	get := func(name string) string {
 		for _, a := range e.Attributes {
 			if strings.EqualFold(a.Name, name) && len(a.Values) > 0 && !a.Masked {
@@ -407,7 +407,7 @@ func ObjectOf(e Entry) Object {
 			}
 		}
 	}
-	o := Object{DN: e.DN, Kind: KindOther}
+	o := DirObject{DN: e.DN, Kind: KindOther}
 	switch {
 	case classes["computer"]:
 		o.Kind = KindComputer
@@ -462,7 +462,7 @@ func ObjectOf(e Entry) Object {
 	return o
 }
 
-func fillAccount(o *Object, get func(string) string) {
+func fillAccount(o *DirObject, get func(string) string) {
 	if n, err := strconv.ParseUint(get("userAccountControl"), 10, 32); err == nil {
 		o.UAC = uint32(n)
 		o.Enabled = o.UAC&uacDisabled == 0
