@@ -4,7 +4,7 @@
 
 TouchAD 是一个桌面程序（Windows / macOS），只通过标准协议——LDAP/LDAPS/StartTLS/全局编录、Kerberos、WinRM/PSRP、SMB、SSH——连接域控制器与域内设备，把目录管理、资产台账、远程运维、任务调度、审计与 MCP Server 放在同一个界面里。被管设备上不需要安装任何 Agent。
 
-> **项目状态：立项阶段（Phase 0）。** 仓库目前只有设计文档，尚无可运行的程序。进度见 [ROADMAP.md](ROADMAP.md) 与 [Issues](https://github.com/tzf1003/TouchAD/issues)。
+> **项目状态：Phase 1 已合并（2026-11-30）。** 现在可以构建并运行桌面程序：管理域连接与凭据，对域控做分阶段连接测试与 RootDSE 识别，查看并校验审计日志，切换只读/限时写模式。目录管理、资产、远程管理、任务与 MCP 尚未实现，对应页面是注明 Phase 的空态。产物未签名，Windows 与 macOS 实机行为还在验证（[#12](https://github.com/tzf1003/TouchAD/issues/12)）。进度见 [ROADMAP.md](ROADMAP.md) 与 [Issues](https://github.com/tzf1003/TouchAD/issues)。
 
 ## 定位与授权使用声明
 
@@ -17,7 +17,9 @@ TouchAD 是管理工具，不是攻击工具：
 
 **只能在你拥有或已获得明确书面授权的环境中使用 TouchAD。** 在未授权的系统上使用可能违反当地法律；使用者自行承担由此产生的全部责任。仓库里的 Samba AD 实验环境与测试账号仅用于隔离的开发与测试，不得指向真实生产域。
 
-## 规划中的功能
+## 功能与进度
+
+Phase 1 已实现，其余按 Phase 推进。
 
 | 模块 | 内容 | Phase |
 |---|---|---|
@@ -51,22 +53,24 @@ TouchAD 是管理工具，不是攻击工具：
 
 ## 构建与开发
 
-> 占位：以下命令在 Phase 1 的工程骨架（[#2](https://github.com/tzf1003/TouchAD/issues/2)、[#3](https://github.com/tzf1003/TouchAD/issues/3)）合并后可用，届时本节会补充完整的环境要求与步骤。
-
-预期的环境要求：Go ≥ 1.27.3、[Bun](https://bun.sh)；集成测试另需 Docker。
+环境要求：Go ≥ 1.27.3（版本低时 Go 工具链会按 `go.mod` 自动下载）、[Bun](https://bun.sh)；集成测试另需 Docker。应用只面向 Windows 与 macOS；Linux 上可以跑 Go 测试、前端检查与集成测试，也能交叉构建，但不能运行窗口。
 
 ```sh
-bun install            # 安装前端与 MyGo CLI 依赖
-bun run dev            # 开发运行（热重载）
-bun run build          # 构建当前平台的应用产物（Windows 安装包 / macOS app、dmg）
+bun install            # 安装前端与 MyGo CLI 依赖（在仓库根目录）
+bun run dev            # 开发运行（mygo dev，热重载）
+bun run generate       # 改动 Go 绑定后重新生成 frontend/src/mygo.ts
+bun run build          # 构建当前平台的应用产物到 build/（Windows 安装包 / macOS app、dmg）
 
 go vet ./... && go test ./...        # Go 检查与单元测试
+bun run --cwd frontend lint && bun run --cwd frontend typecheck && bun run --cwd frontend test
 
-# 对隔离的 Samba AD 实验环境运行集成测试
+# 对隔离的 Samba AD 实验环境运行集成测试（说明见 deploy/samba-ad/README.md）
 docker compose -f deploy/samba-ad/compose.yaml up -d --build --wait
 go test -tags integration ./internal/protocol/... ./internal/service/...
 docker compose -f deploy/samba-ad/compose.yaml down -v
 ```
+
+CI 产物（未签名）在每次运行的 Artifacts 里：macOS 首次打开需要在「隐私与安全性」里手动放行，Windows 会有 SmartScreen 提示。
 
 ## 文档
 
@@ -77,7 +81,8 @@ docker compose -f deploy/samba-ad/compose.yaml down -v
 | [AGENTS.md](AGENTS.md) | 协作规范（issue → 分支 → 草稿 PR → 交叉评审 → 合并） |
 | [HANDOFF.md](HANDOFF.md) | 在飞状态快照 |
 | [docs/ipc.md](docs/ipc.md) | 页面 ↔ Go 的 IPC 接口：服务、方法、错误码、事件、Channel 约定 |
-| `docs/design/` | 设计系统与界面设计稿（进行中，[#14](https://github.com/tzf1003/TouchAD/issues/14)） |
+| [docs/design/](docs/design/) | 设计系统（`DESIGN-SYSTEM.md`）与界面设计说明（`UI-DESIGN.md`）；可交互静态稿与截图在顶层 [design/](design/) |
+| [deploy/samba-ad/README.md](deploy/samba-ad/README.md) | 隔离的 Samba AD 实验环境：两个域控的端口、配置与测试账号 |
 
 ## 参与贡献
 
@@ -89,4 +94,4 @@ docker compose -f deploy/samba-ad/compose.yaml down -v
 
 ## 许可证
 
-本项目以 [Apache License 2.0](LICENSE) 授权（版权所有 © 2026 tzf1003）。源文件不逐个添加许可证头注释。第三方依赖各自的许可证见 ARCHITECTURE.md §2。
+本项目以 [Apache License 2.0](LICENSE) 授权。版权所有 © 2026 tzf1003，版权声明见 [NOTICE](NOTICE)。源文件不逐个添加许可证头注释。第三方依赖各自的许可证见 ARCHITECTURE.md §2。

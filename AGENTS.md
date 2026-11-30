@@ -24,12 +24,12 @@
 - **真实连接，不造假**：产品代码路径里不得返回 Mock/硬编码数据冒充真实结果。fake 只允许出现在 `_test.go`。前端在没有 Go 运行时的环境里应显示明确的错误态，而不是假数据。
 - **分层**：遵守 ARCHITECTURE.md §3 的依赖规则——`ipc`/`mcpserver` 只依赖 `service`；`protocol/*` 不依赖业务、权限与存储；`mygo` 包只允许被 `cmd/touchad`、`internal/ipc`、`internal/platform` 导入，`service` 及以下通过普通 Go 接口（如 `Sink`）接收流式输出，保持可在无窗口环境下测试。
 - **启动无副作用**：`mygo generate` 会运行应用到 `App.Run` 为止，因此 `App.Run` 之前只做绑定与装配；打开数据库、迁移、访问钥匙串放在 `App.WhenReady` 之后。
-- **写操作与远程操作**必须经 `access.Guard` 并写审计（判定与结果两段，动作结束后调用 `Grant.Done`），即使当前只有单操作者。
-- **高风险确认不经过页面**：二次确认与审批由 Go 侧的 `access.Confirmer`（系统原生确认框）完成；不新增任何由页面申请或回传「确认凭证」的 IPC 方法。安全开关（只读、跳过 TLS 校验、允许明文绑定、启动 MCP）走各自的专用方法，不放进 `SettingsService.Set` 的键白名单（ARCHITECTURE.md §3.1）。
-- **凭据只走加密通道**：明文 LDAP 上默认不发送任何凭据（`ldapx` 与 Guard 两层拒绝）；StartTLS 失败不回退；改密码只在 LDAPS/StartTLS 上进行；不使用 NTLM 绑定 LDAP，禁止 `NTLMBindWithHash` 及任何以哈希/票据代替口令的认证（ARCHITECTURE.md §6.2）。
+- **写操作与远程操作**必须经 `access.Guard` 并写审计（判定与结果两段，动作结束后调用 `Grant.Finish`），即使当前只有单操作者。
+- **高风险确认不经过页面**：二次确认与审批由 Go 侧的 `access.Confirmer`（系统原生确认框）完成；不新增任何由页面申请或回传「确认凭证」的 IPC 方法。安全开关（写模式、审批人约束、跳过 TLS 校验、允许明文绑定、证书固定、启动 MCP）走各自的专用方法，不放进 `SettingsService.Set` 的键白名单（ARCHITECTURE.md §3.1）。
+- **凭据只走加密通道**：明文 LDAP 上默认不发送任何凭据（`ldapx` 与 Guard 两层拒绝）；StartTLS 失败不回退；证书固定（pin）校验失败不回退到 CA 链或跳过校验（ARCHITECTURE.md §6.1）；改密码只在 LDAPS/StartTLS 上进行；不使用 NTLM 绑定 LDAP，禁止 `NTLMBindWithHash` 及任何以哈希/票据代替口令的认证（ARCHITECTURE.md §6.2）。
 - **敏感属性**：LAPS、BitLocker、gMSA 等属性清单见 ARCHITECTURE.md §8.3；其值不进日志、审计与 MCP 返回，界面默认遮蔽。新增会返回目录属性的接口时必须经过这份清单。
 - **前端渲染约束（安全）**：来自目标环境的任何字符串（LDAP 属性、事件日志、命令输出、主机名……）一律按纯文本渲染；禁止 `dangerouslySetInnerHTML`；不在应用窗口加载第三方/用户提供的 HTML；不放宽 `index.html` 的 CSP 与主窗口的导航允许清单，不设置 `TrustedOrigins`，不注册用于预览目标数据的自定义协议（ARCHITECTURE.md §2.2）；终端不启用剪贴板（OSC 52）与窗口内打开链接（§10）。原因：MyGo 允许应用自己的页面调用全部 Go 绑定，目标环境数据一旦成为脚本就等于控制本机服务。
-- **界面规范**：视觉与交互以 `docs/design/` 为准；设计有缺口时先在对应 issue 里提出，不自行发明另一套样式。
+- **界面规范**：视觉与交互以 `docs/design/` 为准；设计有缺口时先在对应 issue 里提出，不自行发明另一套样式。界面文案走 `frontend/src/i18n`（简体中文与 English 两份，键集合一致），组件里不写死文案；来自目标环境的原始数据不翻译。
 - **错误处理**：协议层返回带阶段与错误码的结构化错误；`ipc` 层统一编码为 `AppError`（ARCHITECTURE.md §7.2），前端只经 `toAppError` 读取；对用户展示可读诊断，原始错误经脱敏后只写本地日志。
 - **测试**：新增逻辑配单元测试；涉及协议的改动配真实集成测试并在 PR 里贴实测输出——LDAP/目录类对 Samba AD 容器（`-tags integration`）；Windows 远程管理类对 CI `windows-latest` 本机（`-tags winhost`）；依赖域的用例对本机 Windows 域实验环境（`-tags winlab`，不进 CI，没跑就在 PR 里明说）。分工见 ARCHITECTURE.md §11.2。不能实测的部分（如 Windows/macOS 实机行为）在 PR 里明说，靠 CI 产物验证。
 - **依赖**：新增第三方依赖需在 PR 里说明理由与许可证；MyGo 版本固定，升级单独 PR。
@@ -38,20 +38,20 @@
 ## 常用命令
 
 ```sh
-go vet ./... && go test ./...                      # Go 检查与单测
-bun install                                         # 仓库根目录，安装前端与 MyGo CLI（工作区）
-bun run --cwd frontend lint && bun run --cwd frontend typecheck && bun run --cwd frontend test && bun run --cwd frontend build
+bun install                                         # 安装前端与 MyGo CLI 依赖（在仓库根目录，Bun workspace）
+go vet ./... && go test ./...                       # Go 检查与单测（含 internal/archtest 的分层与策略检查）
+bun run --cwd frontend lint && bun run --cwd frontend typecheck && bun run --cwd frontend test
 bun run dev                                         # 开发运行（mygo dev，热重载）
 bun run generate                                    # 重新生成 frontend/src/mygo.ts
 bun run build                                       # 构建应用产物（mygo build，当前平台）
 
-# 隔离 AD 实验环境集成测试
+# 隔离 AD 实验环境集成测试（端口与测试账号见 deploy/samba-ad/README.md）
 docker compose -f deploy/samba-ad/compose.yaml up -d --build --wait
 go test -tags integration ./internal/protocol/... ./internal/service/...
 docker compose -f deploy/samba-ad/compose.yaml down -v
 ```
 
-（以实际仓库脚本为准，脚本变更时同步更新本节；集成测试命令随 #7/#11 落地。）
+（以上与 `package.json`、`.github/workflows/ci.yml` 一致；脚本变更时同步更新本节。）
 
 ## 在飞状态与交接
 
