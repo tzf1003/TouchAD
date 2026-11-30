@@ -15,6 +15,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | `claude/arch-design-followups` | #61（Closes #59） | 文档：证书固定设计、审批人约束默认值、`design/` 目录、负责人已定事项；并按已合并的 Phase 1 实现核对三份文档 | 草稿，已交叉评审（无阻塞项），已 rebase 到 Phase 1 合并后的 `master`；新 head 需重新评审后由协调者安排合并 |
 | `claude/pin-hardening` | #67（Closes #67） | 证书固定加固：主机名规范化匹配 pin、`Test`/`TestDraft` pin 范围一致、pin 写入改为 CAS（`SetTLSPins(expect, pins)`）、刷新落在持有 pin 的域并补英文审计摘要、确认框风险项 sanitize 注释 | 草稿 PR，待交叉评审 |
 | `claude/phase2-trust-acl-gpo` | #20 的 PR | `protocol/secdesc`（自相对安全描述符/SDDL 解析、权限 GUID 名称表）、`ldapx` 的 `SDFlags` 控件、`service/directory` 的 `ACL`/`Trusts`/`GPOs`（SID/GUID 名称解析与缓存、`directory.read_acl` 敏感读取）、`DirectoryService` IPC、Group Policies 页、LDAP Explorer 的 ACL 标签页、Domains 的信任关系面板 | 草稿；Samba 集成测试覆盖 ACL（与 `samba-tool dsacl get` 逐字对比）与 GPO；**Samba 不允许经 LDAP 创建 trustedDomain，信任关系的真实对象解析只靠单测（及 winlab，未跑）**；SYSVOL 内容留给 #32 |
+| `claude/winlab-kvm` | #69（Closes #51） | `deploy/windows-lab` 本机 Windows 域实验环境（libvirt/KVM，域控 + 成员机）、`-tags winlab` 用例、`ldapx` 两处 Windows 实测缺陷修复（GSSAPI AP-REQ mutual 位、`80090346` 分类）、ARCHITECTURE §6.2 回填 | 草稿，待交叉评审 |
 
 ## Phase 1 遗留（未完成）
 
@@ -30,7 +31,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 
 ## 下一步
 
-1. **#51 本机 Windows 域实验环境（`-tags winlab`）**：可以现在启动，不必等 Phase 2。它决定 Phase 3–6 的可测性，也用来验证 Kerberos 在 Windows 域控上的通道绑定行为（#21）。#23（WinRM/PSRP spike）同样可以提前做。
+1. **#51 本机 Windows 域实验环境**：已由 PR #69 落地（`deploy/windows-lab/README.md`；`./winlab.sh up` 约 30 分钟，`reset` 约 40 秒）。Kerberos 在 Windows 域控上的实测结论已写入 ARCHITECTURE §6.2；#21 的 channel binding 评估可以以此为基线（`LdapEnforceChannelBinding=1` 与 Server 2025 尚未测）。#23（WinRM/PSRP spike）同样可以提前做，成员机与域控已开 WinRM。
 2. Phase 2 按 ROADMAP 顺序开工：#15（连接管理、分页搜索）→ #16 / #17 / #18 …；#60（证书固定）与 #62（界面收尾）不依赖目录功能，可以并行。
 3. #61 合并后：#59 关闭；本文的「在飞分支与 PR」表清空。
 
