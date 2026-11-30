@@ -71,7 +71,6 @@ var highRiskAttrs = map[string][2]string{
 	"gpcfilesyspath":                {"gPCFileSysPath：改变 GPO 的 SYSVOL 路径（可劫持组策略内容）", "gPCFileSysPath: changes the GPO's SYSVOL path (can hijack Group Policy content)"},
 	"dnshostname":                   {"dNSHostName：改变计算机的 DNS 主机名（证书/Kerberos 冒充风险）", "dNSHostName: changes the computer's DNS host name (certificate/Kerberos impersonation risk)"},
 	"msds-groupmsamembership":       {"msDS-GroupMSAMembership：决定谁能取回 gMSA 口令", "msDS-GroupMSAMembership: controls who can retrieve the gMSA password"},
-	"grouptype":                     {"groupType：改变组的类型与作用域（安全组/通讯组）", "groupType: changes the group's type and scope (security/distribution)"},
 	"msds-hostserviceaccount":       {"msDS-HostServiceAccount：把服务账户关联到主机", "msDS-HostServiceAccount: associates a service account with the host"},
 	"userparameters":                {"userParameters：旧式用户参数（终端服务等）", "userParameters: legacy user parameters (Terminal Services etc.)"},
 	"profilepath":                   {"profilePath：用户配置文件路径（UNC 路径劫持）", "profilePath: user profile path (UNC path hijacking)"},
@@ -80,6 +79,7 @@ var highRiskAttrs = map[string][2]string{
 
 // highRiskOnModify 是只在「修改已有对象」时算高风险的属性：新建用户时设置它们是常规操作，不必每次都弹框。
 var highRiskOnModify = map[string][2]string{
+	"grouptype":         {"groupType：改变组的类型与作用域（安全组/通讯组）", "groupType: changes the group's type and scope (security/distribution)"},
 	"userprincipalname": {"userPrincipalName：改变已有账户的登录名（证书映射冒充风险）", "userPrincipalName: changes an existing account's logon name (certificate-mapping impersonation risk)"},
 }
 
