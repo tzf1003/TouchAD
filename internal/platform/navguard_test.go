@@ -19,6 +19,7 @@ func TestAllowedNavigation(t *testing.T) {
 		{"mygo://localhost.evil.com/", false, false},
 		{"file:///etc/passwd", true, false},
 		{"javascript:alert(1)", true, false},
+		{"about:blank", true, false},
 		{"", true, false},
 		{"::bad::", true, false},
 	}
