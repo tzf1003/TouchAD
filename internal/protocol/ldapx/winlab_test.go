@@ -245,9 +245,10 @@ func TestWinlabStartTLSFailureNeverBinds(t *testing.T) {
 	}
 }
 
-// Kerberos（gokrb5 GSSAPI）在真实 Windows 域控上的行为——#11/#51 要回填 ARCHITECTURE §6.2 的结论就在这里测：
-// TLS 之上的 GSSAPI 绑定（allow_sasl_over_tls 语义）是否被接受，以及在 LdapEnforceChannelBinding=2 时的诊断。
-// 结果按策略记录；default/sign 期望成功，strict 期望带通道绑定诊断的失败（实测结论见 README「实测结论」）。
+// Kerberos（kerb.Initiator：mutual-required + tls-server-end-point 通道绑定 + AP-REP 校验）在真实 Windows 域控上的行为（#21）：
+// TLS 之上的 GSSAPI 绑定在所有策略下都应成功，包括 LdapEnforceChannelBinding=2（strict，「总是」）。
+// 这是 #21 的实机验收：此前（#51 实测）strict 下无通道绑定会被 80090346 拒绝。
+// 本测试须在 winlab 环境重建后实跑并回填 ARCHITECTURE §6.2；没跑过的结论一律标「待实机验证」。
 func TestWinlabKerberosOverTLS(t *testing.T) {
 	e := requireWinlab(t)
 	for _, tc := range []struct {
@@ -261,14 +262,8 @@ func TestWinlabKerberosOverTLS(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, err := wlDial(t, tc.ep, e.krb(e.user))
 			t.Logf("策略=%s：Kerberos over %s 结果=%s err=%v", e.policy, tc.name, wlCode(err), err)
-			if e.policy == "strict" {
-				if err == nil {
-					t.Fatal("strict（通道绑定=总是）下 gokrb5 无通道绑定，不应成功；若成功说明 Windows 行为与 ARCHITECTURE §6.2 记载不符，需要更新文档")
-				}
-				if got := wlCode(err); got != "ldap.bind.channel_binding" {
-					t.Fatalf("strict 下应诊断为 ldap.bind.channel_binding（80090346），得到 %s：%v", got, err)
-				}
-				return
+			if e.policy == "strict" && err != nil && wlCode(err) == "ldap.bind.channel_binding" {
+				t.Fatalf("strict 下带 tls-server-end-point 通道绑定仍被 80090346 拒绝：%v（检查 Bnd 计算与证书是否为 DC 出示的叶证书）", err)
 			}
 			if err != nil {
 				t.Fatalf("Kerberos 绑定失败：%v", err)
