@@ -1,0 +1,386 @@
+// Package storetest 是面向 store.Store 接口的仓储一致性测试套件。
+// 每个实现（SQLite、将来的 PostgreSQL #43）都用同一套用例验证行为一致。
+package storetest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tzf1003/touchad/internal/store"
+)
+
+// Factory 返回一个全新的、已迁移的空库，并在测试结束时自行清理。
+type Factory func(t *testing.T) store.Store
+
+// Run 运行全部一致性用例。
+func Run(t *testing.T, newStore Factory) {
+	t.Helper()
+	cases := map[string]func(*testing.T, store.Store){
+		"默认项目":         testDefaultProject,
+		"设置读写":         testSettings,
+		"凭据增删改查":       testCredentials,
+		"凭据被域引用时不可删除":  testCredentialInUse,
+		"域增删改查与JSON字段": testDomains,
+		"域记录连接测试结果":    testDomainRecordTest,
+		"事务提交与回滚":      testTx,
+		"审计追加链与分页过滤":   testAudit,
+		"审计并发追加不分叉":    testAuditConcurrent,
+		"审计只追加（不可改删）":  testAuditAppendOnly,
+	}
+	for name, fn := range cases {
+		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })
+	}
+}
+
+func ctx() context.Context { return context.Background() }
+
+func testDefaultProject(t *testing.T, s store.Store) {
+	p, err := s.Projects().Get(ctx(), store.DefaultProjectID)
+	if err != nil {
+		t.Fatalf("默认项目应存在: %v", err)
+	}
+	if p.ID != store.DefaultProjectID || p.Name == "" {
+		t.Fatalf("默认项目内容不对: %+v", p)
+	}
+	if _, err := s.Projects().Get(ctx(), "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("不存在的项目应返回 ErrNotFound: %v", err)
+	}
+	ps, err := s.Projects().List(ctx())
+	if err != nil || len(ps) != 1 {
+		t.Fatalf("List: %v %v", ps, err)
+	}
+}
+
+func testSettings(t *testing.T, s store.Store) {
+	if _, err := s.Settings().Get(ctx(), "k"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("未设置应返回 ErrNotFound: %v", err)
+	}
+	if err := s.Settings().Set(ctx(), "k", json.RawMessage(`{"a":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Settings().Set(ctx(), "k", json.RawMessage(`"v2"`)); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Settings().Get(ctx(), "k")
+	if err != nil || string(v) != `"v2"` {
+		t.Fatalf("Get = %s, %v", v, err)
+	}
+	all, err := s.Settings().List(ctx())
+	if err != nil || len(all) != 1 || string(all["k"]) != `"v2"` {
+		t.Fatalf("List = %v, %v", all, err)
+	}
+}
+
+func newCred(name string) store.Credential {
+	now := store.Now()
+	return store.Credential{
+		ID: store.NewID(), ProjectID: store.DefaultProjectID, Name: name, Kind: "password",
+		Username: "CORP\\admin", Realm: "CORP.EXAMPLE", Ciphertext: []byte{1, 2, 3}, Nonce: []byte{9, 8, 7},
+		KeyVersion: 1, CreatedAt: now, UpdatedAt: now,
+	}
+}
+
+func testCredentials(t *testing.T, s store.Store) {
+	c := newCred("c1")
+	if err := s.Credentials().Create(ctx(), c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Credentials().Get(ctx(), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "c1" || string(got.Ciphertext) != string(c.Ciphertext) || string(got.Nonce) != string(c.Nonce) || got.KeyVersion != 1 || !got.CreatedAt.Equal(c.CreatedAt) {
+		t.Fatalf("往返不一致: %+v vs %+v", got, c)
+	}
+	// 同项目内名称唯一。
+	dup := newCred("c1")
+	if err := s.Credentials().Create(ctx(), dup); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("重名应返回 ErrConflict: %v", err)
+	}
+	c.Username = "other"
+	c.Ciphertext = []byte{4}
+	c.UpdatedAt = store.Now()
+	if err := s.Credentials().Update(ctx(), c); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Credentials().Get(ctx(), c.ID)
+	if got.Username != "other" || string(got.Ciphertext) != string([]byte{4}) {
+		t.Fatalf("更新未生效: %+v", got)
+	}
+	missing := newCred("x")
+	if err := s.Credentials().Update(ctx(), missing); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("更新不存在的记录应 ErrNotFound: %v", err)
+	}
+	l, err := s.Credentials().List(ctx(), store.DefaultProjectID)
+	if err != nil || len(l) != 1 {
+		t.Fatalf("List = %v, %v", l, err)
+	}
+	if err := s.Credentials().Delete(ctx(), c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Credentials().Delete(ctx(), c.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("重复删除应 ErrNotFound: %v", err)
+	}
+}
+
+func newDomain(name, credID string) store.Domain {
+	now := store.Now()
+	return store.Domain{
+		ID: store.NewID(), ProjectID: store.DefaultProjectID, Name: name, DNSName: "corp.example", BaseDN: "DC=corp,DC=example",
+		NetBIOSName: "CORP", Servers: []store.Server{{Host: "dc1.corp.example"}, {Host: "dc2.corp.example", Addr: "10.0.0.2"}},
+		Port: 636, Transport: "ldaps", AuthType: "simple", CredentialID: credID, Realm: "CORP.EXAMPLE",
+		KDCs: []string{"dc1.corp.example:88"}, TimeoutSec: 10, NamingContexts: []string{"DC=corp,DC=example"},
+		CreatedAt: now, UpdatedAt: now,
+	}
+}
+
+func testCredentialInUse(t *testing.T, s store.Store) {
+	c := newCred("c")
+	if err := s.Credentials().Create(ctx(), c); err != nil {
+		t.Fatal(err)
+	}
+	d := newDomain("d", c.ID)
+	if err := s.Domains().Create(ctx(), d); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Credentials().Delete(ctx(), c.ID); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("被引用的凭据删除应 ErrConflict: %v", err)
+	}
+	if err := s.Domains().Delete(ctx(), d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Credentials().Delete(ctx(), c.ID); err != nil {
+		t.Fatalf("解除引用后应可删除: %v", err)
+	}
+}
+
+func testDomains(t *testing.T, s store.Store) {
+	d := newDomain("lab", "")
+	d.TLSSkipVerify = true
+	d.AllowPlaintextBind = true
+	d.ReadOnly = true
+	d.TLSCAPEM = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
+	if err := s.Domains().Create(ctx(), d); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Domains().Get(ctx(), d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Servers) != 2 || got.Servers[1].Addr != "10.0.0.2" || got.Servers[0].Host != "dc1.corp.example" {
+		t.Fatalf("servers 往返不一致: %+v", got.Servers)
+	}
+	if len(got.KDCs) != 1 || len(got.NamingContexts) != 1 || got.CredentialID != "" || got.LastTestAt != nil {
+		t.Fatalf("字段往返不一致: %+v", got)
+	}
+	if !got.TLSSkipVerify || !got.AllowPlaintextBind || !got.ReadOnly || got.TLSCAPEM != d.TLSCAPEM || got.Transport != "ldaps" || got.Port != 636 {
+		t.Fatalf("布尔/文本字段不一致: %+v", got)
+	}
+	if err := s.Domains().Create(ctx(), newDomain("lab", "")); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("同名域应 ErrConflict: %v", err)
+	}
+	bad := newDomain("bad", "no-such-credential")
+	if err := s.Domains().Create(ctx(), bad); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("引用不存在的凭据应 ErrConflict: %v", err)
+	}
+	d.Name = "lab2"
+	d.Servers = nil
+	d.UpdatedAt = store.Now()
+	if err := s.Domains().Update(ctx(), d); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.Domains().Get(ctx(), d.ID)
+	if got.Name != "lab2" || got.Servers == nil || len(got.Servers) != 0 {
+		t.Fatalf("更新后 servers 应为空切片而非 nil: %+v", got)
+	}
+	l, err := s.Domains().List(ctx(), store.DefaultProjectID)
+	if err != nil || len(l) != 1 {
+		t.Fatalf("List = %v, %v", l, err)
+	}
+	if _, err := s.Domains().Get(ctx(), "nope"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("Get 不存在: %v", err)
+	}
+	if err := s.Domains().Delete(ctx(), d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Domains().Delete(ctx(), d.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("重复删除: %v", err)
+	}
+}
+
+func testDomainRecordTest(t *testing.T, s store.Store) {
+	d := newDomain("d", "")
+	if err := s.Domains().Create(ctx(), d); err != nil {
+		t.Fatal(err)
+	}
+	at := store.Now()
+	if err := s.Domains().RecordTest(ctx(), d.ID, at, "ok", "", []string{"DC=a", "CN=Configuration,DC=a"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.Domains().Get(ctx(), d.ID)
+	if got.LastTestAt == nil || !got.LastTestAt.Equal(at) || got.LastTestStatus != "ok" || len(got.NamingContexts) != 2 {
+		t.Fatalf("RecordTest 未生效: %+v", got)
+	}
+	if err := s.Domains().RecordTest(ctx(), "nope", at, "ok", "", nil); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("RecordTest 不存在: %v", err)
+	}
+}
+
+func testTx(t *testing.T, s store.Store) {
+	boom := errors.New("boom")
+	err := s.InTx(ctx(), func(tx store.Store) error {
+		if err := tx.Settings().Set(ctx(), "a", json.RawMessage(`1`)); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("应透传 fn 的错误: %v", err)
+	}
+	if _, err := s.Settings().Get(ctx(), "a"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("回滚后不应有数据: %v", err)
+	}
+	if err := s.InTx(ctx(), func(tx store.Store) error {
+		return tx.Settings().Set(ctx(), "a", json.RawMessage(`1`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.Settings().Get(ctx(), "a"); err != nil || string(v) != "1" {
+		t.Fatalf("提交后应可见: %s %v", v, err)
+	}
+}
+
+// build 返回一个 AppendChained 的 build 函数：只负责填充 Seq/PrevHash/Hash（套件不关心哈希算法，只要求链字段被原样持久化）。
+func build(base store.AuditRecord) func(prev *store.AuditRecord) (store.AuditRecord, error) {
+	return func(prev *store.AuditRecord) (store.AuditRecord, error) {
+		r := base
+		r.ID = store.NewID()
+		r.Seq = 1
+		r.PrevHash = ""
+		if prev != nil {
+			r.Seq = prev.Seq + 1
+			r.PrevHash = prev.Hash
+		}
+		r.Hash = fmt.Sprintf("h%d(%s)", r.Seq, r.PrevHash)
+		return r, nil
+	}
+}
+
+func rec(actor, action, result, domain string) store.AuditRecord {
+	return store.AuditRecord{
+		RequestID: store.NewID(), Phase: store.PhaseDecision, TS: store.Now(), Actor: actor, ProjectID: store.DefaultProjectID,
+		Action: action, TargetType: "domain", TargetID: domain, DomainID: "", Result: result, Risk: "low", Detail: json.RawMessage(`{"k":"v"}`),
+	}
+}
+
+func testAudit(t *testing.T, s store.Store) {
+	var prev store.AuditRecord
+	for i := 0; i < 5; i++ {
+		actor := "local:op"
+		if i%2 == 1 {
+			actor = "system"
+		}
+		r, err := s.Audit().AppendChained(ctx(), build(rec(actor, fmt.Sprintf("a.%d", i), "ok", "")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Seq != int64(i+1) || (i > 0 && r.PrevHash != prev.Hash) {
+			t.Fatalf("链字段不对: %+v prev=%+v", r, prev)
+		}
+		prev = r
+	}
+	var seqs []int64
+	if err := s.Audit().Scan(ctx(), func(r store.AuditRecord) error { seqs = append(seqs, r.Seq); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(seqs) != "[1 2 3 4 5]" {
+		t.Fatalf("Scan 应按 Seq 升序: %v", seqs)
+	}
+	recs, total, err := s.Audit().List(ctx(), store.AuditFilter{}, store.Page{Limit: 2})
+	if err != nil || total != 5 || len(recs) != 2 || recs[0].Seq != 5 {
+		t.Fatalf("List 第一页: %v total=%d err=%v", recs, total, err)
+	}
+	recs, _, _ = s.Audit().List(ctx(), store.AuditFilter{}, store.Page{Limit: 2, Offset: 4})
+	if len(recs) != 1 || recs[0].Seq != 1 {
+		t.Fatalf("List 末页: %v", recs)
+	}
+	recs, total, _ = s.Audit().List(ctx(), store.AuditFilter{Actor: "system"}, store.Page{})
+	if total != 2 || len(recs) != 2 {
+		t.Fatalf("按 Actor 过滤: %d %v", total, recs)
+	}
+	recs, total, _ = s.Audit().List(ctx(), store.AuditFilter{Action: "a.3"}, store.Page{})
+	if total != 1 || recs[0].Action != "a.3" {
+		t.Fatalf("按 Action 过滤: %d", total)
+	}
+	got, _, _ := s.Audit().List(ctx(), store.AuditFilter{Since: time.Now().Add(time.Hour)}, store.Page{})
+	if len(got) != 0 {
+		t.Fatalf("Since 过滤: %v", got)
+	}
+	if string(recs[0].Detail) != `{"k":"v"}` {
+		t.Fatalf("detail 往返不一致: %s", recs[0].Detail)
+	}
+	boom := errors.New("stop")
+	if err := s.Audit().Scan(ctx(), func(store.AuditRecord) error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("Scan 应中止并透传错误: %v", err)
+	}
+}
+
+func testAuditConcurrent(t *testing.T, s store.Store) {
+	const n = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := s.Audit().AppendChained(ctx(), build(rec("system", fmt.Sprintf("c.%d", i), "ok", "")))
+			errs <- err
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("并发追加失败: %v", err)
+		}
+	}
+	var prev *store.AuditRecord
+	count := 0
+	if err := s.Audit().Scan(ctx(), func(r store.AuditRecord) error {
+		count++
+		want := int64(1)
+		wantPrev := ""
+		if prev != nil {
+			want, wantPrev = prev.Seq+1, prev.Hash
+		}
+		if r.Seq != want || r.PrevHash != wantPrev {
+			return fmt.Errorf("链在 seq=%d 处分叉: prev_hash=%q 期望 %q", r.Seq, r.PrevHash, wantPrev)
+		}
+		c := r
+		prev = &c
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if count != n {
+		t.Fatalf("记录数 %d != %d", count, n)
+	}
+}
+
+func testAuditAppendOnly(t *testing.T, s store.Store) {
+	r, err := s.Audit().AppendChained(ctx(), build(rec("system", "x", "ok", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 仓储接口本身没有 Update/Delete；实现还应在存储层拒绝（SQLite 用触发器）。这里只验证接口形状不提供改删。
+	if _, ok := s.Audit().(interface {
+		Delete(context.Context, string) error
+	}); ok {
+		t.Fatalf("AuditRepo 不应提供 Delete: %s", r.ID)
+	}
+}
