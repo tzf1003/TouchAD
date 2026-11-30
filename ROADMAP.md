@@ -6,11 +6,11 @@
 
 - 真实协议连接；不得用 Mock 数据冒充真实结果（fake 仅用于 `_test.go`）。
 - `go vet`、`go test`、前端 lint/typecheck/build 在 Windows 与 macOS CI 上全绿。
-- 涉及协议的模块必须有对隔离 AD 实验环境（或对应协议靶机）的**真实集成测试**，并在 PR 中贴出实测命令与输出摘要；无法实测的部分在 PR 里明说。
+- 涉及协议的模块必须有对隔离 AD 实验环境（或对应协议靶机）的**真实集成测试**，并在 PR 中贴出实测命令与输出摘要；无法实测的部分在 PR 里明说。测试环境的分工见 ARCHITECTURE §11.2：Samba AD 容器（CI，LDAP/目录类）、CI `windows-latest` 本机（每个 PR，非域的 Windows 远程管理）、本机 Windows 域实验环境（按需，域相关端到端）。
 - 所有写操作与远程操作经 Guard 并写审计；凭据不明文入库、不进日志。
 - 文档同步更新（README、ARCHITECTURE、IPC 接口清单、HANDOFF）。
 
-依赖关系：Phase 按顺序推进；Phase 3 的 spike（#23）与 Windows 测试环境可以在 Phase 2 期间提前启动，因为它决定 Phase 3–6 的可测性。
+依赖关系：Phase 按顺序推进；Phase 3 开头的 Windows 测试环境（#51 本机域实验环境、#23 spike 与 CI Windows 本机靶机）可以在 Phase 2 期间提前启动，因为它决定 Phase 3–6 的可测性。
 
 ---
 
@@ -76,7 +76,8 @@
 
 | Issue | 内容 |
 |---|---|
-| #23 | P3-1 Spike：WinRM/PSRP 选型与 Windows 测试环境落地（可提前启动） |
+| #51 | P3-0 本机 Windows 域实验环境：评估版 ISO + KVM 一键搭建/销毁（域控 + 成员机）（可提前启动） |
+| #23 | P3-1 Spike：WinRM/PSRP 选型与 CI Windows 本机靶机（可提前启动） |
 | #24 | P3-2 资产台账：数据模型、LDAP 同步、标签/备注/收藏、导入导出 |
 | #25 | P3-3 在线探测与远程管理服务状态 |
 | #26 | P3-4 设备授权清单与范围检查 |
@@ -89,7 +90,8 @@
 
 1. 台账能与 Samba AD 的计算机对象同步，并显示真实探测得到的在线/离线与远程管理服务状态，二者分开展示。
 2. 未授权设备无法发起任何远程连接（Guard 拒绝并审计）。
-3. 对至少一台真实 Windows（WinRM）和一台 SSH 主机完成交互式终端与命令执行实测。
+3. 对真实 Windows（WinRM）和 SSH 主机完成交互式终端与命令执行实测：非域场景在 CI `windows-latest` 本机每个 PR 自动跑；域账号场景在本机 Windows 域实验环境（#51）跑通并贴输出。
+4. 本机 Windows 域实验环境可一键搭建/销毁，CI 有 Windows 靶机 job。
 4. 连接状态机（连接中/已连接/重连/断开/认证失败）在 UI 正确呈现。
 
 ## Phase 4：文件/进程/服务/事件日志
@@ -148,6 +150,12 @@
 
 ---
 
+## 已决定的事项
+
+| 事项 | 决定 | 落地 |
+|---|---|---|
+| Windows 测试环境（2026-11-30） | 「CI `windows-latest` 本机 + 本机评估版虚拟机」结合：CI 本机覆盖非域的 WinRM/PSRP/SMB/进程/服务/事件日志/网络/磁盘；本机用评估版 ISO 脚本搭建 Windows Server Core 域控 + 1 台成员机覆盖加域、Kerberos、GPO、ACL；Samba 容器继续用于 CI 的 LDAP/目录类测试 | ARCHITECTURE §11.2；#51、#23 |
+
 ## 需要负责人决定的事项
 
 详见 ARCHITECTURE §14。按紧迫程度：
@@ -155,7 +163,6 @@
 | 事项 | 最晚需要的时间 | 建议 |
 |---|---|---|
 | 开源许可证 | Phase 1 首个代码 PR 合并前 | Apache-2.0 |
-| Windows 测试环境来源 | Phase 3 开始前（#23） | CI `windows-latest` 本机 WinRM + 负责人提供的 Windows Server 域虚拟机 |
 | PSRP 是否必须完整实现 | #23 spike 结论出来后 | 先看 spike 结论 |
 | 本地多操作者与双人审批是否需要 | Phase 5 开始前（#39） | 先做单操作者 + 可选应用锁，保留多操作者数据模型 |
 | PostgreSQL 是否实际实现 | Phase 5（#43） | 按需求实现，可延后 |

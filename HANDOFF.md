@@ -16,7 +16,7 @@ Phase 0（立项）。仓库只有文档，尚无代码。
 ## 已完成
 
 - 标签体系：`状态/*`、`执行/claude`、`Phase/1`–`Phase/6`、`模块/*`。
-- Issue：立项 #1；Phase 1 #2–#13；UI 设计 #14；Phase 2 #15–#22；Phase 3 #23–#30；Phase 4 #31–#35；Phase 5 #36–#43；Phase 6 #44–#49。清单与分组见 ROADMAP.md。
+- Issue：立项 #1；Phase 1 #2–#13；UI 设计 #14；Phase 2 #15–#22；Phase 3 #23–#30、#51；Phase 4 #31–#35；Phase 5 #36–#43；Phase 6 #44–#49。清单与分组见 ROADMAP.md。
 - GitHub Project「TouchAD」：<https://github.com/users/tzf1003/projects/3>（看板按状态分列，另有 `Phase` 字段；全部 issue 已加入）。目前为私有可见性，是否公开由负责人决定。
 - 技术验证（未入库，结论已写入 ARCHITECTURE §2.2、§6.2）：
   - MyGo v0.10.0 下 `cmd/touchad` + `frontend/` 工作区布局可用；`mygo generate` 写出 `frontend/src/mygo.ts`；Linux 上可交叉构建 Windows exe 与 macOS app。
@@ -26,12 +26,15 @@ Phase 0（立项）。仓库只有文档，尚无代码。
 
 1. PR #50 交叉评审并合并（由协调者安排；评审须注明被评审的 head SHA）。
 2. 合并后启动 Phase 1，建议按 ROADMAP 的 A → B → C 三个 PR 分组推进；第一个是 #2 + #3 + #12。
-3. #23（WinRM/PSRP spike 与 Windows 测试环境）可在 Phase 2 期间提前启动。
+3. #51（本机 Windows 域实验环境）与 #23（WinRM/PSRP spike + CI Windows 本机靶机）可在 Phase 2 期间提前启动。
+
+## 已决定
+
+- Windows 测试环境（2026-11-30）：CI `windows-latest` 本机 + 本机评估版虚拟机（Windows Server Core 域控 + 1 台成员机）结合，Samba 容器继续用于 LDAP/目录类测试。见 ARCHITECTURE §11.2，落地在 #51、#23。
 
 ## 需要负责人决定（详见 ARCHITECTURE §14、ROADMAP 末尾）
 
 - 开源许可证（建议 Apache-2.0）——Phase 1 首个代码 PR 合并前。
-- Windows 测试环境来源——Phase 3 开始前。
 - PSRP 是否必须完整实现——#23 spike 之后。
 - 是否需要本地多操作者与双人审批——Phase 5 开始前。
 - PostgreSQL 是否实际实现——Phase 5。

@@ -37,7 +37,7 @@ TouchAD 是一个开源、现代化、面向**授权网络安全演练及企业�
 | MCP | 官方 `modelcontextprotocol/go-sdk`（P6 复评 `mark3labs/mcp-go`） | MIT | |
 | 钥匙串 | `mygo.Secrets`（macOS Keychain / Windows Credential Manager） | — | 经 `secret.KeyStore` 接口隔离 |
 | 打包 | `mygo build`：macOS `.app`/`.dmg`，Windows NSIS 安装包 | — | 见 §12 |
-| 集成测试环境 | Docker Compose + Samba AD DC | — | 仅测试用，不属于应用本体 |
+| 集成测试环境 | Docker Compose + Samba AD DC；CI `windows-latest` 本机；本机评估版 Windows 域虚拟机 | — | 仅测试用，不属于应用本体，分工见 §11.2 |
 
 新增第三方依赖须在 PR 中说明理由与许可证（见 AGENTS.md）。仓库自身的开源许可证尚未确定，见 §14。
 
@@ -193,7 +193,8 @@ TouchAD/
 │   └── src/mygo.ts              # mygo generate 生成并提交
 ├── resources/                   # 图标等打包资源
 ├── deploy/
-│   └── samba-ad/                # 隔离 AD 实验环境（docker compose）
+│   ├── samba-ad/                # 隔离 AD 实验环境（docker compose）
+│   └── windows-lab/             # 本机 Windows 域实验环境脚本（QEMU/KVM，P3，#51）
 ├── docs/
 │   ├── design/                  # 设计系统与高保真稿（UI 设计线程维护，#14）
 │   ├── ipc.md                   # IPC 接口清单（P1 起）
@@ -443,7 +444,8 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 单元测试 | 针对接口：fake `ldapx.Conn`/`KeyStore`/时钟只出现在 `_test.go`；表驱动；覆盖加解密、迁移器、仓储、诊断阶段、脱敏、Guard | `go test ./...`（Windows/macOS/Linux CI） |
 | 仓储测试 | 对真实 SQLite（临时文件）跑接口一致性测试套件，P5 对 PostgreSQL 复用 | 同上 |
 | 集成测试 | **真实协议**连接隔离的 Samba AD DC（`-tags integration`）：LDAP/LDAPS/StartTLS/GC、简单绑定、Kerberos、RootDSE 识别、各阶段错误（错误密码、未知主机、端口关闭、证书不受信、KDC 不可达、要求签名） | ubuntu runner + docker compose |
-| Windows 协议集成 | WinRM/PSRP、事件日志、SMB 对真实 Windows 靶机（来源待定，§14） | P3 起 |
+| Windows 协议集成（非域） | **真实协议**连接 runner 本机：WinRM/PSRP、OpenSSH、SMB、进程、服务、事件日志、网络、磁盘（`-tags winhost`，§11.2） | `windows-latest` runner，每个 PR，P3 起 |
+| Windows 域端到端 | 真实 Windows 域（域控 + 成员机）：加域、Kerberos（含到 WinRM 与 LDAP channel binding）、GPO/SYSVOL、ACL（`-tags winlab`，§11.2） | 开发者本机实验环境，按需运行并在 PR 贴输出，P3 起 |
 | 前端 | `tsc --noEmit`、ESLint、Vitest（组件与纯函数）、`vite build` | CI |
 | 应用构建 | `mygo build` 产出 Windows 安装包与 macOS app/dmg 作为 CI 产物 | ubuntu / windows-latest / macos-latest |
 | 冒烟 | 在桌面 runner 上启动应用确认窗口创建不崩溃（尽力而为；窗口级自动化可用 `Page.Eval` 评估） | CI |
@@ -455,7 +457,21 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 - 自签 CA 由容器生成并导出，测试覆盖「导入 CA」与「跳过校验」两条路径。
 - 提供严格/宽松两种 LDAP 签名配置（§6.2）。
 - 定位：开发者与 CI 的**隔离靶场**；不连接真实企业域；脚本与文档明确标注用途，防止被误指向生产环境。
-- Samba 不提供 WinRM/PSRP/Windows 事件日志：Phase 3–6 需要 Windows 测试环境，见 §14。
+- Samba 不提供 WinRM/PSRP/Windows 事件日志：Phase 3–6 的 Windows 侧测试由 §11.2 的两套环境承担；Samba 容器继续负责 CI 中的 LDAP/目录类集成测试。
+
+### 11.2 Windows 测试环境
+
+负责人已决定（2026-11-30）采用「CI Windows runner + 本机评估版虚拟机」两者结合，与 Samba 容器分工如下：
+
+| 环境 | 覆盖 | 运行方式 | 限制 |
+|---|---|---|---|
+| Samba AD 容器（`deploy/samba-ad`，#11 #22） | LDAP/LDAPS/StartTLS/GC、Kerberos 绑定、目录读写、LDIF、信任/ACL/GPO 的 LDAP 元数据 | ubuntu runner，每个 PR（`-tags integration`） | 不是 Windows：无 WinRM/PSRP/事件日志/Windows 服务 |
+| CI Windows 本机（`windows-latest`，#23 起） | 在 job 内启用 WinRM 与 OpenSSH Server，对 `localhost` 做 WinRM/PSRP/SMB/进程/服务/事件日志/网络/磁盘的真实集成测试 | windows runner，每个 PR（`-tags winhost`）；公开仓库免费 | runner 不能重启，故不在其上建域控；不是域成员，覆盖不到 Kerberos、GPO、域账号授权 |
+| 本机 Windows 域实验环境（`deploy/windows-lab`，#51） | Windows Server Core 域控 + 1 台成员机：加域、Kerberos（到 LDAP 与 WinRM）、LDAP channel binding（#21）、GPO/SYSVOL、ACL，以及发布前的端到端场景（#48） | 开发者本机脚本一键搭建/销毁（QEMU/KVM，libvirt 或 Vagrant），按需启停；`-tags winlab`，结果贴在 PR | 不进 CI；宿主内存紧（8 核 / 13 GB），两台虚拟机不常驻；评估版有期限 |
+
+- 本机实验环境使用微软官方免费评估版 ISO（Windows Server 180 天、Windows 11 Enterprise 90 天），由使用者自行获取；ISO、磁盘镜像、产品密钥不入库，到期用脚本重建。
+- 虚拟机只接入仅宿主可达的隔离网络；测试账号口令是公开的测试口令，只用于该环境。
+- 用例归属原则：能在 CI Windows 本机验证的一律放 `winhost`（每个 PR 自动跑）；只有依赖域的用例才放 `winlab`，并在 PR 中贴出运行输出。`winlab` 用例没有运行就合并的，必须在 PR 里明说。
 
 ## 12. 构建、打包与发布
 
@@ -551,20 +567,20 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 协议库选型（LDAP/Kerberos/WinRM/SSH/SMB） | §2、`protocol/*` | 1–4 | #7 #8 #23 #27 #28 #32 |
 | MCP SDK | `mcpserver` | 6 | #44 |
 | 主密钥在系统钥匙串；禁止明文进库/日志 | `secret`、`redact` | 1 | #5 #6 |
-| Docker Compose 仅用于隔离 AD 实验环境 | `deploy/samba-ad` | 1；2 | #11 #22 |
+| Docker Compose 仅用于隔离 AD 实验环境 | `deploy/samba-ad`（Windows 侧测试环境见 §11.2，不使用 Docker） | 1；2；3 | #11 #22 #51 |
 | 打包：Windows 安装包、macOS app/dmg | `mygo build`、CI | 1；6 | #12 #49 |
 | 「API 文档」= IPC 服务/方法清单 + MCP 工具清单 | `docs/ipc.md`、`docs/mcp-tools.md` | 1；6 | #13 #47 |
 | 真实协议连接，不得 Mock | 全部（AGENTS.md 工程约定） | 全部 | — |
 | 协议层独立接口 | §6 | 1 起 | #7 |
 | 统一错误处理与连接状态管理 | §7.2、§3.3 | 1；2 | #9 #15 |
-| 单元测试 + 隔离 AD 集成测试；每个模块实测 | §11、ROADMAP 通用门槛 | 全部 | #11 #22 #35 #48 |
+| 单元测试 + 隔离 AD 集成测试；每个模块实测 | §11、ROADMAP 通用门槛 | 全部 | #11 #22 #23 #51 #35 #48 |
 | 详细 README 与架构文档；GitHub Issues 管理 | 文档、issue、Project | 0；1；6 | #1 #13 #49 |
 
 ## 14. 风险与待决事项
 
 | 项 | 说明 | 处理 / 需要的决定 |
 |---|---|---|
-| Windows 测试环境（P3–P6） | Samba 不提供 WinRM/PSRP/事件日志/Windows 服务 | **需负责人决定**来源。建议：CI 用 `windows-latest` runner 的本机 WinRM 覆盖非域场景；域场景（Kerberos 到 WinRM、真实 DC）用负责人提供的 Windows Server 虚拟机（1 台 DC + 1 台成员机）。在 #23 落地 |
+| Windows 域用例不在 CI 里 | 方案已定（§11.2）：非域用例在 CI `windows-latest` 本机每个 PR 跑；域用例只能在本机实验环境（#51）手动跑，存在漏跑与评估版到期的风险 | PR 必须贴 `winlab` 输出或明说未跑；每个 Phase 收口（#35 #48）在本机实验环境全量跑一遍；到期用脚本重建 |
 | PSRP 方案 | Go 生态缺乏成熟完整的 PSRP 库 | #23 spike 后给出三选一建议（§6.3），**需负责人确认**是否必须实现完整 PSRP |
 | Kerberos 明文 389 与 channel binding | go-ldap 不支持 SASL 安全层与 CBT（§6.2） | P1 限定 Kerberos 走 TLS；#21 评估补齐 |
 | 开源许可证 | 仓库尚无 LICENSE | **需负责人决定**（建议 Apache-2.0：含专利授权，与依赖许可证兼容） |
