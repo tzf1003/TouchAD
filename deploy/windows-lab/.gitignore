@@ -1,0 +1,8 @@
+# 实验环境的一切产物都不入库：ISO、磁盘镜像、口令、SSH 密钥、串口日志
+.work/
+*.iso
+*.qcow2
+*.msi
+*.log
+creds.env
+id_ed25519*

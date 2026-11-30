@@ -1,0 +1,438 @@
+#!/usr/bin/env bash
+# TouchAD 本机 Windows 域实验环境（#51）：Windows Server 2022 评估版 域控 + 成员机，QEMU/KVM + libvirt。
+#
+# 仅用于隔离实验环境。虚拟机只接入仅宿主可达的 libvirt 隔离网络（无网关、不桥接、不做 NAT），不改宿主 DNS。
+# ISO、磁盘镜像、口令、SSH 密钥都在 $WINLAB_HOME（默认 ~/.local/share/touchad-winlab），不进仓库。
+# 用法见 README.md；`./winlab.sh help` 列出全部命令。
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+WINLAB_HOME=${WINLAB_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/touchad-winlab}
+URI=${WINLAB_LIBVIRT_URI:-qemu:///system}
+
+# ---- 拓扑（改动需同步 README 与 winlab 集成测试的环境变量） -------------------------------------
+NET_NAME=touchad-winlab
+NET_BRIDGE=virbr-winlab
+NET_GW=192.168.77.1         # 宿主在隔离网络里的地址；虚拟机的默认网关为空
+NET_PREFIX=24
+DOMAIN=win.touchad.test
+REALM=WIN.TOUCHAD.TEST
+NETBIOS=WINLAB
+BASE_DN=DC=win,DC=touchad,DC=test
+DC_VM=winlab-dc;     DC_HOST=WLDC1; DC_IP=192.168.77.10
+MEMBER_VM=winlab-ws; MEMBER_HOST=WLWS1; MEMBER_IP=192.168.77.20
+DC_MEM_MB=${WINLAB_DC_MEM_MB:-2048}
+MEMBER_MEM_MB=${WINLAB_MEMBER_MEM_MB:-1536}
+VM_CPUS=${WINLAB_VCPUS:-2}
+DISK_GB=${WINLAB_DISK_GB:-40}
+MEM_CAP_MB=4096             # 两台虚拟机合计内存上限（宿主 13 GB，其余留给开发机自己）
+SNAPSHOT=clean
+
+# ---- 评估版 ISO 与 OpenSSH（版本与校验和钉死在这里；微软会不定期重发 ISO，校验和变了就拒绝使用） ------
+# Windows Server 2022 评估版（英文，180 天，build 20348.169，微软评估中心 2021-08 发布的 ISO；实测 SHA-256 与社区公布值一致）。
+IMAGE_NAME='Windows Server 2022 SERVERSTANDARDCORE'   # 按名称选映像（install.wim 里 1=Standard Core、2=Standard 桌面体验、3/4=Datacenter），避免下标漂移官方入口：https://www.microsoft.com/evalcenter/evaluate-windows-server-2022
+ISO_SERVER_URL='https://go.microsoft.com/fwlink/p/?LinkID=2195280&clcid=0x409&culture=en-us&country=US'
+ISO_SERVER_SHA256=${WINLAB_ISO_SHA256:-3e4fa6d8507b554856fc9ca6079cc402df11a8b79344871669f0251535255325}
+ISO_SERVER_FILE=server2022-eval-x64-en-us.iso
+SSH_MSI_URL=https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64-v10.0.0.0.msi
+SSH_MSI_SHA256=ddec9c53864280759cf9f74791cefd387100e3946aa849a1c138a4ed1b96b7d9
+SSH_MSI_FILE=OpenSSH-Win64-v10.0.0.0.msi
+
+D_ISO=$WINLAB_HOME/iso; D_DISK=$WINLAB_HOME/disks; D_CFG=$WINLAB_HOME/cfg; D_LOG=$WINLAB_HOME/logs
+D_SEC=$WINLAB_HOME/secrets; D_OUT=$WINLAB_HOME/out
+CREDS=$D_SEC/creds.env; SSH_KEY=$D_SEC/id_ed25519; KNOWN=$D_SEC/known_hosts
+
+say()  { printf '\033[1;34m[winlab]\033[0m %s\n' "$*" >&2; }
+warn() { printf '\033[1;33m[winlab] 警告：\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m[winlab] 错误：\033[0m %s\n' "$*" >&2; exit 1; }
+V()    { virsh -c "$URI" "$@"; }
+now()  { date +%s; }
+# 注意：pipefail 下 `cmd | grep -q` 会因 grep 提前退出触发 SIGPIPE 而误判，所以先把输出捕获进变量。
+running() { local st; st=$(V domstate "$1" 2>/dev/null) || return 1; [ "$st" = running ]; }
+net_active() { local o; o=$(V net-info "$NET_NAME" 2>/dev/null) || return 1; [[ $o == *"Active:"*yes* ]]; }
+fmt()  { printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); }
+
+# ---- 环境检查 -----------------------------------------------------------------------------------
+preflight() {
+  local miss=()
+  for c in virsh qemu-img genisoimage curl sha256sum ssh ssh-keygen openssl; do command -v "$c" >/dev/null || miss+=("$c"); done
+  [ ${#miss[@]} -eq 0 ] || die "缺少命令：${miss[*]}。先运行 ./winlab.sh setup-host"
+  [ -r /dev/kvm ] && [ -w /dev/kvm ] || die "/dev/kvm 不可读写：需要 KVM，且当前用户在 kvm 组或有 ACL"
+  V uri >/dev/null 2>&1 || die "连不上 libvirt（$URI）：当前用户需要在 libvirt 组（加组后重新登录），见 ./winlab.sh setup-host"
+  [ -x /usr/bin/qemu-system-x86_64 ] || die "缺少 qemu-system-x86_64"
+  local need=$((${1:-$MEM_CAP_MB}))
+  [ "$need" -le "$MEM_CAP_MB" ] || die "两台虚拟机合计内存 ${need} MB 超过上限 ${MEM_CAP_MB} MB（宿主 13 GB，见 README 资源约束）"
+  local avail; avail=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+  if [ "$avail" -lt "$need" ] && [ "${WINLAB_FORCE:-0}" != 1 ]; then
+    die "宿主可用内存 ${avail} MB < 需要的 ${need} MB。先关掉别的负载，或设 WINLAB_FORCE=1 硬上（会换页，很慢，可能拖垮宿主）"
+  fi
+  local free; free=$(df -Pm "$WINLAB_HOME" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)
+  [ "${free:-0}" -gt 40000 ] || warn "$WINLAB_HOME 所在分区可用空间 ${free:-?} MB，建议 ≥ 40 GB（ISO 5 GB + 两块磁盘）"
+}
+
+ensure_dirs() {
+  mkdir -p "$D_ISO" "$D_DISK" "$D_CFG" "$D_LOG" "$D_SEC" "$D_OUT"
+  # setup-host 给 $WINLAB_HOME 设了 libvirt-qemu 的默认 ACL；口令与私钥不能继承它（ssh 会因 mask 位拒绝私钥）。
+  setfacl -R -b "$D_SEC" 2>/dev/null || true
+  chmod 700 "$D_SEC"; chmod 600 "$D_SEC"/* 2>/dev/null || true
+}
+
+# libvirt-qemu 需要能进入 $HOME 并读写工作目录（见 README「宿主准备」）。
+check_acl() {
+  if command -v getfacl >/dev/null && ! grep -q 'user:libvirt-qemu' <(getfacl -p "$WINLAB_HOME" 2>/dev/null); then
+    die "libvirt-qemu 不能访问 $WINLAB_HOME：运行 ./winlab.sh setup-host（会用 setfacl 授权，不改 chmod）"
+  fi
+}
+
+gen_pw() { printf 'Wl-%s-9aZ!' "$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)"; }
+
+ensure_secrets() {
+  if [ ! -f "$CREDS" ]; then
+    ( umask 077
+      { echo "ADMIN_PASSWORD='$(gen_pw)'"
+        echo "DSRM_PASSWORD='$(gen_pw)'"
+        echo "USER_PASSWORD='$(gen_pw)'"; } > "$CREDS" )
+    say "已在本机生成随机口令：$CREDS（0600，不入库）"
+  fi
+  [ -f "$SSH_KEY" ] || ssh-keygen -q -t ed25519 -N '' -C 'touchad-winlab' -f "$SSH_KEY"
+  # shellcheck disable=SC1090
+  . "$CREDS"
+}
+
+# ---- ISO ---------------------------------------------------------------------------------------
+verify_sha() { # file expected
+  # 5 GB 的 ISO 每次 up 都重算要好几分钟：校验通过后记下「大小:修改时间:哈希」，没变就不重算。
+  local stamp="$1.verified" key; key="$(stat -L -c '%s:%Y' "$1" 2>/dev/null):$(echo "$2" | tr 'A-F' 'a-f')"
+  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$key" ]; then return 0; fi
+  local got; got=$(sha256sum "$1" | awk '{print tolower($1)}')
+  [ "$got" = "$(echo "$2" | tr 'A-F' 'a-f')" ] || die "$1 的 SHA-256 不符：期望 $2，实际 $got。拒绝使用。若微软已重发 ISO，核对评估中心页面的校验和后用 WINLAB_ISO_SHA256=<新值> 覆盖。"
+  echo "$key" > "$stamp"
+}
+
+cmd_fetch() {
+  ensure_dirs
+  local iso=$D_ISO/$ISO_SERVER_FILE
+  if [ -n "${WINLAB_ISO:-}" ]; then
+    [ -f "$WINLAB_ISO" ] || die "WINLAB_ISO 指向的文件不存在：$WINLAB_ISO"
+    say "校验本地 ISO：$WINLAB_ISO"; verify_sha "$WINLAB_ISO" "$ISO_SERVER_SHA256"
+    ln -sfn "$(readlink -f "$WINLAB_ISO")" "$iso"
+  elif [ -e "$iso" ]; then
+    say "ISO 已就绪：$iso（校验 SHA-256…）"; verify_sha "$iso" "$ISO_SERVER_SHA256"
+  else
+    say "下载 Windows Server 2022 评估版 ISO（约 5 GB，可断点续传）…"
+    say "使用即表示你接受微软评估版许可条款：https://www.microsoft.com/evalcenter/"
+    curl -L -C - --retry 5 --fail -o "$iso.part" "$ISO_SERVER_URL"
+    verify_sha "$iso.part" "$ISO_SERVER_SHA256"; mv "$iso.part" "$iso"
+  fi
+  local msi=$D_ISO/$SSH_MSI_FILE
+  if [ ! -f "$msi" ]; then
+    say "下载 Win32-OpenSSH MSI（用于宿主→虚拟机的公钥 SSH 通道）…"
+    curl -L --retry 3 --fail -o "$msi.part" "$SSH_MSI_URL"; verify_sha "$msi.part" "$SSH_MSI_SHA256"; mv "$msi.part" "$msi"
+  else verify_sha "$msi" "$SSH_MSI_SHA256"; fi
+}
+
+# ---- libvirt 对象 -------------------------------------------------------------------------------
+ensure_network() {
+  if ! V net-info "$NET_NAME" >/dev/null 2>&1; then
+    # 有 <ip> 但没有 <forward> 与 <dhcp>：隔离网络，宿主有地址，虚拟机之间与宿主互通，其余哪里都去不了。
+    local x; x=$(mktemp)
+    cat > "$x" <<EOF
+<network>
+  <name>$NET_NAME</name>
+  <bridge name='$NET_BRIDGE' stp='off' delay='0'/>
+  <ip address='$NET_GW' prefix='$NET_PREFIX'/>
+</network>
+EOF
+    V net-define "$x" >/dev/null; rm -f "$x"
+  fi
+  net_active || V net-start "$NET_NAME" >/dev/null
+  V net-autostart --disable "$NET_NAME" >/dev/null 2>&1 || true
+}
+
+domain_xml() { # name mem_mb disk cfgiso serial
+  cat <<EOF
+<domain type='kvm'>
+  <name>$1</name>
+  <memory unit='MiB'>$2</memory>
+  <currentMemory unit='MiB'>$2</currentMemory>
+  <vcpu>$VM_CPUS</vcpu>
+  <os><type arch='x86_64' machine='q35'>hvm</type><boot dev='hd'/><boot dev='cdrom'/></os>
+  <features><acpi/><apic/><hyperv><relaxed state='on'/><vapic state='on'/><spinlocks state='on' retries='8191'/></hyperv></features>
+  <cpu mode='host-passthrough'/>
+  <clock offset='utc'><timer name='hypervclock' present='yes'/><timer name='rtc' tickpolicy='catchup'/><timer name='hpet' present='no'/></clock>
+  <on_poweroff>destroy</on_poweroff><on_reboot>restart</on_reboot><on_crash>destroy</on_crash>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type='file' device='disk'><driver name='qemu' type='qcow2' cache='writeback' discard='unmap'/><source file='$3'/><target dev='sda' bus='sata'/></disk>
+    <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='$D_ISO/$ISO_SERVER_FILE'/><target dev='sdb' bus='sata'/><readonly/></disk>
+    <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='$4'/><target dev='sdc' bus='sata'/><readonly/></disk>
+    <interface type='network'><source network='$NET_NAME'/><model type='e1000e'/></interface>
+    <serial type='file'><source path='$5' append='on'/><target type='isa-serial' port='0'/></serial>
+    <graphics type='vnc' port='-1' autoport='yes' listen='127.0.0.1'><listen type='address' address='127.0.0.1'/></graphics>
+    <video><model type='vga' vram='16384'/></video>
+    <input type='tablet' bus='usb'/>
+    <memballoon model='none'/>
+  </devices>
+</domain>
+EOF
+}
+
+render_cfg() { # role hostname ip dnsserver
+  local role=$1 host=$2 ip=$3 dns=$4 d=$D_CFG/$role
+  rm -rf "$d"; mkdir -p "$d"
+  # PowerShell 5.1 把无 BOM 的文件当 ANSI 读：统一加 UTF-8 BOM，避免注释/字符串里的中文被误解析。
+  for f in bootstrap.ps1 winlab-setup.ps1; do { printf '\xef\xbb\xbf'; cat "$HERE/guest/$f"; } > "$d/$f"; done
+  sed -e "s|@IMAGE_NAME@|$IMAGE_NAME|" -e "s|@HOSTNAME@|$host|" -e "s|@ADMIN_PASSWORD@|$ADMIN_PASSWORD|" \
+    "$HERE/guest/autounattend.xml.tmpl" > "$d/autounattend.xml"
+  cat > "$d/config.json" <<EOF
+{ "role": "$role", "hostname": "$host", "ip": "$ip", "prefix": $NET_PREFIX, "dnsServer": "$dns",
+  "domain": "$DOMAIN", "netbios": "$NETBIOS", "dcIp": "$DC_IP",
+  "adminPassword": "$ADMIN_PASSWORD", "dsrmPassword": "$DSRM_PASSWORD", "userPassword": "$USER_PASSWORD",
+  "sshPublicKey": "$(cat "$SSH_KEY.pub")" }
+EOF
+  cp "$D_ISO/$SSH_MSI_FILE" "$d/"
+  genisoimage -quiet -V WINLAB -J -r -o "$D_CFG/$role.iso" "$d"
+  chmod 640 "$D_CFG/$role.iso"
+}
+
+ssh_() { # role cmd...
+  local ip; case $1 in dc) ip=$DC_IP;; member) ip=$MEMBER_IP;; *) die "角色应为 dc 或 member";; esac; shift
+  ssh -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile="$KNOWN" \
+      -o LogLevel=ERROR -o ConnectTimeout=8 "Administrator@$ip" "$@"
+}
+
+# 等串口里出现 READY；沿途把 WINLAB 进度行转给终端；出现 ERROR 立即失败。
+wait_ready() { # role vm timeout_s
+  local role=$1 vm=$2 limit=$3 log=$D_LOG/$vm.serial.log t0 seen=0 n down=0
+  t0=$(now)
+  while :; do
+    if [ -f "$log" ]; then
+      n=$(wc -l < "$log")
+      if [ "$n" -gt "$seen" ]; then tail -n +"$((seen + 1))" "$log" | tr -d '\r' | grep '^WINLAB ' | sed "s/^WINLAB /  [$role] /" >&2 || true; seen=$n; fi
+      grep -q "WINLAB .*ERROR" "$log" && die "$role 配置失败，见 $log（及虚拟机内 C:\\winlab\\setup.log）"
+      grep -q "WINLAB .*READY role=$role" "$log" && return 0
+    fi
+    # 客机重启时 libvirt 会短暂报告非 running：连续 4 次（约 40 秒）都不在运行才算真的挂了
+    if running "$vm"; then down=0; else down=$((down + 1)); [ "$down" -lt 4 ] || die "$vm 已不在运行（见 $log）"; fi
+    [ $(($(now) - t0)) -lt "$limit" ] || die "$role 超过 $(fmt "$limit") 仍未就绪；VNC：$(V vncdisplay "$vm" 2>/dev/null)"
+    sleep 10
+  done
+}
+
+eject_media() { # vm
+  for dev in sdb sdc; do V change-media "$1" "$dev" --eject --config --live >/dev/null 2>&1 || V change-media "$1" "$dev" --eject --config >/dev/null 2>&1 || true; done
+}
+
+build_vm() { # role vm host ip dns mem
+  local role=$1 vm=$2 host=$3 ip=$4 dns=$5 mem=$6 t0
+  t0=$(now)
+  if V dominfo "$vm" >/dev/null 2>&1; then
+    # 幂等：已存在就不重建；若上次中断在安装途中（串口里还没有 READY），接着等。
+    if ! grep -qs "WINLAB .*READY role=$role" "$D_LOG/$vm.serial.log"; then
+      running "$vm" || V start "$vm" >/dev/null
+      say "$vm 上次未完成，继续等待就绪…"; wait_ready "$role" "$vm" "${WINLAB_BUILD_TIMEOUT:-5400}"; eject_media "$vm"
+    else say "$vm 已存在且就绪，跳过（要重建先 ./winlab.sh down）"; fi
+    return
+  fi
+  local disk=$D_DISK/$vm.qcow2 log=$D_LOG/$vm.serial.log
+  render_cfg "$role" "$host" "$ip" "$dns"
+  qemu-img create -q -f qcow2 "$disk" "${DISK_GB}G"
+  : > "$log"; chmod 666 "$log" 2>/dev/null || true
+  local x; x=$(mktemp); domain_xml "$vm" "$mem" "$disk" "$D_CFG/$role.iso" "$log" > "$x"
+  V define "$x" >/dev/null; rm -f "$x"
+  V start "$vm" >/dev/null
+  say "$vm 已启动（无人值守安装 Windows，约 15–25 分钟）；VNC $(V vncdisplay "$vm" 2>/dev/null)"
+  # 安装光盘的「Press any key to boot from CD」：磁盘为空时持续按回车直到进入安装程序。
+  for _ in $(seq 1 45); do V send-key "$vm" KEY_ENTER >/dev/null 2>&1 || true; sleep 1; done
+  wait_ready "$role" "$vm" "${WINLAB_BUILD_TIMEOUT:-5400}"
+  eject_media "$vm"
+  rm -rf "$D_CFG/$role" "$D_CFG/$role.iso"   # 口令只在配置光盘里，装好就删
+  say "$vm 就绪，用时 $(fmt $(($(now) - t0)))"
+}
+
+fetch_ca() {
+  local b64; b64=$(ssh_ dc '[Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\winlab\ca.cer"))' | tr -d '\r\n')
+  { echo '-----BEGIN CERTIFICATE-----'; echo "$b64" | fold -w64; echo '-----END CERTIFICATE-----'; } > "$D_OUT/ca.pem"
+  say "域控实验 CA（仅公钥）：$D_OUT/ca.pem"
+}
+
+# ---- 命令 ---------------------------------------------------------------------------------------
+cmd_up() {
+  local what=${1:-all} t0; t0=$(now)
+  ensure_dirs; check_acl
+  case $what in all) preflight $((DC_MEM_MB + MEMBER_MEM_MB));; dc) preflight "$DC_MEM_MB";; member) preflight "$MEMBER_MEM_MB";; *) die "up [all|dc|member]";; esac
+  ensure_secrets; cmd_fetch; ensure_network
+  [ "$what" = member ] || build_vm dc "$DC_VM" "$DC_HOST" "$DC_IP" "$DC_IP" "$DC_MEM_MB"
+  [ "$what" = member ] && ! running "$DC_VM" && die "成员机依赖域控：先 ./winlab.sh start 或 up dc"
+  [ "$what" = member ] || fetch_ca
+  [ "$what" = dc ] || build_vm member "$MEMBER_VM" "$MEMBER_HOST" "$MEMBER_IP" "$DC_IP" "$MEMBER_MEM_MB"
+  if [ "$what" = all ]; then
+    say "两台都就绪，开始做干净快照 '$SNAPSHOT'（先优雅关机）…"
+    cmd_snapshot "$SNAPSHOT" --restart
+  fi
+  say "全部完成，总用时 $(fmt $(($(now) - t0)))。运行 ./winlab.sh env 取测试环境变量。"
+}
+
+cmd_down() {
+  say "销毁：虚拟机、磁盘、快照、隔离网络、本机口令与 SSH 密钥（ISO 缓存保留；加 --purge 一并删除）"
+  for vm in "$DC_VM" "$MEMBER_VM"; do
+    if V dominfo "$vm" >/dev/null 2>&1; then
+      V destroy "$vm" >/dev/null 2>&1 || true
+      V undefine "$vm" --snapshots-metadata --nvram >/dev/null 2>&1 || V undefine "$vm" --snapshots-metadata >/dev/null 2>&1 || V undefine "$vm" >/dev/null 2>&1 || true
+    fi
+  done
+  V net-destroy "$NET_NAME" >/dev/null 2>&1 || true; V net-undefine "$NET_NAME" >/dev/null 2>&1 || true
+  rm -rf "$D_DISK" "$D_CFG" "$D_LOG" "$D_SEC" "$D_OUT"
+  [ "${1:-}" = --purge ] && rm -rf "$D_ISO"
+  say "已销毁。"
+}
+
+cmd_status() {
+  for vm in "$DC_VM" "$MEMBER_VM"; do
+    printf '%-12s ' "$vm"; V domstate "$vm" 2>/dev/null || echo "未创建"
+  done
+  V net-info "$NET_NAME" 2>/dev/null | grep -E 'Active|Bridge' | tr '\n' ' ' || true; echo
+  for vm in "$DC_VM" "$MEMBER_VM"; do V snapshot-list "$vm" --name 2>/dev/null | sed "s/^/  快照($vm): /" | grep -v ': $' || true; done
+  echo "内存预算：DC ${DC_MEM_MB} MB + 成员机 ${MEMBER_MEM_MB} MB（上限 ${MEM_CAP_MB} MB）；宿主可用 $(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo) MB"
+}
+
+wait_down() { # vm
+  local t0; t0=$(now)
+  while running "$1"; do
+    [ $(($(now) - t0)) -lt 180 ] || { warn "$1 优雅关机超时，强制断电"; V destroy "$1" >/dev/null; break; }
+    sleep 3
+  done
+}
+
+cmd_stop() {
+  for vm in "$MEMBER_VM" "$DC_VM"; do running "$vm" && V shutdown "$vm" >/dev/null || true; done
+  for vm in "$MEMBER_VM" "$DC_VM"; do wait_down "$vm"; done
+  say "已关机。"
+}
+
+cmd_start() {
+  ensure_dirs; check_acl; preflight $((DC_MEM_MB + MEMBER_MEM_MB)); ensure_network
+  local t0; t0=$(now)
+  running "$DC_VM" || V start "$DC_VM" >/dev/null
+  until nc -z -w2 "$DC_IP" 636 2>/dev/null && nc -z -w2 "$DC_IP" 88 2>/dev/null; do [ $(($(now) - t0)) -lt 600 ] || die "域控 10 分钟内没起来"; sleep 3; done
+  say "域控 LDAPS 可达（$(fmt $(($(now) - t0)))）"
+  if [ "${1:-}" != --dc-only ]; then
+    running "$MEMBER_VM" || V start "$MEMBER_VM" >/dev/null
+    until nc -z -w2 "$MEMBER_IP" 5985 2>/dev/null; do [ $(($(now) - t0)) -lt 900 ] || die "成员机 15 分钟内没起来"; sleep 3; done
+    say "成员机 WinRM 可达（累计 $(fmt $(($(now) - t0)))）"
+  fi
+}
+
+cmd_snapshot() {
+  local name=${1:-$SNAPSHOT} t0; t0=$(now)
+  cmd_stop
+  for vm in "$DC_VM" "$MEMBER_VM"; do
+    V snapshot-delete "$vm" "$name" >/dev/null 2>&1 || true
+    V snapshot-create-as "$vm" "$name" --description "winlab 干净状态（两台须成对快照/还原）" --atomic >/dev/null
+  done
+  say "快照 '$name' 完成（离线快照，两台成对），用时 $(fmt $(($(now) - t0)))"
+  [ "${2:-}" = --restart ] && cmd_start || true
+}
+
+cmd_restore() {
+  local name=${1:-$SNAPSHOT} t0; t0=$(now)
+  for vm in "$MEMBER_VM" "$DC_VM"; do V destroy "$vm" >/dev/null 2>&1 || true; done
+  for vm in "$DC_VM" "$MEMBER_VM"; do V snapshot-revert "$vm" "$name" >/dev/null || die "$vm 没有快照 '$name'；先 ./winlab.sh up，或评估版过期后重建"; done
+  say "已还原到 '$name'（$(fmt $(($(now) - t0)))）；./winlab.sh start 启动"
+  cmd_start
+  say "从快照还原到可用，总计 $(fmt $(($(now) - t0)))"
+}
+
+cmd_reset() { cmd_restore "${1:-$SNAPSHOT}"; }
+
+cmd_env() {
+  ensure_dirs; [ -f "$CREDS" ] || die "还没有搭建：先 ./winlab.sh up"
+  # shellcheck disable=SC1090
+  . "$CREDS"
+  cat <<EOF
+export TOUCHAD_WINLAB=1
+export TOUCHAD_WINLAB_DC_HOST=$(echo "$DC_HOST.$DOMAIN" | tr 'A-Z' 'a-z')
+export TOUCHAD_WINLAB_DC_ADDR=$DC_IP
+export TOUCHAD_WINLAB_MEMBER_ADDR=$MEMBER_IP
+export TOUCHAD_WINLAB_DOMAIN=$DOMAIN
+export TOUCHAD_WINLAB_REALM=$REALM
+export TOUCHAD_WINLAB_BASE_DN='$BASE_DN'
+export TOUCHAD_WINLAB_USER=alice
+export TOUCHAD_WINLAB_PASSWORD='$USER_PASSWORD'
+export TOUCHAD_WINLAB_ADMIN_USER=Administrator
+export TOUCHAD_WINLAB_ADMIN_PASSWORD='$ADMIN_PASSWORD'
+export TOUCHAD_WINLAB_CA_FILE='$D_OUT/ca.pem'
+EOF
+}
+
+cmd_test() { # 运行 -tags winlab 的集成测试
+  local root; root=$(cd "$HERE/../.." && pwd)
+  ( cd "$root" && eval "$(cmd_env)" && go test -count=1 -v -tags winlab "${@:-./internal/protocol/...}" )
+}
+
+cmd_ssh() { local r=${1:-}; [ -n "$r" ] || die "ssh dc|member [命令]"; shift; ssh_ "$r" "$@"; }
+
+# 域控 LDAP 策略切换：default（出厂）| sign（要求 LDAP 签名）| strict（要求签名 + 通道绑定总是）。用于覆盖 #11/#21 的不同域控行为。
+cmd_dc_policy() {
+  local p=${1:-}; local ps
+  case $p in
+    default) ps='Remove-ItemProperty -Path $k -Name LDAPServerIntegrity,LdapEnforceChannelBinding -ErrorAction SilentlyContinue' ;;
+    sign)    ps='Set-ItemProperty -Path $k -Name LDAPServerIntegrity -Value 2 -Type DWord; Remove-ItemProperty -Path $k -Name LdapEnforceChannelBinding -ErrorAction SilentlyContinue' ;;
+    strict)  ps='Set-ItemProperty -Path $k -Name LDAPServerIntegrity -Value 2 -Type DWord; Set-ItemProperty -Path $k -Name LdapEnforceChannelBinding -Value 2 -Type DWord' ;;
+    *) die "dc-policy default|sign|strict" ;;
+  esac
+  ssh_ dc "\$k='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NTDS\\Parameters'; $ps; Restart-Service NTDS -Force; foreach (\$n in 'Netlogon','kdc','DNS','DFSR','ismserv') { Start-Service \$n -ErrorAction SilentlyContinue }" || true   # -Force 会停掉依赖 NTDS 的服务（KDC 等）却不会再拉起
+  say "已切换到 '$p'，等域控 LDAPS 恢复…"; sleep 20
+  local t0; t0=$(now); until nc -z -w2 "$DC_IP" 636 2>/dev/null && nc -z -w2 "$DC_IP" 88 2>/dev/null; do [ $(($(now) - t0)) -lt 300 ] || die "域控没恢复"; sleep 3; done
+  sleep 10   # 端口通了 NTDS 还要几秒才开始处理绑定/KDC 请求
+  say "域控已按 '$p' 运行"
+}
+
+cmd_vnc() { V vncdisplay "${1:-$DC_VM}"; }
+
+cmd_setup_host() {
+  cat <<EOF
+将运行（需要 sudo；会改宿主：安装 libvirt/QEMU、把 $USER 加入 libvirt 组、给 libvirt-qemu 开访问权限）：
+  apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients genisoimage acl netcat-openbsd openssh-client wimtools p7zip-full
+  usermod -aG libvirt $USER                      # 重新登录后生效
+  setfacl -m u:libvirt-qemu:x  \$HOME \$HOME/.local \$HOME/.local/share
+  setfacl -R -m u:libvirt-qemu:rwX -m d:u:libvirt-qemu:rwX $WINLAB_HOME
+EOF
+  [ "${1:-}" = --yes ] || { echo "加 --yes 执行。"; return; }
+  sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients genisoimage acl netcat-openbsd openssh-client wimtools p7zip-full
+  sudo usermod -aG libvirt "$USER"
+  ensure_dirs
+  sudo setfacl -m u:libvirt-qemu:x "$HOME" "$HOME/.local" "$HOME/.local/share" 2>/dev/null || true
+  sudo setfacl -R -m u:libvirt-qemu:rwX -m d:u:libvirt-qemu:rwX "$WINLAB_HOME"
+  say "完成。重新登录（或 newgrp libvirt）后再运行 ./winlab.sh up"
+}
+
+cmd_help() {
+  cat <<'EOF'
+winlab.sh <命令>
+  setup-host [--yes]   安装 libvirt/QEMU、授权（需要 sudo，只需一次）
+  fetch                下载并校验评估版 ISO 与 OpenSSH（WINLAB_ISO=/path/to.iso 可改用本地 ISO）
+  up [all|dc|member]   一键搭建：域控 + 已加域成员机，装好后自动做干净快照
+  down [--purge]       销毁虚拟机/磁盘/快照/网络/口令（--purge 连 ISO 缓存一起删）
+  start | stop         按需启停（stop 优雅关机）
+  snapshot [名称]      重新做离线快照（两台成对）
+  restore | reset      从快照还原到干净状态并启动
+  status               虚拟机、网络、快照与内存预算
+  env                  打印 -tags winlab 集成测试用的环境变量（export 语句）
+  test [go 包...]      eval 环境变量后运行 go test -tags winlab
+  ssh dc|member [命令] 经公钥 SSH 在虚拟机里执行 PowerShell
+  dc-policy default|sign|strict   切换域控的 LDAP 签名/通道绑定策略
+  vnc [虚拟机名]       显示 VNC 地址（仅 127.0.0.1）
+EOF
+}
+
+main() {
+  local c=${1:-help}; shift || true
+  case $c in
+    setup-host) cmd_setup_host "$@";; fetch) cmd_fetch;; up) cmd_up "$@";; down) cmd_down "$@";;
+    start) cmd_start "$@";; stop) cmd_stop;; snapshot) cmd_snapshot "$@";; restore) cmd_restore "$@";; reset) cmd_reset "$@";;
+    status) cmd_status;; env) cmd_env;; test) cmd_test "$@";; ssh) cmd_ssh "$@";; dc-policy) cmd_dc_policy "$@";;
+    vnc) cmd_vnc "$@";; help|-h|--help) cmd_help;; *) cmd_help; exit 2;;
+  esac
+}
+main "$@"

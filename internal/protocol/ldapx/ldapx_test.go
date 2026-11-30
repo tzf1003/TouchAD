@@ -288,8 +288,8 @@ func TestClassifyBind(t *testing.T) {
 		t.Fatal("非 LDAP 错误应落到 ldap.bind.failed")
 	}
 	if g := classifyBind(newLDAPErrForTest(49, "... 80090346 ...")); g.Code != "ldap.bind.channel_binding" {
-		// 80090346 常见于 rc=49；确认也能被识别
-		t.Logf("channel binding 诊断：%s", g.Code)
+		// 真实 Windows 域控（winlab 实测）以 rc=49 + 80090346 拒绝，必须识别为 channel binding 而不是口令错误
+		t.Fatalf("rc=49 + 80090346 应识别为 channel_binding，得到 %s", g.Code)
 	}
 }
 

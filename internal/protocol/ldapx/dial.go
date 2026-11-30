@@ -12,6 +12,7 @@ import (
 
 	goldap "github.com/go-ldap/ldap/v3"
 	"github.com/go-ldap/ldap/v3/gssapi"
+	gokrbflags "github.com/jcmturner/gokrb5/v8/iana/flags"
 
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
@@ -115,7 +116,7 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 		}
 		c.krb = sess
 		start := time.Now()
-		gc := &gssapi.Client{Client: sess.Client}
+		gc := &mutualGSSClient{Client: &gssapi.Client{Client: sess.Client}}
 		if berr := lc.GSSAPIBind(gc, "ldap/"+ep.Host, ""); berr != nil {
 			c.Close()
 			e := classifyGSSAPI(berr, auth.Realm)
@@ -286,4 +287,17 @@ func (d NetDialer) FetchCert(ctx context.Context, ep Endpoint) (certpin.Info, er
 		return certpin.Info{}, diag.New(diag.StageTLS, "ldap.tls.no_certificate", "服务器没有出示证书", "", false, certpin.ErrNoPeerCertificate)
 	}
 	return info, nil
+}
+
+// mutualGSSClient 在 AP-REQ 里置 mutual-required 位。go-ldap 的 gssapi.Client 在 GSS 上下文标志里声明了 Mutual，
+// 却不在 AP-REQ 的 ap-options 里置位；MIT/Heimdal/Samba 容忍，但 Windows 域控把这种自相矛盾的请求当作无效参数拒绝
+// （LDAP 49，AcceptSecurityContext 80090308 data 57，安全日志 4625 状态 0xC000000D）。实测与排查过程见 ARCHITECTURE.md §6.2。
+type mutualGSSClient struct{ *gssapi.Client }
+
+func (c *mutualGSSClient) InitSecContext(target string, input []byte) ([]byte, bool, error) {
+	return c.Client.InitSecContextWithOptions(target, input, []int{gokrbflags.APOptionMutualRequired})
+}
+
+func (c *mutualGSSClient) InitSecContextWithOptions(target string, input []byte, apOptions []int) ([]byte, bool, error) {
+	return c.Client.InitSecContextWithOptions(target, input, append([]int{gokrbflags.APOptionMutualRequired}, apOptions...))
 }
