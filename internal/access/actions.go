@@ -129,6 +129,22 @@ const (
 	ActDirectoryExport = "directory.export"
 )
 
+// 远程管理（SSH，#28）。
+const (
+	// ActRemoteSSHConnect 建立一条 SSH 连接：拨号与认证但不改目标，不受只读模式约束；允许时写审计（目标、指纹、凭据 ID，无口令）。
+	ActRemoteSSHConnect = "remote.ssh_connect"
+	// ActRemoteSSHHostKeyTrust 首次连接时信任（固定）服务器主机密钥（TOFU）：高风险，原生确认框展示 SHA256 指纹，审计记录指纹。
+	ActRemoteSSHHostKeyTrust = "remote.ssh_hostkey_trust"
+	// ActRemoteSSHHostKeyReplace 显式替换已固定的主机密钥（服务器重装/换钥后的处置路径）：高风险，确认框同时展示新旧指纹。
+	ActRemoteSSHHostKeyReplace = "remote.ssh_hostkey_replace"
+	// ActRemoteSSHHostKeyForget 移除已固定的主机密钥（下次连接重新 TOFU）：高风险。
+	ActRemoteSSHHostKeyForget = "remote.ssh_hostkey_forget"
+	// ActRemoteExec 在远程设备上执行一次性命令；ActRemoteShell 打开交互式终端。二者对目标环境没有「只读」保证
+	// （命令本身可以做任何事），故一律按写类、改变目标环境处理：受全局只读与写模式时限约束，经审计。
+	ActRemoteExec  = "remote.exec"
+	ActRemoteShell = "remote.shell"
+)
+
 // DefaultActions 是 P1 的动作注册表。
 func DefaultActions() map[string]ActionSpec {
 	return map[string]ActionSpec{
@@ -139,11 +155,18 @@ func DefaultActions() map[string]ActionSpec {
 		ActDomainTest:          {MinRisk: RiskLow, AuditAllowed: true}, // 连接测试：拨号但不改目标，记审计
 		ActDomainTLSPin:        {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActDomainTLSPinRefresh: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActCredentialRead:      {MinRisk: RiskLow},
-		ActCredentialCreate:    {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActCredentialUpdate:    {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActCredentialDelete:    {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActSettingsRead:        {MinRisk: RiskLow},
+		// SSH 远程（#28）：连接不改目标；主机密钥的固定/替换/移除是高风险；exec/shell 按写类、改变目标环境处理。
+		ActRemoteSSHConnect:        {MinRisk: RiskLow, AuditAllowed: true},
+		ActRemoteSSHHostKeyTrust:   {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
+		ActRemoteSSHHostKeyReplace: {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
+		ActRemoteSSHHostKeyForget:  {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
+		ActRemoteExec:              {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActRemoteShell:             {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActCredentialRead:          {MinRisk: RiskLow},
+		ActCredentialCreate:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActCredentialUpdate:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActCredentialDelete:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActSettingsRead:            {MinRisk: RiskLow},
 		// 白名单只含界面偏好（internal/service/settings），不含任何安全开关，故不受全局只读约束。
 		ActSettingsUpdate:  {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActAuditRead:       {MinRisk: RiskLow},

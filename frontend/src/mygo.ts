@@ -242,11 +242,13 @@ export interface CreateOURequest {
 /** CredentialCreateDTO 是新建凭据的表单。Password 只在这一次调用里经过页面，随后只留在系统钥匙串加密的库里。 */
 export interface CredentialCreateDTO {
   name: string;
-  /** 空取 password */
+  /** 空取 password；ssh_key 时 password 字段填私钥全文 */
   kind: string;
   username: string;
   realm: string;
   password: string;
+  /** Passphrase 仅 ssh_key：私钥口令（私钥未加密时留空），与 Password 一样只经过这一次调用。 */
+  passphrase: string;
 }
 
 /** CredentialDTO 是凭据的展示信息。永远不含口令，也不含任何口令派生值（哈希、指纹、长度）。 */
@@ -266,6 +268,8 @@ export interface CredentialUpdateDTO {
   username: string | null;
   realm: string | null;
   password: string | null;
+  /** Passphrase 仅 ssh_key：随 Password（私钥）一起轮换。 */
+  passphrase: string | null;
 }
 
 /** DirAddDTO 新建条目。 */

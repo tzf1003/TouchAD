@@ -22,25 +22,26 @@ type Factory func(t *testing.T) store.Store
 func Run(t *testing.T, newStore Factory) {
 	t.Helper()
 	cases := map[string]func(*testing.T, store.Store){
-		"默认项目":          testDefaultProject,
-		"设置读写":          testSettings,
-		"凭据增删改查":        testCredentials,
-		"凭据被域引用时不可删除":   testCredentialInUse,
-		"域增删改查与JSON字段":  testDomains,
-		"域记录连接测试结果":     testDomainRecordTest,
-		"域证书固定读写":       testDomainTLSPins,
-		"事务提交与回滚":       testTx,
-		"审计追加链与分页过滤":    testAudit,
-		"审计并发追加不分叉":     testAuditConcurrent,
-		"审计只追加（不可改删）":   testAuditAppendOnly,
-		"保存查询增删改查与项目隔离": testSavedQueries,
-		"资产增删改查与唯一约束":   testAssetsCRUD,
-		"资产标签收藏备注":      testAssetsTagsFavNote,
-		"资产搜索筛选排序分页":    testAssetsListFilters,
-		"资产分组视图":        testAssetsGroups,
-		"资产探测与在线维度":     testAssetsProbes,
-		"资产项目间互不可见":     testAssetsProjectIsolation,
-		"资产同步水位":        testAssetsSyncState,
+		"默认项目":                   testDefaultProject,
+		"设置读写":                   testSettings,
+		"凭据增删改查":                 testCredentials,
+		"凭据被域引用时不可删除":            testCredentialInUse,
+		"域增删改查与JSON字段":           testDomains,
+		"域记录连接测试结果":              testDomainRecordTest,
+		"域证书固定读写":                testDomainTLSPins,
+		"事务提交与回滚":                testTx,
+		"审计追加链与分页过滤":             testAudit,
+		"审计并发追加不分叉":              testAuditConcurrent,
+		"审计只追加（不可改删）":            testAuditAppendOnly,
+		"保存查询增删改查与项目隔离":          testSavedQueries,
+		"资产增删改查与唯一约束":            testAssetsCRUD,
+		"资产标签收藏备注":               testAssetsTagsFavNote,
+		"资产搜索筛选排序分页":             testAssetsListFilters,
+		"资产分组视图":                 testAssetsGroups,
+		"资产探测与在线维度":              testAssetsProbes,
+		"资产项目间互不可见":              testAssetsProjectIsolation,
+		"资产同步水位":                 testAssetsSyncState,
+		"SSH 已知主机固定、CAS 替换与项目隔离": testKnownHosts,
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })
@@ -527,5 +528,74 @@ func testSavedQueries(t *testing.T, s store.Store) {
 	}
 	if _, err := s.SavedQueries().Get(ctx(), store.DefaultProjectID, q.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("删除后应 ErrNotFound: %v", err)
+	}
+}
+
+func testKnownHosts(t *testing.T, s store.Store) {
+	now := store.Now()
+	h := store.KnownHost{ID: store.NewID(), ProjectID: store.DefaultProjectID, Host: "box.example", Port: 22, KeyType: "ssh-ed25519",
+		PublicKey: []byte{1, 2, 3}, Fingerprint: "SHA256:aaa", CreatedBy: "alice", CreatedAt: now, UpdatedAt: now}
+	if err := s.KnownHosts().Create(ctx(), h); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.KnownHosts().Get(ctx(), store.DefaultProjectID, "box.example", 22)
+	if err != nil || got.Fingerprint != "SHA256:aaa" || string(got.PublicKey) != string([]byte{1, 2, 3}) || got.CreatedBy != "alice" || got.KeyType != "ssh-ed25519" {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	// 同一主机端口再次首次固定（并发 TOFU）→ 冲突；换端口不冲突。
+	dup := h
+	dup.ID = store.NewID()
+	if err := s.KnownHosts().Create(ctx(), dup); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("重复固定应 ErrConflict: %v", err)
+	}
+	other := h
+	other.ID, other.Port = store.NewID(), 2222
+	if err := s.KnownHosts().Create(ctx(), other); err != nil {
+		t.Fatal(err)
+	}
+	// 项目隔离。
+	if _, err := s.KnownHosts().Get(ctx(), "other", "box.example", 22); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("跨项目应 ErrNotFound: %v", err)
+	}
+	if l, _ := s.KnownHosts().List(ctx(), "other"); len(l) != 0 {
+		t.Fatalf("跨项目列表应为空: %v", l)
+	}
+	if l, err := s.KnownHosts().List(ctx(), store.DefaultProjectID); err != nil || len(l) != 2 || l[0].Port != 22 {
+		t.Fatalf("list=%v err=%v", l, err)
+	}
+	// CAS 替换：指纹不符 → 冲突且不改；相符 → 生效。
+	rep := got
+	rep.KeyType, rep.PublicKey, rep.Fingerprint, rep.UpdatedAt = "ssh-rsa", []byte{9}, "SHA256:bbb", now.Add(time.Minute)
+	if err := s.KnownHosts().Replace(ctx(), rep, "SHA256:stale"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("陈旧指纹应 ErrConflict: %v", err)
+	}
+	if g, _ := s.KnownHosts().Get(ctx(), store.DefaultProjectID, "box.example", 22); g.Fingerprint != "SHA256:aaa" {
+		t.Fatal("CAS 失败时不应改动记录")
+	}
+	if err := s.KnownHosts().Replace(ctx(), rep, "SHA256:aaa"); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := s.KnownHosts().Get(ctx(), store.DefaultProjectID, "box.example", 22)
+	if g.Fingerprint != "SHA256:bbb" || g.KeyType != "ssh-rsa" || g.CreatedBy != "alice" || !g.CreatedAt.Equal(got.CreatedAt) {
+		t.Fatalf("替换后 %+v（created_by/created_at 应保持）", g)
+	}
+	// 删除同样 CAS，且按项目隔离。
+	if err := s.KnownHosts().Delete(ctx(), store.DefaultProjectID, got.ID, "SHA256:aaa"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("陈旧指纹删除应 ErrConflict: %v", err)
+	}
+	if err := s.KnownHosts().Delete(ctx(), "other", got.ID, "SHA256:bbb"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("跨项目删除应失败: %v", err)
+	}
+	if err := s.KnownHosts().Delete(ctx(), store.DefaultProjectID, got.ID, "SHA256:bbb"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.KnownHosts().Get(ctx(), store.DefaultProjectID, "box.example", 22); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("删除后应 ErrNotFound: %v", err)
+	}
+	// 项目不存在 → 外键冲突。
+	bad := h
+	bad.ID, bad.ProjectID = store.NewID(), "nope"
+	if err := s.KnownHosts().Create(ctx(), bad); err == nil {
+		t.Fatal("不存在的项目应被外键拒绝")
 	}
 }

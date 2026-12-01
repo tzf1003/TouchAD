@@ -3,6 +3,9 @@ package credential
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +15,9 @@ import (
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/access/accesstest"
 	"github.com/tzf1003/touchad/internal/audit"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/tzf1003/touchad/internal/protocol/sshx"
 	"github.com/tzf1003/touchad/internal/secret"
 	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/store"
@@ -210,10 +216,121 @@ func TestValidation(t *testing.T) {
 		"空名称": {Name: " ", Username: "u", Secret: secret.FromString("p")},
 		"空用户": {Name: "n", Username: "", Secret: secret.FromString("p")},
 		"空口令": {Name: "n", Username: "u"},
-		"类型":  {Name: "n", Username: "u", Kind: "ssh_key", Secret: secret.FromString("p")},
+		"类型":  {Name: "n", Username: "u", Kind: "kerberos_keytab", Secret: secret.FromString("p")},
 	} {
 		if _, err := e.svc.Create(ctx, op, in); errs.Code(err) != errs.CodeInvalidArgument {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+func testPEM(t *testing.T, pass string) []byte {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blk *pem.Block
+	if pass == "" {
+		blk, err = ssh.MarshalPrivateKey(priv, "")
+	} else {
+		blk, err = ssh.MarshalPrivateKeyWithPassphrase(priv, "", []byte(pass))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(blk)
+}
+
+// SSH 私钥：创建时校验、加密落盘、Resolve 得到信封；私钥与口令不进审计与数据库明文。
+func TestSSHKeyCredential(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	const pass = "key-passphrase-marker-77"
+	pemBytes := testPEM(t, pass)
+	body := pemBytes[bytes.Index(pemBytes, []byte("\n"))+1 : len(pemBytes)-40] // 取私钥正文片段作明文标记
+
+	info, err := e.svc.Create(ctx, op, CreateInput{Name: "k", Kind: KindSSHKey, Username: "root", Secret: secret.New(pemBytes), Passphrase: secret.FromString(pass)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Kind != KindSSHKey {
+		t.Fatalf("kind = %q", info.Kind)
+	}
+	r, err := e.svc.Resolve(ctx, info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Secret.Zero()
+	if err := sshx.ValidatePrivateKey(r.Secret); err != nil {
+		t.Fatalf("Resolve 应返回可用的信封：%v", err)
+	}
+	if _, err := sshx.PublicKeyFingerprint(r.Secret); err != nil {
+		t.Fatal(err)
+	}
+
+	rs, _, _ := e.rec.List(ctx, store.AuditFilter{}, store.Page{Limit: 100})
+	for _, rec := range rs {
+		if strings.Contains(string(rec.Detail), pass) || bytes.Contains(rec.Detail, body[:40]) {
+			t.Fatalf("审计出现私钥或口令：%s", rec.Detail)
+		}
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		b, err := os.ReadFile(e.path + suffix)
+		if err != nil {
+			continue
+		}
+		if bytes.Contains(b, []byte(pass)) || bytes.Contains(b, body[:40]) {
+			t.Fatalf("数据库文件 %q 含明文私钥或口令", e.path+suffix)
+		}
+	}
+}
+
+func TestSSHKeyCredentialRejectsBadInput(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	junk := []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nnot-a-key-SECRETMARK\n-----END OPENSSH PRIVATE KEY-----\n")
+	_, err := e.svc.Create(ctx, op, CreateInput{Name: "bad", Kind: KindSSHKey, Username: "u", Secret: secret.New(junk)})
+	if err == nil {
+		t.Fatal("无法解析的私钥必须被拒绝")
+	}
+	if strings.Contains(err.Error(), "SECRETMARK") {
+		t.Fatalf("错误信息里不得带私钥内容：%v", err)
+	}
+	// 加密私钥缺口令。
+	_, err = e.svc.Create(ctx, op, CreateInput{Name: "enc", Kind: KindSSHKey, Username: "u", Secret: secret.New(testPEM(t, "pw"))})
+	if err == nil {
+		t.Fatal("加密私钥缺口令必须被拒绝")
+	}
+	// 口令错误。
+	_, err = e.svc.Create(ctx, op, CreateInput{Name: "enc2", Kind: KindSSHKey, Username: "u", Secret: secret.New(testPEM(t, "pw")), Passphrase: secret.FromString("wrong")})
+	if err == nil {
+		t.Fatal("口令错误必须被拒绝")
+	}
+	if list, _ := e.svc.List(ctx, op); len(list) != 0 {
+		t.Fatalf("失败的创建不得留下记录：%v", list)
+	}
+}
+
+// 轮换 ssh_key 时重新打包；Update 不带口令即视为无口令。
+func TestSSHKeyCredentialRotate(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	info, err := e.svc.Create(ctx, op, CreateInput{Name: "k", Kind: KindSSHKey, Username: "root", Secret: secret.New(testPEM(t, ""))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, _ := e.svc.Resolve(ctx, info.ID)
+	fp1, _ := sshx.PublicKeyFingerprint(r1.Secret)
+	r1.Secret.Zero()
+	next := secret.New(testPEM(t, ""))
+	if _, err := e.svc.Update(ctx, op, info.ID, UpdateInput{Secret: &next}); err != nil {
+		t.Fatal(err)
+	}
+	r2, _ := e.svc.Resolve(ctx, info.ID)
+	defer r2.Secret.Zero()
+	fp2, err := sshx.PublicKeyFingerprint(r2.Secret)
+	if err != nil || fp1 == fp2 {
+		t.Fatalf("轮换后应是新私钥：%v %q %q", err, fp1, fp2)
 	}
 }

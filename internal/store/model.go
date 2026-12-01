@@ -245,6 +245,34 @@ type SavedQueryRepo interface {
 	Delete(ctx context.Context, projectID, id string) error
 }
 
+// KnownHost 是 TOFU 固定的 SSH 主机公钥（每个项目、主机、端口至多一把）。
+type KnownHost struct {
+	ID          string
+	ProjectID   string
+	Host        string // 规范化：小写、去尾点
+	Port        int
+	KeyType     string // 如 ssh-ed25519
+	PublicKey   []byte // 线格式公钥
+	Fingerprint string // SHA256:<base64>
+	CreatedBy   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+// KnownHostRepo 管理已固定的 SSH 主机密钥；所有读写都按项目隔离。
+type KnownHostRepo interface {
+	// Get 按主机与端口取；不存在返回 ErrNotFound。
+	Get(ctx context.Context, projectID, host string, port int) (KnownHost, error)
+	List(ctx context.Context, projectID string) ([]KnownHost, error)
+	// Create 首次固定；该主机已有记录返回 ErrConflict（并发首连时只有一个能写入，另一个应重读后按已固定的密钥比对）。
+	Create(ctx context.Context, h KnownHost) error
+	// Replace 是按指纹比较并交换（CAS）：仅当当前记录的指纹等于 expectFingerprint 时才替换密钥与更新时间；
+	// 期间被别处改动或已删除返回 ErrConflict。
+	Replace(ctx context.Context, h KnownHost, expectFingerprint string) error
+	// Delete 同样按指纹做 CAS，防止误删在确认期间已被替换的记录。
+	Delete(ctx context.Context, projectID, id, expectFingerprint string) error
+}
+
 // AuditRepo 只追加。哈希链由 internal/audit 计算，仓储只负责在一个事务里
 // 读取链尾、写入新行（AppendChained），防止并发写出分叉的链。
 type AuditRepo interface {
@@ -265,6 +293,7 @@ type Store interface {
 	Audit() AuditRepo
 	SavedQueries() SavedQueryRepo
 	Assets() AssetRepo
+	KnownHosts() KnownHostRepo
 
 	// InTx 在事务内运行 fn；fn 里只能使用传入的 Store。fn 返回错误则回滚。
 	InTx(ctx context.Context, fn func(tx Store) error) error

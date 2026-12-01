@@ -23,9 +23,9 @@ function CredentialForm({ cred, onDone, onCancel }: { cred: CredentialDTO | null
   const save = useMutation({
     mutationFn: async () => {
       if (cred) {
-        return CredentialService.update(cred.id, { name, username, realm, password: password === "" ? null : password });
+        return CredentialService.update(cred.id, { name, username, realm, password: password === "" ? null : password, passphrase: null });
       }
-      return CredentialService.create({ name, kind: "password", username, realm, password });
+      return CredentialService.create({ name, kind: "password", username, realm, password, passphrase: "" });
     },
     onSuccess: async () => {
       setPassword(""); // 口令不在页面状态里久留
