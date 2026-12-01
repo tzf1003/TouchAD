@@ -35,7 +35,16 @@ func webviewCheck(path string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil {
+	// O_EXCL：不覆盖、不跟随已存在的文件（含符号链接），调用方需给出一个新路径。
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return 1, err
+	}
+	if _, err := f.Write(append(b, '\n')); err != nil {
+		_ = f.Close()
+		return 1, err
+	}
+	if err := f.Close(); err != nil {
 		return 1, err
 	}
 	if !ok {
@@ -82,7 +91,10 @@ func main() {
 		if err := a.Start(context.Background()); err != nil {
 			log.Fatalf("启动失败: %v", err)
 		}
-		w := guard.OpenMainWindowOrExit(platform.OpenMainWindow)
+		w := guard.OpenMainWindowOrExit(platform.OpenMainWindow, func() {
+			// App.Exit 不触发 OnWillQuit：自己关闭数据库与会话，避免半途退出留下未收尾的状态。
+			_ = a.Close()
+		})
 		if w == nil {
 			return
 		}

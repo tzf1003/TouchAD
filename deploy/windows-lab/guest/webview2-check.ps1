@@ -29,6 +29,7 @@ for ($n = 0; $n -lt 90 -and (Get-Process FirstLogonAnim -ErrorAction SilentlyCon
 Start-Sleep -Seconds 20
 Say "desktop-ready explorer=$([bool](Get-Process explorer -ErrorAction SilentlyContinue))"
 # 纯检测（不弹窗）：与启动时同一个 mygo.WebViewAvailable
+Remove-Item 'C:\w10\webview-check.json' -ErrorAction SilentlyContinue   # --webview-check 用 O_EXCL，不覆盖已有文件
 $c = Start-Process 'C:\w10\TouchAD.exe' -ArgumentList '--webview-check', 'C:\w10\webview-check.json' -Wait -PassThru
 Say "webview-check exitCode=$($c.ExitCode) json=$((Get-Content 'C:\w10\webview-check.json' -ErrorAction SilentlyContinue) -join '')"
 # 脚本自己的控制台窗口会盖住对话框：先把所有窗口最小化，截图里才是对话框本身

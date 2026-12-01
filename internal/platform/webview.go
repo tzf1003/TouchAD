@@ -160,19 +160,30 @@ func (g StartupGuard) Check() bool {
 	return false
 }
 
-// OpenMainWindowOrExit 创建主窗口；创建失败（mygo 以 panic 报告，如运行时存在但损坏）时弹出原生错误框并以
-// ExitWindowFailed 退出，而不是让进程带着调用栈崩溃。成功时返回窗口。
-func (g StartupGuard) OpenMainWindowOrExit(open func() *mygo.Window) (win *mygo.Window) {
+// windowCreateFailedPrefix 是 mygo 报告窗口创建失败（运行时 DLL 加载失败、数据存储不可用等）的 panic 文本前缀。
+const windowCreateFailedPrefix = "mygo: cannot create window:"
+
+// OpenMainWindowOrExit 创建主窗口；mygo 以 panic 报告「窗口创建失败」（如运行时存在但客户端库损坏）时，
+// 弹出原生错误框、先调用 cleanup（调用方在这里关闭已打开的数据库等资源，因为 App.Exit 不触发 OnWillQuit），
+// 再以 ExitWindowFailed 退出，而不是让进程带着调用栈崩溃。
+// 只接住上述一种 panic：其它 panic（我们自己的编程错误，如背景色解析失败）原样继续抛出，避免被误报成 WebView2 故障。
+// 成功时返回窗口。注意：运行时文件在、但异步创建浏览器环境失败（进程起不来、被策略拦截）不会 panic，
+// 此时窗口为空白，这条路径覆盖不到（见 ARCHITECTURE.md §12.4）。
+func (g StartupGuard) OpenMainWindowOrExit(open func() *mygo.Window, cleanup func()) (win *mygo.Window) {
 	defer func() {
 		if r := recover(); r != nil {
-			g.windowFailed(fmt.Sprint(r))
+			msg, ok := r.(string)
+			if !ok || !strings.HasPrefix(msg, windowCreateFailedPrefix) {
+				panic(r)
+			}
+			g.windowFailed(msg, cleanup)
 			win = nil
 		}
 	}()
 	return open()
 }
 
-func (g StartupGuard) windowFailed(reason string) {
+func (g StartupGuard) windowFailed(reason string, cleanup func()) {
 	t := webviewTextFor(PickStartupLang(g.Languages()))
 	reason = sanitize(reason, 400)
 	if g.Stderr != nil {
@@ -185,5 +196,8 @@ func (g StartupGuard) windowFailed(reason string) {
 		Detail:  fmt.Sprintf(t.failedDetail, reason),
 		Buttons: []string{t.ok},
 	})
+	if cleanup != nil {
+		cleanup()
+	}
 	g.Exit(ExitWindowFailed)
 }

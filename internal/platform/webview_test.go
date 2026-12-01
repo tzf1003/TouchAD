@@ -181,7 +181,7 @@ func TestOpenMainWindowOrExit(t *testing.T) {
 	// 创建成功：原样返回，不弹窗不退出。
 	r := newGuard(true, "en")
 	want := &mygo.Window{}
-	if got := r.g.OpenMainWindowOrExit(func() *mygo.Window { return want }); got != want {
+	if got := r.g.OpenMainWindowOrExit(func() *mygo.Window { return want }, func() { t.Error("成功时不得清理") }); got != want {
 		t.Error("成功时应返回窗口")
 	}
 	if len(r.msgs) != 0 || len(r.exits) != 0 {
@@ -190,9 +190,15 @@ func TestOpenMainWindowOrExit(t *testing.T) {
 
 	// mygo 以 panic 报告创建失败：转成原生错误框 + 明确退出码，进程不带调用栈崩溃。
 	r = newGuard(true, "zh-CN")
+	var order []string
+	r.g.Exit = func(code int) { order = append(order, "exit") }
 	got := r.g.OpenMainWindowOrExit(func() *mygo.Window {
 		panic("mygo: cannot create window: boom\x07")
-	})
+	}, func() { order = append(order, "cleanup") })
+	if strings.Join(order, ",") != "cleanup,exit" {
+		t.Errorf("应先清理（关闭数据库等）再退出，实际 %v", order)
+	}
+	r.exits = append(r.exits, ExitWindowFailed) // 上面替换了 Exit，补记退出码以便下面统一断言
 	if got != nil {
 		t.Error("失败时应返回 nil")
 	}
@@ -204,6 +210,27 @@ func TestOpenMainWindowOrExit(t *testing.T) {
 	}
 	if !strings.Contains(r.stderr.String(), "boom") {
 		t.Errorf("stderr = %q", r.stderr.String())
+	}
+}
+
+// 非「窗口创建失败」的 panic（编程错误）不得被误报成 WebView2 故障：原样继续抛出，不弹窗不退出。
+func TestOpenMainWindowOrExitRepanicsOtherPanics(t *testing.T) {
+	for name, v := range map[string]any{"其它字符串": "mygo: invalid color", "error 值": errors.New("boom")} {
+		t.Run(name, func(t *testing.T) {
+			r := newGuard(true, "en")
+			cleaned := false
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Error("应继续抛出 panic")
+					}
+				}()
+				r.g.OpenMainWindowOrExit(func() *mygo.Window { panic(v) }, func() { cleaned = true })
+			}()
+			if len(r.msgs) != 0 || len(r.exits) != 0 || cleaned {
+				t.Errorf("不得弹窗/退出/清理：msgs=%d exits=%v cleaned=%v", len(r.msgs), r.exits, cleaned)
+			}
+		})
 	}
 }
 
