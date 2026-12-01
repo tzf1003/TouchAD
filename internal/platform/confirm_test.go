@@ -184,3 +184,15 @@ func TestConfirmDetailListsEveryRiskItem(t *testing.T) {
 		}
 	}
 }
+
+func TestTitleForShowsStageOnlyForMultiLevel(t *testing.T) {
+	if got := titleFor("T", access.ConfirmRequest{}); got != "T" {
+		t.Fatalf("单级不加级数: %q", got)
+	}
+	if got := titleFor("T", access.ConfirmRequest{Stage: 1, Stages: 1}); got != "T" {
+		t.Fatalf("单级不加级数: %q", got)
+	}
+	if got := titleFor("T", access.ConfirmRequest{Stage: 2, Stages: 2}); got != "T (2/2)" {
+		t.Fatalf("两级应标明第几级: %q", got)
+	}
+}

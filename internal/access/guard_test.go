@@ -781,3 +781,66 @@ func TestImportBatchRequiresConfirmationAndDeniesMCP(t *testing.T) {
 		t.Fatalf("MCP 不能导入: %v", err)
 	}
 }
+
+// 两级确认（#87）：Reconfirm 非空时先弹第一级（常规内容）再弹第二级（Reconfirm 内容），两级都同意才放行；
+// 任一级拒绝都不放行；审计判定记录写明 confirm_levels=2。
+func TestReconfirmTwoLevels(t *testing.T) {
+	ctx := context.Background()
+	g, rec, _ := setup(t)
+	steps := &stepConfirmer{answers: []bool{true, true}}
+	g.SetConfirmer(steps)
+	req := Request{Actor: Local("a"), Action: ActDirectoryImport, Risk: RiskHigh, Summary: "一级", Targets: []string{"CN=a"},
+		Reconfirm: &Reconfirm{Summary: "二级", SummaryEN: "level two", Risks: []string{"不可撤销"}, RisksEN: []string{"irreversible"}, Targets: []string{"CN=a（unicodePwd）"}}}
+	gr, err := g.Check(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = gr.Finish(ctx, nil, nil)
+	if len(steps.calls) != 2 {
+		t.Fatalf("应弹两级: %d", len(steps.calls))
+	}
+	c1, c2 := steps.calls[0], steps.calls[1]
+	if c1.Stage != 1 || c1.Stages != 2 || c1.Summary != "一级" || c2.Stage != 2 || c2.Stages != 2 || c2.Summary != "二级" || c2.Risks[0] != "不可撤销" || c2.Targets[0] != "CN=a（unicodePwd）" {
+		t.Fatalf("两级内容不对: %+v %+v", c1, c2)
+	}
+	b, _ := json.Marshal(records(t, rec))
+	if !strings.Contains(string(b), `"confirm_levels":2`) {
+		t.Fatalf("审计应记录 confirm_levels: %s", b)
+	}
+
+	// 第二级拒绝 → 拒绝。
+	g2, _, _ := setup(t)
+	g2.SetConfirmer(&stepConfirmer{answers: []bool{true, false}})
+	if _, err := g2.Check(ctx, req); !errors.Is(err, ErrDenied) {
+		t.Fatalf("第二级拒绝应被拒绝: %v", err)
+	}
+	// 第一级拒绝 → 不弹第二级。
+	g3, _, _ := setup(t)
+	s3 := &stepConfirmer{answers: []bool{false, true}}
+	g3.SetConfirmer(s3)
+	if _, err := g3.Check(ctx, req); !errors.Is(err, ErrDenied) || len(s3.calls) != 1 {
+		t.Fatalf("第一级拒绝后不应再弹: err=%v calls=%d", err, len(s3.calls))
+	}
+	// 没有 Reconfirm → 单级（Stages=1）。
+	g4, _, _ := setup(t)
+	s4 := &stepConfirmer{answers: []bool{true}}
+	g4.SetConfirmer(s4)
+	one := req
+	one.Reconfirm = nil
+	if _, err := g4.Check(ctx, one); err != nil || len(s4.calls) != 1 || s4.calls[0].Stages != 1 {
+		t.Fatalf("单级: err=%v calls=%+v", err, s4.calls)
+	}
+}
+
+type stepConfirmer struct {
+	answers []bool
+	calls   []ConfirmRequest
+}
+
+func (s *stepConfirmer) Confirm(_ context.Context, r ConfirmRequest) (bool, error) {
+	s.calls = append(s.calls, r)
+	if len(s.calls) > len(s.answers) {
+		return false, nil
+	}
+	return s.answers[len(s.calls)-1], nil
+}

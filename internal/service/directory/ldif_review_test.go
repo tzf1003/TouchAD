@@ -37,51 +37,6 @@ func deleteLDIF(dns []string) string {
 	return b.String()
 }
 
-// D1：LDIF 导入一律拒绝口令类属性（含 unicodePwd），改口令只能走专门流程。
-func TestImportLDIFRejectsPasswordAttributes(t *testing.T) {
-	e := ldifEnv(t)
-	e.withAlice("512")
-	e.writable(t)
-	src := `dn: ` + aliceDN + `
-changetype: modify
-replace: unicodePwd
-unicodePwd:: UwBlAGMAcgBlAHQAMQAhAA==
--
-
-dn: ` + aliceDN + `
-changetype: modify
-add: userPassword
-userPassword: Secret1!
--
-
-dn: CN=newbie,OU=Corp,DC=lab,DC=test
-changetype: add
-objectClass: top
-objectClass: person
-cn: newbie
-unicodePwd:: UwBlAGMAcgBlAHQAMQAhAA==
-
-`
-	p := e.previewDigest(t, src)
-	if p.Counts.Invalid != 3 || p.Counts.HighRisk != 0 {
-		t.Fatalf("三条都应检查未通过: %+v items=%+v", p.Counts, p.Items)
-	}
-	for _, it := range p.Items {
-		if it.Status != ImportInvalid || !strings.Contains(it.Reason, "口令") {
-			t.Fatalf("应明确报口令类属性不支持: %+v", it)
-		}
-		if strings.Contains(strings.Join(it.Lines, "\n"), "UwBlAGMA") || strings.Contains(strings.Join(it.Lines, "\n"), "Secret1") {
-			t.Fatalf("预览泄露口令: %+v", it)
-		}
-	}
-	// 即便选择跳过检查失败的记录，也没有任何可导入的内容；不得弹框、不得写入。
-	_, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest, SkipInvalid: true}, nil)
-	wantCode(t, err, CodeWriteInvalid)
-	if len(e.writes()) != 0 || e.conf.n != 0 {
-		t.Fatalf("writes=%v confirms=%d", e.writes(), e.conf.n)
-	}
-}
-
 // B2：确认框必须写明总数与各类计数，并逐条列出每一条高风险记录；被省略的只能是低风险记录。
 func TestImportLDIFConfirmListsEveryHighRiskRecord(t *testing.T) {
 	e := ldifEnv(t)
