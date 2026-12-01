@@ -212,13 +212,15 @@ func (o *fakeOpener) Fingerprint(context.Context, string) (string, error) {
 type confirm struct {
 	answer bool
 	n      int
-	during func()                // 非空时在回答前执行：模拟确认框挂着期间状态变化
-	last   access.ConfirmRequest // 最近一次收到的确认请求（供断言确认框里写了什么）
+	during func()                  // 非空时在回答前执行：模拟确认框挂着期间状态变化
+	last   access.ConfirmRequest   // 最近一次收到的确认请求（供断言确认框里写了什么）
+	all    []access.ConfirmRequest // 按顺序收到的全部确认请求（两级确认时有两条）
 }
 
 func (c *confirm) Confirm(_ context.Context, req access.ConfirmRequest) (bool, error) {
 	c.n++
 	c.last = req
+	c.all = append(c.all, req)
 	if c.during != nil {
 		c.during()
 	}

@@ -275,7 +275,7 @@ func TestSetEnabledAndUnlock(t *testing.T) {
 	} else {
 		wantCode(t, err, CodeKindMismatch)
 	}
-	e.conf.n = 0
+	e.conf.n, e.conf.all = 0, nil
 	if _, err := e.svc.UnlockAccount(ctx, local, "d1", aliceDN, Expect{}); err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestTypedMoveAndDeleteAreHighRisk(t *testing.T) {
 		t.Fatalf("类型化移动应是高风险并确认: %+v %v confirms=%d", res, err, e.conf.n)
 	}
 	// 通用移动（目录浏览器）仍按 #17 的规则，普通用户移动是低风险。
-	e.conf.n = 0
+	e.conf.n, e.conf.all = 0, nil
 	res, err = e.svc.MoveEntry(ctx, local, MoveRequest{DomainID: "d1", DN: aliceDN, NewParentDN: target})
 	if err != nil || res.Risk != "low" || e.conf.n != 0 {
 		t.Fatalf("通用移动不受影响: %+v %v confirms=%d", res, err, e.conf.n)
@@ -356,7 +356,7 @@ func TestTypedMoveAndDeleteAreHighRisk(t *testing.T) {
 	if _, err := e.svc.MoveObject(ctx, local, "d1", groupDN, target, KindUser, Expect{}); err == nil {
 		t.Fatal("类型不符应拒绝")
 	}
-	e.conf.n = 0
+	e.conf.n, e.conf.all = 0, nil
 	if res, err := e.svc.DeleteObject(ctx, local, "d1", compDN, KindComputer, false, Expect{}); err != nil || res.Risk != "high" || e.conf.n != 1 {
 		t.Fatalf("删除应高风险: %+v %v", res, err)
 	}
@@ -535,7 +535,7 @@ func TestAddMembersToPrivilegedGroupIsHighRiskAndDeclineWritesNothing(t *testing
 	}
 	// 普通组：低风险，不弹确认。
 	e.put(groupDN, map[string][]string{"cn": {"staff"}, "objectClass": {"top", "group"}, "whenChanged": {"20260101000000.0Z"}, "uSNChanged": {"7"}})
-	e.conf.n = 0
+	e.conf.n, e.conf.all = 0, nil
 	if res, err := e.svc.AddMembers(ctx, local, MembersRequest{DomainID: "d1", GroupDN: groupDN, Members: []string{compDN}}); err != nil || res.Risk != "low" || e.conf.n != 0 {
 		t.Fatalf("普通组加成员应是低风险: %+v %v confirms=%d", res, err, e.conf.n)
 	}

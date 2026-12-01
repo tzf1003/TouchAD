@@ -285,23 +285,33 @@ func TestLabLDIFImportSetsPassword(t *testing.T) {
 	if err != nil || res.Succeeded != 2 || res.Failed != 0 {
 		t.Fatalf("导入口令记录: %+v %v", res, err)
 	}
-	if lb.conf.count() != beforeConf+1 {
-		t.Fatalf("整批只应弹一次确认框: %d→%d", beforeConf, lb.conf.count())
+	if lb.conf.count() != beforeConf+2 {
+		t.Fatalf("含口令的批次应弹两级确认框: %d→%d", beforeConf, lb.conf.count())
 	}
 	lb.conf.mu.Lock()
-	last := lb.conf.reqs[len(lb.conf.reqs)-1]
+	lvl1, lvl2 := lb.conf.reqs[len(lb.conf.reqs)-2], lb.conf.reqs[len(lb.conf.reqs)-1]
 	lb.conf.mu.Unlock()
-	box := strings.Join(last.Risks, "\n") + strings.Join(last.RisksEN, "\n") + strings.Join(last.Targets, "\n")
-	for _, want := range []string{u.DN, "unicodePwd"} {
-		if !strings.Contains(box, want) {
-			t.Fatalf("确认框应列出 %q:\n%s", want, box)
+	if lvl1.Stage != 1 || lvl1.Stages != 2 || lvl2.Stage != 2 || lvl2.Stages != 2 {
+		t.Fatalf("两级确认的级数标注不对: %d/%d %d/%d", lvl1.Stage, lvl1.Stages, lvl2.Stage, lvl2.Stages)
+	}
+	for i, last := range []access.ConfirmRequest{lvl1, lvl2} {
+		box := strings.Join(last.Risks, "\n") + strings.Join(last.RisksEN, "\n") + strings.Join(last.Targets, "\n") + last.Summary + last.SummaryEN
+		for _, want := range []string{u.DN, "unicodePwd"} {
+			if !strings.Contains(box, want) {
+				t.Fatalf("第 %d 级确认框应列出 %q:\n%s", i+1, want, box)
+			}
+		}
+		for _, pw := range []string{first, second, newPw} {
+			if strings.Contains(box, pw) || strings.Contains(box, base64.StdEncoding.EncodeToString(utf16Quoted(pw))) {
+				t.Fatalf("第 %d 级确认框泄露了口令", i+1)
+			}
 		}
 	}
-	for _, pw := range []string{first, second, newPw} {
-		if strings.Contains(box, pw) {
-			t.Fatalf("确认框泄露了口令")
-		}
+	if !strings.Contains(lvl2.Summary, "不可撤销") {
+		t.Fatalf("第二级应提示不可撤销: %q", lvl2.Summary)
 	}
+	// 注意 Samba 的「旧口令宽限」：重置后上一代口令在宽限期内仍可能被接受，所以这里只断言「新口令可以绑定」，
+	// 不断言「旧口令一定失败」（那取决于 Samba 的版本与宽限设置）。
 	if err := bindAs(t, lb.ca, upn, second); err != nil {
 		t.Fatalf("导入重置后新口令应能绑定: %v", err)
 	}
@@ -393,6 +403,57 @@ func TestLabLDIFPasswordRefusedWhenReadOnlyAndOnPlaintext(t *testing.T) {
 	}
 	if err := bindAs(t, lb.ca, upn, first); err != nil {
 		t.Fatalf("明文连接上的导入不应改动口令: %v", err)
+	}
+}
+
+// #87 评审修订：账号原带 PASSWD_NOTREQD 时，导入重置口令不隐式改 userAccountControl，
+// 但两级确认框逐个列出该账号并提示「允许空口令，重置后仍保留此标志」，审计同样记录这条提示。
+func TestLabLDIFPasswordKeepsNotReqAndWarns(t *testing.T) {
+	lb, ou := newWriteLab(t)
+	ctx := context.Background()
+	op := access.Local("lab")
+	sam := fmt.Sprintf("t87n%d", time.Now().UnixNano()%1e9)
+	upn := sam + "@lab.touchad.test"
+	first, second := "TouchAD-Lab-First1!", "TouchAD-Lab-NotReq4!"
+	u, err := lb.svc.CreateUser(ctx, op, CreateUserRequest{DomainID: lb.domID, ParentDN: ou, Name: sam, SAM: sam, UPN: upn, Password: secret.FromString(first), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lb.svc.ModifyEntry(ctx, op, ModifyRequest{DomainID: lb.domID, DN: u.DN, Changes: []AttrChange{{Op: OpReplace, Attr: "userAccountControl", Values: []string{"544"}}}}); err != nil {
+		t.Fatalf("置 PASSWD_NOTREQD: %v", err)
+	}
+	src := fmt.Sprintf("dn: %s\nchangetype: modify\nreplace: unicodePwd\nunicodePwd:: %s\n-\n", u.DN, base64.StdEncoding.EncodeToString(utf16Quoted(second)))
+	plan, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(src)))
+	if err != nil || plan.Counts.Invalid != 0 || plan.Counts.HighRisk != 1 {
+		t.Fatalf("预览: %+v %v", plan.Counts, err)
+	}
+	before := lb.conf.count()
+	if res, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(src)), ImportOptions{PlanDigest: plan.PlanDigest}, nil); err != nil || res.Succeeded != 1 {
+		t.Fatalf("导入: %+v %v", res, err)
+	}
+	if lb.conf.count() != before+2 {
+		t.Fatalf("应弹两级确认框: %d→%d", before, lb.conf.count())
+	}
+	lb.conf.mu.Lock()
+	lvl2 := lb.conf.reqs[len(lb.conf.reqs)-1]
+	lb.conf.mu.Unlock()
+	box := strings.Join(lvl2.Risks, "\n") + strings.Join(lvl2.Targets, "\n")
+	if !strings.Contains(box, u.DN) || !strings.Contains(box, "重置后仍保留此标志") {
+		t.Fatalf("第二级应逐个列出账号并提示 PASSWD_NOTREQD:\n%s", box)
+	}
+	if v, _ := lb.entryAttr(t, u.DN, "userAccountControl"); len(v) != 1 || v[0] != "544" {
+		t.Fatalf("导入不应隐式改 userAccountControl: %v", v)
+	}
+	if err := bindAs(t, lb.ca, upn, second); err != nil {
+		t.Fatalf("重置后新口令应能绑定（旧口令在 Samba 的宽限期内可能仍能绑定，故不断言其失败）: %v", err)
+	}
+	rs, _, _ := lb.rec.List(ctx, store.AuditFilter{}, store.Page{Limit: 1000})
+	var saw bool
+	for _, r := range rs {
+		saw = saw || strings.Contains(string(r.Detail), "重置后仍保留此标志")
+	}
+	if !saw {
+		t.Fatal("审计应记录 PASSWD_NOTREQD 提示")
 	}
 }
 

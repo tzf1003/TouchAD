@@ -80,6 +80,9 @@ type ImportHighRisk struct {
 	DN      string   `json:"dn"`
 	Risks   []string `json:"-"`
 	RisksEN []string `json:"-"`
+	// PwAttrs 是这条记录写入的口令类属性名（不含值）；NotReq 表示目标账号重置口令后仍带 PASSWD_NOTREQD。供二级确认与审计。
+	PwAttrs []string `json:"-"`
+	NotReq  bool     `json:"-"`
 }
 
 // ImportItem 是预览里的一条记录。Lines 是写出内容的纯文本摘要（敏感值已屏蔽，只当文本显示）。
@@ -156,12 +159,14 @@ type ImportProgress struct {
 }
 
 type ldifVerdict struct {
-	line   int
-	typ    ldif.ChangeType
-	hash   [32]byte
-	status string
-	high   bool
-	risks  []string // 预览时判定的风险原因（中文原文）；执行时写服务算出的原因必须是它的子集
+	line    int
+	typ     ldif.ChangeType
+	hash    [32]byte
+	status  string
+	high    bool
+	pwAttrs []string // 这条记录写入的口令类属性名（只有名字，供确认框与审计）
+	notReq  bool     // 目标账号写口令后仍带 PASSWD_NOTREQD（需在确认框里逐个提示）
+	risks   []string // 预览时判定的风险原因（中文原文）；执行时写服务算出的原因必须是它的子集
 }
 
 type ldifAnalysis struct {
@@ -390,6 +395,7 @@ func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID 
 					// 高风险全部记录（含原因），不设上限地收集；是否过多由 ImportLDIF 判断并拒绝。
 					hr := ImportHighRisk{Index: idx, Line: item.Line, Type: item.Type, DN: item.DN}
 					hr.Risks, hr.RisksEN = lastRisk.Risks, lastRisk.RisksEN
+					hr.PwAttrs, hr.NotReq = v.pwAttrs, v.notReq
 					a.high = append(a.high, hr)
 				} else if len(a.plain) < maxBatchTargets {
 					a.plain = append(a.plain, item.DN)
@@ -662,6 +668,7 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 				return fail(err)
 			}
 		}
+		v.pwAttrs = pwNames
 		risk.merge(classifyChanges(ldapx.Entry{}, rest, sens))
 		risk.merge(passwordWriteRisk(rest, withClasses(ldapx.Entry{}, req.ObjectClasses)))
 		risk.merge(s.location(st.domainID, dn))
@@ -695,6 +702,8 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 				return fail(err)
 			}
 		}
+		v.pwAttrs = pwNames
+		v.notReq = passwordKeepsNotReq(changes, cur.ent)
 		risk.merge(classifyChanges(cur.ent, changes, sens))
 		risk.merge(passwordWriteRisk(changes, withClasses(cur.ent, classes)))
 		risk.merge(s.location(st.domainID, dn))
@@ -909,6 +918,13 @@ func (s *Service) ImportLDIF(ctx context.Context, actor access.Actor, domainID s
 	req.Risks, req.RisksEN = risksZH, risksEN
 	req.Targets, req.TargetsTotal = a.targets, todo
 	req.Digest = a.plan.Digest
+	if pw := passwordRecords(a); len(pw) > 0 {
+		// #87：含口令类属性的批次走两级原生确认——第一级（上面的常规确认框）列出对象与属性名，第二级再确认「不可撤销」。
+		req.Reconfirm = passwordReconfirm(pw)
+		if d, ok := req.Detail.(map[string]any); ok {
+			d["restricted_records"] = passwordAudit(pw)
+		}
+	}
 	gr, err := s.guard.Check(ctx, req)
 	if err != nil {
 		return ImportResult{}, err
@@ -1088,4 +1104,56 @@ func batchRisks(a *ldifAnalysis, todo int) (zh, en []string) {
 		en = append(en, clipRunes(fmt.Sprintf("High-risk #%d (line %d) %s %s: %s", h.Index, h.Line, h.Type, dn, strings.Join(h.RisksEN, "; ")), maxRiskLineRunes))
 	}
 	return zh, en
+}
+
+// passwordRecords 返回将执行的高风险记录里写口令类属性的那些（口令记录一定是高风险）。
+func passwordRecords(a *ldifAnalysis) []ImportHighRisk {
+	var out []ImportHighRisk
+	for _, h := range a.high {
+		if len(h.PwAttrs) > 0 {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// passwordAudit 是写进批次审计 Detail 的口令记录摘要：序号、行号、DN、属性名与 PASSWD_NOTREQD 提示，没有任何值。
+func passwordAudit(pw []ImportHighRisk) []map[string]any {
+	out := make([]map[string]any, 0, len(pw))
+	for _, h := range pw {
+		m := map[string]any{"index": h.Index, "line": h.Line, "dn": h.DN, "attributes": h.PwAttrs}
+		if h.NotReq {
+			m["notreqd_warning"] = notReqWarnZH
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// passwordReconfirm 生成第二级确认框：强调口令写入不可撤销，并再次逐个列出要写口令的对象（含属性名）与「保留 PASSWD_NOTREQD」的账号。
+// 值永远不出现。
+func passwordReconfirm(pw []ImportHighRisk) *access.Reconfirm {
+	rc := &access.Reconfirm{
+		Summary:   fmt.Sprintf("再次确认：将写入 %d 个对象的口令类属性，这不可撤销", len(pw)),
+		SummaryEN: fmt.Sprintf("Confirm again: password attributes will be written on %d objects; this cannot be undone", len(pw)),
+		Risks: []string{
+			"口令写入后不可撤销：账号原来的口令立即失效，原值无法恢复；要改回只能由你再重置一次",
+			"口令值不会显示在这里，也不会写进日志与审计；审计只记录对象与属性名",
+		},
+		RisksEN: []string{
+			"Writing a password cannot be undone: the account's old password stops working immediately and cannot be restored; changing it back means resetting it again",
+			"Password values are not shown here and are never written to logs or audit; the audit records only objects and attribute names",
+		},
+		TargetsTotal: len(pw),
+	}
+	for _, h := range pw {
+		dn := clipRunes(cleanText(h.DN), maxRiskDNRunes)
+		names := joinClean(h.PwAttrs)
+		rc.Targets = append(rc.Targets, clipRunes(fmt.Sprintf("%s（%s）", dn, names), maxRiskLineRunes))
+		if h.NotReq {
+			rc.Risks = append(rc.Risks, clipRunes(fmt.Sprintf("%s：%s", dn, notReqWarnZH), maxRiskLineRunes))
+			rc.RisksEN = append(rc.RisksEN, clipRunes(fmt.Sprintf("%s: %s", dn, notReqWarnEN), maxRiskLineRunes))
+		}
+	}
+	return rc
 }

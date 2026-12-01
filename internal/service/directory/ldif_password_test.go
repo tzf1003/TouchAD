@@ -74,8 +74,8 @@ func TestImportLDIFPasswordRecordsAreHighRiskAndMasked(t *testing.T) {
 	}
 }
 
-// 整批导入只弹一次原生确认；确认框列出对象与属性名，不含值；审计无值；服务器收到的是真实口令值。
-func TestImportLDIFPasswordImportConfirmsOnceAndNeverLeaks(t *testing.T) {
+// 含口令的批次走两级原生确认（#87 评审）：第一级列出对象与属性名，第二级再确认不可撤销；任何一级都不含值；审计无值；服务器收到的是真实口令值。
+func TestImportLDIFPasswordImportTwoLevelConfirmAndNeverLeaks(t *testing.T) {
 	e := ldifEnv(t)
 	e.withAlice("512")
 	e.writable(t)
@@ -85,19 +85,26 @@ func TestImportLDIFPasswordImportConfirmsOnceAndNeverLeaks(t *testing.T) {
 	if err != nil || res.Succeeded != 3 || res.Failed != 0 {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	if e.conf.n != 1 {
-		t.Fatalf("整批只应弹一次确认框: %d", e.conf.n)
+	if e.conf.n != 2 || len(e.conf.all) != 2 {
+		t.Fatalf("含口令的批次应弹两级确认框: %d %d", e.conf.n, len(e.conf.all))
 	}
-	cr := e.conf.last
-	if cr.Risk != access.RiskHigh {
-		t.Fatalf("确认框应是高风险: %v", cr.Risk)
-	}
-	box := strings.Join(cr.Risks, "\n") + strings.Join(cr.RisksEN, "\n") + strings.Join(cr.Targets, "\n") + cr.Summary + cr.SummaryEN
-	noPwdLeak(t, "确认框", box, pwdA, pwdB, pwdC)
-	for _, want := range []string{aliceDN, "CN=newbie," + corpDN, "unicodePwd", "userPassword"} {
-		if !strings.Contains(box, want) {
-			t.Fatalf("确认框应列出 %q:\n%s", want, box)
+	for i, cr := range e.conf.all {
+		if cr.Risk != access.RiskHigh || cr.Stage != i+1 || cr.Stages != 2 {
+			t.Fatalf("第 %d 个确认框应是高风险的 %d/2 级: %+v", i+1, i+1, cr)
 		}
+		box := strings.Join(cr.Risks, "\n") + strings.Join(cr.RisksEN, "\n") + strings.Join(cr.Targets, "\n") + cr.Summary + cr.SummaryEN
+		noPwdLeak(t, "确认框", box, pwdA, pwdB, pwdC)
+		for _, want := range []string{aliceDN, "CN=newbie," + corpDN, "unicodePwd", "userPassword"} {
+			if !strings.Contains(box, want) {
+				t.Fatalf("第 %d 级确认框应列出 %q:\n%s", i+1, want, box)
+			}
+		}
+	}
+	if s2 := e.conf.all[1]; !strings.Contains(s2.Summary+strings.Join(s2.Risks, ""), "不可撤销") || !strings.Contains(s2.SummaryEN+strings.Join(s2.RisksEN, ""), "cannot be undone") {
+		t.Fatalf("第二级应强调不可撤销: %+v", s2)
+	}
+	if !strings.Contains(e.auditText(t), `"confirm_levels":2`) {
+		t.Fatalf("审计应记录两级确认:\n%s", e.auditText(t))
 	}
 	// 服务器收到的是真实值（发出时刻的深拷贝）。
 	var gotA, gotB, gotC bool
@@ -175,6 +182,109 @@ func TestImportLDIFPasswordRefusedInReadOnlyMode(t *testing.T) {
 	}
 }
 
+// 第二级被拒绝 → 整批不写，也不执行任何记录；批次里没有口令时仍只弹一级（见 ldif_review_test）。
+func TestImportLDIFPasswordSecondLevelDeclinedWritesNothing(t *testing.T) {
+	e := ldifEnv(t)
+	e.withAlice("512")
+	e.writable(t)
+	src := passwordLDIF()
+	p := e.previewDigest(t, src)
+	e.conf.during = func() {
+		e.conf.answer = e.conf.n < 2 // 第一级通过，第二级拒绝
+	}
+	_, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest}, nil)
+	wantCode(t, err, "access.confirm_declined")
+	if e.conf.n != 2 || len(e.writes()) != 0 {
+		t.Fatalf("应弹到第二级且不写入: confirms=%d writes=%v", e.conf.n, e.writes())
+	}
+}
+
+// 账号原本带 PASSWD_NOTREQD：导入不隐式改 userAccountControl；确认框（两级）逐个列出该账号并提示；审计记录该提示。
+func TestImportLDIFPasswordKeepsNotReqAndWarns(t *testing.T) {
+	e := ldifEnv(t)
+	e.withAlice("544") // NORMAL_ACCOUNT | PASSWD_NOTREQD
+	e.writable(t)
+	src := "dn: " + aliceDN + "\nchangetype: modify\nreplace: unicodePwd\nunicodePwd:: " + pwdB64(pwdA) + "\n-\n\n"
+	p := e.previewDigest(t, src)
+	if p.Counts.Invalid != 0 || p.Counts.HighRisk != 1 {
+		t.Fatalf("应有效且高风险: %+v %+v", p.Counts, p.Items)
+	}
+	res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest}, nil)
+	if err != nil || res.Succeeded != 1 {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	for i, cr := range e.conf.all {
+		box := strings.Join(cr.Risks, "\n") + strings.Join(cr.Targets, "\n")
+		if !strings.Contains(box, aliceDN) || !strings.Contains(box, "该账号允许空口令") || !strings.Contains(box, "重置后仍保留此标志") {
+			t.Fatalf("第 %d 级确认框应逐个列出账号并提示 PASSWD_NOTREQD:\n%s", i+1, box)
+		}
+		if en := strings.Join(cr.RisksEN, "\n"); !strings.Contains(en, "PASSWD_NOTREQD") || !strings.Contains(en, aliceDN) {
+			t.Fatalf("英文确认框缺提示:\n%s", en)
+		}
+	}
+	if len(e.conf.all) != 2 {
+		t.Fatalf("两级: %d", len(e.conf.all))
+	}
+	// 不隐式改 userAccountControl：发出的请求里没有这个属性。
+	e.conn.mu.Lock()
+	for _, m := range e.conn.sent {
+		if _, ok := m["useraccountcontrol"]; ok {
+			t.Fatalf("导入不应隐式改 userAccountControl: %v", m)
+		}
+	}
+	e.conn.mu.Unlock()
+	// 审计记录该提示（批次判定 + 单条判定）。
+	if text := e.auditText(t); strings.Count(text, "重置后仍保留此标志") < 3 || !strings.Contains(text, "notreqd_warning") {
+		t.Fatalf("审计应记录 PASSWD_NOTREQD 提示(%d):\n%s", strings.Count(text, "重置后仍保留此标志"), text)
+	}
+	noPwdLeak(t, "审计", e.auditText(t), pwdA)
+}
+
+// 账号没有 PASSWD_NOTREQD 时不出现该提示。
+func TestImportLDIFPasswordNoNotReqWarningWhenFlagAbsent(t *testing.T) {
+	e := ldifEnv(t)
+	e.withAlice("512")
+	e.writable(t)
+	src := "dn: " + aliceDN + "\nchangetype: modify\nreplace: unicodePwd\nunicodePwd:: " + pwdB64(pwdA) + "\n-\n\n"
+	p := e.previewDigest(t, src)
+	if _, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, cr := range e.conf.all {
+		if strings.Contains(strings.Join(cr.Risks, ""), "允许空口令") {
+			t.Fatalf("不应有 NOTREQD 提示: %v", cr.Risks)
+		}
+	}
+}
+
+// userPassword 的清除（delete / 空 replace）同样是口令类属性写入：高风险，明文连接上无效。
+func TestImportLDIFUserPasswordClearIsPasswordWrite(t *testing.T) {
+	e := ldifEnv(t)
+	e.withAlice("512")
+	e.writable(t)
+	for _, src := range []string{
+		"dn: " + aliceDN + "\nchangetype: modify\ndelete: userPassword\n-\n\n",
+		"dn: " + aliceDN + "\nchangetype: modify\nreplace: userPassword\n-\n\n",
+	} {
+		p := e.previewDigest(t, src)
+		if p.Counts.Invalid != 0 || p.Counts.HighRisk != 1 {
+			t.Fatalf("清除 userPassword 应是高风险: %+v %+v", p.Counts, p.Items)
+		}
+		res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest}, nil)
+		if err != nil || res.Succeeded != 1 {
+			t.Fatalf("res=%+v err=%v", res, err)
+		}
+		if got := len(e.conf.all); got%2 != 0 || got == 0 {
+			t.Fatalf("口令属性（含清除）应走两级确认: %d", got)
+		}
+	}
+	e.conn.insecure.Store(true)
+	p := e.previewDigest(t, "dn: "+aliceDN+"\nchangetype: modify\ndelete: userPassword\n-\n\n")
+	if p.Counts.Invalid != 1 {
+		t.Fatalf("明文连接上清除口令属性应无效: %+v", p.Counts)
+	}
+}
+
 // 操作员在原生确认框里拒绝 → 整批不写。
 func TestImportLDIFPasswordDeclinedWritesNothing(t *testing.T) {
 	e := ldifEnv(t)
@@ -215,7 +325,8 @@ func TestImportLDIFDerivedPasswordAttributesStayRefused(t *testing.T) {
 	e := ldifEnv(t)
 	e.withAlice("512")
 	e.writable(t)
-	for _, attr := range []string{"supplementalCredentials", "dBCSPwd", "ntPwdHistory", "lmPwdHistory", "msDS-ManagedPassword", "trustAuthIncoming"} {
+	for _, attr := range []string{"supplementalCredentials", "dBCSPwd", "ntPwdHistory", "lmPwdHistory", "msDS-ManagedPassword", "trustAuthIncoming",
+		"msDS-KeyCredentialLink", "msTPM-OwnerInformation", "msFVE-KeyPackage", "msDS-ManagedPasswordId", "msPKI-CredentialRoamingTokens"} {
 		src := "dn: " + aliceDN + "\nchangetype: modify\nreplace: " + attr + "\n" + attr + ":: AAECAw==\n-\n\n"
 		p := e.previewDigest(t, src)
 		if p.Counts.Invalid != 1 || p.Counts.HighRisk != 0 {
@@ -277,6 +388,24 @@ func TestGenericWritesStillRejectPasswordAttributes(t *testing.T) {
 	wantCode(t, err, CodePasswordAttribute)
 	if len(e.writes()) != 0 {
 		t.Fatalf("writes=%v", e.writes())
+	}
+}
+
+// 派生/凭据材料的判定先经 AttrBase 规范化：选项、oid. 前缀、OID 前导零、大小写都绕不过。
+func TestIsDerivedPasswordAttrNormalizes(t *testing.T) {
+	for _, n := range []string{"supplementalCredentials", "SUPPLEMENTALCREDENTIALS;binary", " dBCSPwd ", "ntPwdHistory;range=0-*", "oid.1.2.840.113556.1.4.125",
+		"1.2.840.113556.1.4.0125", "msDS-KeyCredentialLink", "msds-keycredentiallink;binary", "MSDS-KEYCREDENTIALLINK", "msTPM-OwnerInformation", "msFVE-KeyPackage;binary"} {
+		if !isDerivedPasswordAttr(n) {
+			t.Errorf("%q 应判为派生/凭据材料", n)
+		}
+	}
+	for _, n := range []string{"unicodePwd", "userPassword", "unicodePwd;binary", "ms-Mcs-AdmPwd", "description", "msDS-SupportedEncryptionTypes"} {
+		if isDerivedPasswordAttr(n) {
+			t.Errorf("%q 不应判为派生材料", n)
+		}
+	}
+	if got := derivedNames([]string{"description", "msDS-KeyCredentialLink;binary", "MSDS-KEYCREDENTIALLINK"}); len(got) != 1 {
+		t.Errorf("derivedNames 应去重: %v", got)
 	}
 }
 

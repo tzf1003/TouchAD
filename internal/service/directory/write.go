@@ -617,7 +617,7 @@ func (s *Service) ModifyEntry(ctx context.Context, actor access.Actor, in Modify
 		summary:   fmt.Sprintf("修改 %s 的属性：%s", dn, strings.Join(names, "、")),
 		summaryEN: fmt.Sprintf("Modify attributes of %s: %s", dn, strings.Join(names, ", ")),
 		changes:   changeAudit(pre, changes, sens),
-		extra:     passwordExtra(pwNames),
+		extra:     passwordExtra(pwNames, passwordKeepsNotReq(changes, pre)),
 		digest:    digestOf(append([]string{dn}, changeDigest(changes, sens)...)...),
 		exec: func(ctx context.Context, c ldapx.Conn) error {
 			return mapPasswordWriteErr(c.Modify(ctx, dn, changes), changes)
@@ -723,7 +723,7 @@ func (s *Service) AddEntry(ctx context.Context, actor access.Actor, in AddReques
 		summary:   "新建目录条目 " + dn,
 		summaryEN: "Create directory entry " + dn,
 		changes:   changeAudit(ldapx.Entry{}, changes, sens),
-		extra:     passwordExtra(pwNames),
+		extra:     passwordExtra(pwNames, false),
 		digest:    digestOf(append([]string{dn}, changeDigest(changes, sens)...)...),
 		exec: func(ctx context.Context, c ldapx.Conn) error {
 			return mapPasswordWriteErr(c.Add(ctx, dn, newAttrs), changes)

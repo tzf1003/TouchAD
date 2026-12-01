@@ -41,16 +41,39 @@ var derivedPasswordAttrs = map[string]bool{
 	"currentvalue": true, "priorvalue": true,
 }
 
-// isDerivedPasswordAttr 报告属性是否属于不能直接写入的口令派生材料。
+// credentialMaterialAttrs 是不属于「口令类属性」清单、但同样是目录保管/构造的凭据材料的属性（小写基名），导入里一律拒绝：
+//   - msDS-KeyCredentialLink（及反向链接）：影子凭据，写入即可让攻击者以该账号免口令认证；
+//   - msTPM-OwnerInformation、msFVE-KeyPackage：TPM 所有者口令哈希与 BitLocker 密钥包，由客户端按协议生成；
+//   - msDS-ManagedPasswordId / PreviousId：gMSA 口令轮换状态（构造/只读）；
+//   - msPKI-CredentialRoamingTokens：漫游凭据密文。
+//
+// 它们的值不是人写的，导入没有合法场景。清单依据 MS-ADTS 的机密/构造属性与本仓库的敏感属性清单（internal/redact）核对过。
+var credentialMaterialAttrs = map[string]bool{
+	"msds-keycredentiallink": true, "msds-keycredentiallink-bl": true, "ms-ds-keycredentiallink": true,
+	"mstpm-ownerinformation": true, "msfve-keypackage": true,
+	"msds-managedpasswordid": true, "msds-managedpasswordpreviousid": true, "mspki-credentialroamingtokens": true,
+}
+
+// derivedOIDs 是上述属性里已知的 attributeID：写入口只接受属性名（validateName），这里是第二道闸，防止以后放宽名字校验时被 OID 写法绕过。
+var derivedOIDs = map[string]bool{
+	"1.2.840.113556.1.4.55": true, "1.2.840.113556.1.4.94": true, "1.2.840.113556.1.4.160": true, "1.2.840.113556.1.4.125": true,
+	"1.2.840.113556.1.4.129": true, "1.2.840.113556.1.4.135": true, "1.2.840.113556.1.4.539": true, "1.2.840.113556.1.4.540": true,
+	"1.2.840.113556.1.4.27": true, "1.2.840.113556.1.4.2196": true, "1.2.840.113556.1.4.2328": true,
+}
+
+// isDerivedPasswordAttr 报告属性是否属于不能直接写入的口令派生/凭据材料。先经 redact.AttrBase 规范成基名
+// （去 ;binary 等选项、oid. 前缀、OID 前导零、转小写），再比对清单与 OID。
 func isDerivedPasswordAttr(name string) bool {
 	k := attrKey(name)
-	if derivedPasswordAttrs[k] {
+	if derivedPasswordAttrs[k] || credentialMaterialAttrs[k] || derivedOIDs[k] {
 		return true
 	}
 	flat := strings.ReplaceAll(k, "-", "")
-	for d := range derivedPasswordAttrs {
-		if strings.ReplaceAll(d, "-", "") == flat {
-			return true
+	for _, m := range []map[string]bool{derivedPasswordAttrs, credentialMaterialAttrs} {
+		for d := range m {
+			if strings.ReplaceAll(d, "-", "") == flat {
+				return true
+			}
 		}
 	}
 	return false
@@ -72,11 +95,13 @@ func passwordNames(names []string) []string {
 	return out
 }
 
-// derivedNames 返回 names 里不能直接写的口令派生属性。
+// derivedNames 返回 names 里不能直接写的口令派生/凭据材料属性（不要求属性在口令类清单里）。
 func derivedNames(names []string) []string {
 	var out []string
-	for _, n := range passwordNames(names) {
-		if isDerivedPasswordAttr(n) {
+	seen := map[string]bool{}
+	for _, n := range names {
+		if k := attrKey(n); isDerivedPasswordAttr(n) && !seen[k] {
+			seen[k] = true
 			out = append(out, n)
 		}
 	}
@@ -85,7 +110,7 @@ func derivedNames(names []string) []string {
 
 // derivedPasswordErr 是写入派生口令材料的拒绝错误（只含属性名，不含值）。
 func derivedPasswordErr(attrs []string) error {
-	return errs.New(CodePasswordDerived, "这些属性是目录依据口令派生或保管的口令材料，不能直接写入（"+joinClean(attrs)+"）：请改写 unicodePwd 让目录自己生成").
+	return errs.New(CodePasswordDerived, "这些属性是目录依据口令派生或保管的口令/凭据材料，不能直接写入（"+joinClean(attrs)+"）：请改写 unicodePwd 让目录自己生成").
 		WithHint("导入里要设置账号口令，请写 unicodePwd（base64 的 UTF-16LE 带引号口令）")
 }
 
@@ -102,16 +127,15 @@ func joinClean(names []string) string {
 //   - 不在 LDIF 导入批次里（通用属性编辑、MCP 等）→ 一律拒绝并写审计，与 #17/#18 一致；
 //   - 在导入批次里：口令派生材料（derivedPasswordAttrs）拒绝并写审计，其余放行，由后面的高风险确认、加密通道与值校验把关。
 func (s *Service) rejectOrAllowPasswordAttrs(ctx context.Context, actor access.Actor, action, domainID, dn string, names []string) error {
-	pw := passwordNames(names)
-	if len(pw) == 0 {
-		return nil
-	}
 	if importCover(ctx) == nil {
+		if len(passwordNames(names)) == 0 {
+			return nil
+		}
 		return s.rejectPasswordAttrs(ctx, actor, action, domainID, dn, names)
 	}
 	if d := derivedNames(names); len(d) > 0 {
 		return s.guard.Reject(ctx, s.req(actor, action, domainID, "写入口令派生属性被拒绝", "Writing a derived password attribute was rejected", dn, map[string]any{"attributes": d}),
-			CodePasswordDerived, "这些属性是目录依据口令派生或保管的口令材料，不能直接写入")
+			CodePasswordDerived, "这些属性是目录依据口令派生或保管的口令/凭据材料，不能直接写入")
 	}
 	return nil
 }
@@ -125,14 +149,13 @@ func validatePasswordChanges(changes []ldapx.Change, classes []string) error {
 	for _, c := range changes {
 		k := attrKey(c.Attr)
 		switch {
+		case isDerivedPasswordAttr(k):
+			return derivedPasswordErr([]string{c.Attr})
 		case k == "useraccountcontrol":
 			if v, ok := uacOf(c.Vals); ok && c.Op != ldapx.ModDelete {
 				uacChange, uacNew = true, v
 			}
 		case IsPasswordAttribute(k):
-			if isDerivedPasswordAttr(k) {
-				return derivedPasswordErr([]string{c.Attr})
-			}
 			if k == "unicodepwd" {
 				pwdChange = true
 				if len(c.Vals) == 0 {
@@ -238,8 +261,36 @@ func passwordWriteRisk(changes []ldapx.Change, pre ldapx.Entry) WriteRisk {
 	}
 	if hasPwd {
 		r.merge(passwordRisk(pre))
+		if passwordKeepsNotReq(changes, pre) {
+			r.add(notReqWarnZH, notReqWarnEN)
+		}
 	}
 	return r
+}
+
+// 账号原本带 PASSWD_NOTREQD 时，导入重置口令不隐式改 userAccountControl（导入只做文件里写明的事）：
+// 但确认框必须逐个列出这些账号并提示，审计也记录这条提示（它是风险原因，随判定记录一起写入）。
+const (
+	notReqWarnZH = "该账号允许空口令（PASSWD_NOTREQD），重置后仍保留此标志"
+	notReqWarnEN = "This account allows empty passwords (PASSWD_NOTREQD); the flag is kept after the reset"
+)
+
+// passwordKeepsNotReq 报告：这次写入会设置 unicodePwd，且写入之后账号仍带 PASSWD_NOTREQD（原本带且本次没清掉）。
+// 同一条记录里「写口令又置位」已被 validatePasswordChanges 拒绝，所以这里只会是「原本就带」。
+func passwordKeepsNotReq(changes []ldapx.Change, pre ldapx.Entry) bool {
+	var hasPwd bool
+	uac, ok := uacOf(pre.Get("userAccountControl"))
+	for _, c := range changes {
+		switch k := attrKey(c.Attr); {
+		case k == "unicodepwd":
+			hasPwd = true
+		case k == "useraccountcontrol" && c.Op != ldapx.ModDelete:
+			if v, ok2 := uacOf(c.Vals); ok2 {
+				uac, ok = v, true
+			}
+		}
+	}
+	return hasPwd && ok && uac&uacPasswdNotReq != 0
 }
 
 // withClasses 返回带指定 objectClass 的条目副本（给新建/尚不存在的对象做风险判定用）。
@@ -271,11 +322,17 @@ func wipeAttrChanges(changes []AttrChange) {
 }
 
 // passwordExtra 是写入口令类属性时放进审计 Detail 的附加信息：只有属性名。
-func passwordExtra(pwNames []string) map[string]any {
+//
+// 键名不能带 password/passwd/pwd/credential 等字样：审计脱敏按键名遮蔽，带这些字样的键会被整个写成 ***，审计就看不到属性名了。
+func passwordExtra(pwNames []string, notReq bool) map[string]any {
 	if len(pwNames) == 0 {
 		return nil
 	}
-	return map[string]any{"password_attributes": pwNames}
+	m := map[string]any{"restricted_attributes": pwNames}
+	if notReq {
+		m["notreqd_warning"] = notReqWarnZH
+	}
+	return m
 }
 
 // mapPasswordWriteErr 在这次写入涉及 unicodePwd 时，把目录对口令的拒绝转成 #18 同一套可读错误（不含口令）。
