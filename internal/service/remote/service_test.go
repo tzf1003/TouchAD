@@ -136,6 +136,11 @@ var dev1 = Device{ID: "d1", Name: "WLWS1", Protocol: remote.ProtocolWinRM, Host:
 
 func setup(t *testing.T, authz remote.DeviceAuthorizer, pins []string) *env {
 	t.Helper()
+	return setupIdle(t, authz, pins, time.Minute)
+}
+
+func setupIdle(t *testing.T, authz remote.DeviceAuthorizer, pins []string, idle time.Duration) *env {
+	t.Helper()
 	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +152,7 @@ func setup(t *testing.T, authz remote.DeviceAuthorizer, pins []string) *env {
 	g.SetConfirmer(conf)
 	e := &env{d: &fakeDialer{}, rec: rec, conf: conf, g: g, creds: &fakeCreds{at: time.Unix(1, 0)}}
 	e.svc = New(g, Deps{Devices: fakeDevices{"d1": dev1, "d2": {ID: "d2", Name: "S", Protocol: remote.ProtocolWinRM, Host: "s.win.test", HTTPS: true, SkipVerify: true, Auth: "ntlm"}},
-		Authorizer: authz, Credentials: e.creds, Pins: fakePins{pins}, Dialer: e.d}, time.Minute)
+		Authorizer: authz, Credentials: e.creds, Pins: fakePins{pins}, Dialer: e.d}, idle)
 	e.svc.SetNotify(func(s Status) { e.mu.Lock(); e.status = append(e.status, s); e.mu.Unlock() })
 	t.Cleanup(e.svc.Close)
 	return e
@@ -446,5 +451,34 @@ func TestInvalidRequests(t *testing.T) {
 	}
 	if _, err := e.svc.Connect(context.Background(), actor, "nope", "c1", nil); codeOf(err) != CodeDeviceNotFound {
 		t.Fatalf("未知设备: %v", err)
+	}
+}
+
+// 长命令运行期间会话不能被空闲回收误杀：keepAlive 要定期 Touch（命令时长远超空闲时间）。
+func TestLongExecIsNotRecycledByIdleSweep(t *testing.T) {
+	oldTouch := touchEvery
+	touchEvery = 20 * time.Millisecond
+	defer func() { touchEvery = oldTouch }()
+
+	e := setupIdle(t, allowList{"d1": true}, nil, 150*time.Millisecond)
+	e.writeMode(t)
+	e.d.setup = func(s *fakeSession) {
+		s.execFn = func(ctx context.Context, _ remote.Command, _, _ io.Writer) (int, error) {
+			// 命令运行 400ms（> 空闲时间 150ms），期间有人触发空闲回收。
+			deadline := time.Now().Add(400 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				time.Sleep(25 * time.Millisecond)
+				if n := e.svc.pool.Sweep(); n != 0 {
+					return 0, errors.New("在途命令的会话被空闲回收")
+				}
+			}
+			return 0, nil
+		}
+	}
+	if _, err := e.svc.Exec(context.Background(), actor, ExecRequest{DeviceID: "d1", CredentialID: "c1", Spec: remote.Command{Line: "long"}}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if e.d.sess[0].closed.Load() {
+		t.Fatal("会话不应被关闭")
 	}
 }

@@ -31,7 +31,7 @@ func (remoteDialer) Dial(ctx context.Context, spec remotesvc.DialSpec, report di
 		if err := winrm.Probe(ctx, t, report); err != nil {
 			return nil, err
 		}
-		c, err := winrm.New(t)
+		c, err := winrm.New(t) // New 复制口令：服务层在 Dial 返回后会清零 spec.Secret，不影响已建立的 Client
 		if err != nil {
 			return nil, err
 		}

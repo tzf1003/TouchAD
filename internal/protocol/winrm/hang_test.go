@@ -58,12 +58,17 @@ type fakeTransport struct {
 	onSignal     func()        // 收到 Signal 时回调（在锁外）
 	ignoreSignal bool          // Signal 不能让命令结束
 	deleteErr    error         // 非空：Delete 失败
+	deletes      int           // 收到的 Delete 次数
 }
 
 func (f *fakeTransport) Transport(*mwinrm.Endpoint) error { return nil }
 
 func (f *fakeTransport) Post(_ *mwinrm.Client, msg *soap.SoapMessage) (string, error) {
-	s := msg.String()
+	return f.respond(msg.String())
+}
+
+// respond 按请求报文模拟 WinRS 服务端；HTTPS 的假服务器（https_secret_test.go）复用它。
+func (f *fakeTransport) respond(s string) (string, error) {
 	if strings.Contains(s, nsShell+"Receive") && f.holdReceive != nil {
 		<-f.holdReceive
 		f.mu.Lock()
@@ -96,6 +101,7 @@ func (f *fakeTransport) Post(_ *mwinrm.Client, msg *soap.SoapMessage) (string, e
 		return xmlHead + nsShell + "ReceiveResponse" + xmlMid + `<rsp:ReceiveResponse>` + out +
 			`<rsp:CommandState CommandId="C1" State="` + nsShell + `CommandState/` + state + `">` + extra + `</rsp:CommandState></rsp:ReceiveResponse>` + xmlTail, nil
 	case strings.Contains(s, "transfer/Delete"):
+		f.deletes++
 		return "", f.deleteErr
 	case strings.Contains(s, "transfer/Create"):
 		return xmlHead + "http://schemas.xmlsoap.org/ws/2004/09/transfer/CreateResponse" + xmlMid + `<rsp:Shell><rsp:ShellId>S1</rsp:ShellId></rsp:Shell>` + xmlTail, nil

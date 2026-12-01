@@ -63,6 +63,27 @@ func TestWriteKrb5Conf(t *testing.T) {
 	}
 }
 
+// realm/KDC 会被原样写进 krb5.conf：换行等控制字符可注入额外配置项（例如改写 KDC），必须拒绝，且不留下临时文件。
+func TestWriteKrb5ConfRejectsInjection(t *testing.T) {
+	cases := []struct {
+		name  string
+		realm string
+		kdcs  []string
+	}{
+		{"realm 含换行", "WIN.TEST\n[realms]\n", []string{"10.0.0.1"}},
+		{"realm 含花括号", "WIN.TEST}", []string{"10.0.0.1"}},
+		{"realm 为空", "  ", []string{"10.0.0.1"}},
+		{"kdc 含换行", "WIN.TEST", []string{"10.0.0.1\n    kdc = 6.6.6.6"}},
+		{"kdc 含空格", "WIN.TEST", []string{"10.0.0.1 x"}},
+	}
+	for _, c := range cases {
+		if p, err := writeKrb5Conf(c.realm, c.kdcs); err == nil {
+			_ = os.Remove(p)
+			t.Errorf("%s：应被拒绝", c.name)
+		}
+	}
+}
+
 func TestCleanErrStripsBinary(t *testing.T) {
 	long := "kerberos request returned HTTP 500: " + strings.Repeat("\x00\x01\xffabc\n", 200)
 	got := cleanErr(errString(long)).Error()

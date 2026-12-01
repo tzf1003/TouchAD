@@ -17,6 +17,7 @@ import (
 
 	mwinrm "github.com/masterzen/winrm"
 	"github.com/tzf1003/touchad/internal/redact"
+	"github.com/tzf1003/touchad/internal/secret"
 )
 
 // Client 是到一台 Windows 主机的 WinRM 客户端。它不持有长连接上的 shell：每次 Run 开一个 WinRS shell/命令，结束即删。
@@ -33,9 +34,14 @@ type Client struct {
 }
 
 // New 校验目标并构造客户端；不发网络请求，首次 Run 时才认证。
+//
+// 口令所有权：Client 持有 t.Password 的**私有副本**（主连接、旁路连接、Kerberos 重建都读它），Close 时清零；
+// 调用方的原件仍归调用方（可在 New 返回后立即清零，不影响本 Client）。
 func New(t Target) (*Client, error) {
+	t.Password = secret.New(t.Password.Reveal())
 	m, err := buildConn(t)
 	if err != nil {
+		t.Password.Zero()
 		return nil, err
 	}
 	return &Client{target: t, main: m, dialSide: func() (*conn, error) { return buildConn(t) }}, nil
@@ -49,7 +55,7 @@ func ntlmSettings() *mwinrm.Settings {
 	return &mwinrm.Settings{NTLMKeyExchangeOptions: mwinrm.NTLMKeyExchangeOptions{MinimumKeyBits: ntlmMinKeyBits}}
 }
 
-// Close 释放临时文件（Kerberos 配置），并取消 HTTPS 传输上仍在途的请求；之后不可再用。
+// Close 释放临时文件（Kerberos 配置），取消 HTTPS 传输上仍在途的请求，并清零 Client 持有的口令副本；之后不可再用。
 func (c *Client) Close() error {
 	c.mu.Lock()
 	c.closed = true
@@ -62,6 +68,7 @@ func (c *Client) Close() error {
 	if c.main != nil {
 		c.main.Close()
 	}
+	c.target.Password.Zero()
 	return nil
 }
 
@@ -303,9 +310,31 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
+// validKrb5Token 报告 s 能否安全地作为 krb5.conf 里的一个值：非空，且只含可打印的非空白 ASCII，不含 =、{、}、#、;。
+func validKrb5Token(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r <= ' ' || r >= 0x7f || strings.ContainsRune("={}#;", r) {
+			return false
+		}
+	}
+	return true
+}
+
 // writeKrb5Conf 写一份仅含 realm/KDC 的 krb5.conf 到 0600 临时文件（底层库只接受文件路径）；不含任何口令。
 func writeKrb5Conf(realm string, kdcs []string) (string, error) {
 	realm = strings.ToUpper(strings.TrimSpace(realm))
+	// 值会被原样拼进配置文件：换行或括号等会注入额外配置项（如改写 KDC），一律拒绝。
+	if !validKrb5Token(realm) {
+		return "", errors.New("winrm: invalid kerberos realm")
+	}
+	for _, k := range kdcs {
+		if !validKrb5Token(k) {
+			return "", errors.New("winrm: invalid kerberos KDC address")
+		}
+	}
 	var b strings.Builder
 	b.WriteString("[libdefaults]\n  default_realm = " + realm + "\n  dns_lookup_kdc = false\n  dns_lookup_realm = false\n  udp_preference_limit = 1\n  forwardable = true\n  rdns = false\n")
 	b.WriteString("[realms]\n  " + realm + " = {\n")

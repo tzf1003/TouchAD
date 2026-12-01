@@ -27,8 +27,10 @@ import (
 const (
 	defaultExecTimeout = 2 * time.Minute
 	maxExecTimeout     = time.Hour
-	touchEvery         = 15 * time.Second // 命令运行期间刷新空闲计时的间隔
 )
+
+// touchEvery：命令运行期间刷新空闲计时的间隔（变量仅为测试可缩短）。
+var touchEvery = 15 * time.Second
 
 // CodeFailed 是没有更具体结构化错误时的兜底码。
 const CodeFailed = "remote.failed"
