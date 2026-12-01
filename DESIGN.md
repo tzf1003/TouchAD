@@ -22,7 +22,7 @@
 |---|---|---|
 | 颜色：基础、扩展、状态、终端、图表 | `styles/tokens.css` 的 `:root`（浅色）与 `.dark`（深色） | DESIGN-SYSTEM.md §2 |
 | 字体、字号与行高 | 字体栈在 `styles/tokens.css`；字号在 `styles/theme.css` 的 `@theme inline`（`--text-*`） | §3 |
-| 间距、控件尺寸、圆角 | 间距用 Tailwind 默认刻度；圆角是 `--radius` 与 `@theme inline` 的 `--radius-*` | §4 |
+| 间距、控件尺寸、圆角 | 间距用 Tailwind 默认刻度（1 刻度 = 3.25px）；侧栏、顶栏、对话框宽度是 `styles/tokens.css` 里的固定 px 令牌；圆角是 `--radius` 与 `@theme inline` 的 `--radius-*` | §4 |
 | 阴影 | `styles/tokens.css` 的 `--elevation-*` | §5 |
 | 图标 | `lucide-react` | §6 |
 | 焦点环、禁用态、滚动条、减少动效 | `styles/theme.css` 的 `@layer base` | §8「交互状态的统一规则」 |
@@ -32,10 +32,10 @@
 - **变量名到工具类**：`--x` 对应 `bg-x`、`text-x`、`border-x`，映射在 `styles/theme.css` 的 `@theme inline`。名字不同的只有这几个：`--surface-sunken` 的类是 `sunken`，`--term-background` 的类是 `term`，`--elevation-*` 的类是 `shadow-xs`、`shadow-popover`、`shadow-dialog`，`--font-family-*` 的类是 `font-sans`、`font-mono`。
 - **前端多出来的令牌**：`--primary-hover`、`--destructive-hover`（按钮悬停底色）只在 `styles/tokens.css` 里，设计稿的 `design/mockups/assets/tokens.css` 与 DESIGN-SYSTEM.md 都没有（§4-A3）。
 - **只作底色的令牌**：`primary`、`destructive` 不能当文字或边框色，文字用 `link`、`danger`（`styles/tokens.css` 里这两个变量的注释）。
-- **没有映射成工具类的变量**：`--term-black`、`--term-white`、`--term-cursor`（终端落地时要么补映射，要么直接把变量值交给 xterm.js），以及 `--titlebar-height`、`--sidebar-width`、`--statusbar-height`（只能写成 `var(...)`）。
+- **没有映射成工具类的变量**：`--term-black`、`--term-white`、`--term-cursor`（终端落地时要么补映射，要么直接把变量值交给 xterm.js），以及 `--titlebar-height`、`--sidebar-width`、`--statusbar-height`、`--dialog-width`（用 Tailwind 的变量写法，如 `w-(--sidebar-width)`）。
 - **变体**：`dark:`、`mac:`、`win:`、`ro:`（只读模式）定义在 `styles/theme.css` 开头的 `@custom-variant`。
 - **自动检查只管颜色**：ESLint 的 `COLOR_RULES` 禁止写死颜色；`styles/tokens.test.ts` 检查对比度、映射是否都有定义、深色是否覆盖全部语义色。尺寸、间距、组件复用没有检查。
-- **间距刻度不是 4px**：根字号是 13px（`styles/theme.css` 的 `html` 规则），Tailwind 的间距基数是 `0.25rem` 且没有被覆盖，所以 1 个刻度是 3.25px。字号与圆角按 px 定义，不受影响。详见 §4-A1；在它解决之前，新代码照常使用刻度，不要用任意值去「补」这个差。
+- **间距刻度不是 4px**：根字号是 13px（`styles/theme.css` 的 `html` 规则），Tailwind 的间距基数是 `0.25rem` 且没有被覆盖，所以 1 个刻度是 3.25px。字号与圆角按 px 定义，不受影响。这是负责人确认的现状（#104），不改 `--spacing`，也不改根字号：新代码照常使用刻度，不要用任意值去「补」这个差；需要与刻度无关的结构尺寸时用 `styles/tokens.css` 的固定 px 令牌。
 
 ### 2.3 已定义、还没有人用
 
@@ -113,9 +113,9 @@ grep -rnE '<button|<label' pages components $X | grep -v components/ui/         
 
 ### A. 影响全局，先定方向
 
-1. **间距刻度是 3.25px，与设计稿和代码注释里的 4px 不符。** 原因见 §2.2 最后一条。结果：按钮与输入框 `h-7` 是 22.75px（稿 28px）、徽标 `h-5` 是 16.25px（稿 20px）、顶栏 `h-10` 是 32.5px（稿 40px）、侧栏 `w-56` 是 182px（稿 224px）、`size-4` 图标是 13px（稿 16px）、对话框 `max-w-md` 是 364px（稿 520px）。数值由构建产物算出（`--spacing:.25rem` 与 `html{font-size:13px}`），未在运行窗口里量过。需要负责人决定：把 `--spacing` 固定为 `4px`，还是接受现状并改掉注释与设计稿数字。无论选哪个，写成 rem 的任意值与按 rem 定义的宽度档位同样按 13px 缩放，改 `--spacing` 修不了它们：`grid-cols-[8.5rem_1fr]`、`grid-cols-[9rem_1fr]`、`max-w-[22rem]`、`w-[28rem]`、`w-[calc(100vw-2rem)]`，以及 `max-w-md`、`max-w-3xl` 到 `max-w-6xl`。
-2. **窗口尺寸令牌没有被使用。** `--titlebar-height`、`--sidebar-width`、`--statusbar-height` 没有任何引用；`Sidebar` 与 `Topbar` 写的是 `w-56`、`h-10`。
-3. **`tokens.css` 有两份且已经不同。** DESIGN-SYSTEM.md 开头说唯一来源是 `design/mockups/assets/tokens.css`，而前端用的是 `styles/tokens.css`，后者多了 `--primary-hover`、`--destructive-hover`。需要明确哪一份是源头，并把另一份与文档对齐。
+1. **（已定）间距刻度保持 3.25px。** 负责人决定保留 13px 根字号下的刻度（与设计稿 mockup 实际渲染一致），文档数字已改成实际值（DESIGN-SYSTEM.md §4）；侧栏 224px、顶栏 40px、对话框 520px 用固定 px 令牌（`Sidebar`、`Topbar`、`ui/dialog.tsx` 引用 `--sidebar-width`、`--titlebar-height`、`--dialog-width`）。写成 rem 的任意值与 `max-w-3xl` 到 `max-w-6xl` 仍按 13px 缩放，按实际渲染值取舍。
+2. **（已定）窗口尺寸令牌已被使用。** 仍没有引用的是 `--statusbar-height`（还没有状态栏组件）。
+3. **`tokens.css` 有两份且已经不同。** DESIGN-SYSTEM.md 开头说唯一来源是 `design/mockups/assets/tokens.css`，而前端用的是 `styles/tokens.css`，后者多了 `--primary-hover`、`--destructive-hover`、`--dialog-width`。需要明确哪一份是源头，并把另一份与文档对齐。
 
 ### B. 令牌用法不一致
 
