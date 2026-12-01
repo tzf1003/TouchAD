@@ -276,6 +276,7 @@ TouchAD/
 |---|---|---|
 | `saved_queries` | P2 | 保存的 LDAP 查询 |
 | `assets`、`asset_tags`、`asset_probes`、`asset_favorites` | P3 | 台账；区分 LDAP 计算机对象（`source=ldap`）与实测在线状态（`probes`） |
+|   └ #24 已实现（迁移 `0004_assets.sql`） | P3 | 全部带 `project_id`。`assets`：来源 `source`（ldap/manual）、目录对象维度（`dir_state` present/deleted/none、`dir_deleted_at`、`dir_when_changed`、`dir_usn_changed`、`dir_synced_at`、`object_guid`、`dn`、`sid`）与台账字段（hostname、fqdn、ip、ou、os、`last_logon`、`note`）、每个字段的来源与更新时间 `field_meta`（ldap/manual/probe）、`authorization`（#26 接入，默认 `unauthorized`）；`(project_id, domain_id, object_guid)` 部分唯一索引。`asset_tags`（NOCASE 唯一）、`asset_favorites`（项目级，非每操作者）、`asset_probes`（追加式；在线维度只读它，#25 写入）。**额外**：`asset_sync_state`（每域增量同步水位：最大 `uSNChanged`、最大 `whenChanged`、来源 DC、最近全量/同步时间与结果）。对象从目录消失只把 `dir_state` 置为 deleted，资产与标签/备注/收藏保留；域被删除后资产保留（`domain_id` 置空，`domain_name` 留存） |
 | `host_scopes`、`domain_scopes` | P3 / P5 | 设备、域授权白名单 |
 | `ssh_known_hosts` | P3 | SSH 主机密钥固定 |
 | `remote_sessions`、`command_history` | P3/P4 | 终端会话与历史 |
@@ -468,7 +469,7 @@ type StageResult struct {
 | `AuditService` | P1 查询 / P5 导出 | `List(filter, offset, limit)`、`Verify()`（校验哈希链，断链时给出序号）；P5（#42）：`Export(filter)` | 查询本身不写审计，校验会留痕 |
 | `DirectoryService` | P2 | `Children`、`Entry`、`Search(…, out)`、`AddEntry`、`ModifyEntry`、`DeleteEntry`、`MoveEntry`、`LdifService`（`PickFile`/`Preview`/`Import`/`Export`，#19）、`Trusts(domainId)`、`ACL(domainId, dn)`、`GPOs(domainId)`（#20，只读已实现；ACL 为敏感读取动作 `directory.read_acl`，MCP 暂不暴露）、`SavedQueries`、`RevealSecret(dn, attr)` | 写操作必经 Guard 与审计；敏感属性默认遮蔽，查看经 Guard（§8.3） |
 | `ObjectService`（原计划拆为 `UserService` / `ComputerService` / `GroupService` / `OUService`，实现合为一个按 `kind` 区分的类型化服务） | P2 | `List`、`Get`、`Create*`（用户/组/计算机/OU）、`Update`、`Delete`、`SetEnabled`、`Unlock`、`ResetPassword`/`ChangePassword`、`AddMembers`/`RemoveMembers`、`Move`、`Rename` | 基于目录服务的类型化视图，写入全部委托 `service/directory` 的写管线（Guard、两段式审计、写模式限时、乐观并发）；重置/修改密码仅限加密连接（§6.1），动作 `directory.reset_password`/`directory.change_password` 恒为高风险（原生确认）；类型化的移动与删除恒为高风险；启用用户须先有口令（见 §6.1）；计算机页列出的是目录账户，不是在线设备 |
-| `AssetService` | P3 | `List(filter)`、`Get`、`Sync(domainId, progress)`、`Import/Export`、`SetAuthorized`、`SetTags`、`SetNote`、`SetFavorite`、`Probe(ids, out)` | 区分 LDAP 计算机对象与实测在线设备；`Probe` 是手动探测，定时探测由服务内部调度（§6.4） |
+| `AssetService` | P3 | `List(filter)`、`Groups`、`Get`、`Create/Update/Delete`（手工设备）、`Sync(domainId, opts)` + `SyncStatus`（#24 已实现，进度事件 `asset:sync`）、`PickImportFile/ImportPreview/Import`、`Export`（#24 已实现）、`SetAuthorized`（#26）、`SetTags`、`SetNote`、`SetFavorite`、`Probe(ids, out)`（#25） | 区分 LDAP 计算机对象与实测在线设备；`Probe` 是手动探测，定时探测由服务内部调度（§6.4） |
 | `RemoteService` | P3/P4 | `Connect`、`Disconnect`、`Exec(…, out)`、`OpenTerminal(sessionId, opts, out)`、`TerminalWrite(termId, data)`、`TerminalResize(termId, cols, rows)`、`CloseTerminal(termId)`、`SystemInfo`、`Processes`、`Services`、`EventLogs`、`Files.*`、`Network`、`Disks` | 仅授权清单内设备 |
 | `TaskService` | P5 | `Create`、`Submit`、`Approve`、`Reject`、`Cancel`、`List`、`Get`、`StreamOutput(taskId, out)` | 队列、并发、超时、审批、目标清单确认；`Approve` 由原生确认框完成（§3.1） |
 | `AccessService` | P1 起 | `State()`、`EnableWriteMode(minutes)`、`SetReadOnly()`、`SetDistinctApprover(on)`（P1）；P3：授权清单；P5：操作者、角色、项目、范围 | 开启写模式为高风险且限时（默认 45 分钟），`SetReadOnly` 只做收紧；关闭审批人约束为高风险（§3.1）。不提供「确认」「签发凭证」类方法：高风险确认由 Go 侧原生确认框完成 |
@@ -650,11 +651,11 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 信任关系、ACL 查看、GPO 查看 | `service/directory`（LDAP 元数据，#20 已实现，只读）；`protocol/secdesc`（安全描述符解析）；GPO 的 SYSVOL 内容经 `smbx`（未做） | 2；4（SYSVOL 内容） | #20 #32 |
 | 写操作权限检查 + 审计 | `access`、`audit` | 1（骨架）；2 | #6 #17 |
 | **资产台账** | | | |
-| 主机名、FQDN、IP、所属域、OU、OS、版本、最近登录、标签、备注 | `service/asset`、`store` | 3 | #24 |
+| 主机名、FQDN、IP、所属域、OU、OS、版本、最近登录、标签、备注 | `service/asset`、`store` | 3 | #24（已实现：LDAP 增量同步按 `uSNChanged`/`whenChanged` 水位 + 每次一次 GUID 枚举发现消失；手工设备可认领；每个字段记来源与时间） |
 | 在线状态、远程管理服务状态（定时 + 手动探测，§6.4） | `service/asset`、`netprobe` | 3 | #25 |
 | 授权管理状态 | `service/asset`、`access` | 3 | #26 |
-| 搜索/筛选/分组/收藏/导入导出 | `service/asset`、Computers 页 | 3 | #24 #30 |
-| 区分 LDAP 计算机对象与实际在线设备 | `service/asset` | 3 | #24 #25 |
+| 搜索/筛选/分组/收藏/导入导出 | `service/asset`、Computers 页 | 3 | #24（服务与 IPC 已实现：CSV 预览 + 错误行报告 + digest 核对，导出转义 `= + - @`）；页面 #30 |
+| 区分 LDAP 计算机对象与实际在线设备 | `service/asset` | 3 | #24（`directory` 与 `probe` 两个独立维度，列表/导出分列）#25 |
 | **远程设备管理** | | | |
 | 仅授权清单内设备 | `access`、`service/asset` | 3 | #26 |
 | WinRM / PSRP | `protocol/winrm`、`psrp`、`session` | 3 | #23 #27 |

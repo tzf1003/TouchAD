@@ -587,3 +587,23 @@ func TestWritesAreAuditedWithoutNoteText(t *testing.T) {
 		}
 	}
 }
+
+// 台账只改本地数据库、不碰目录，因此与「保存的查询」一样不受全局只读模式限制（默认就是只读）；
+// 但每次写入、同步、导入仍然落审计。
+func TestLedgerWritesWorkInGlobalReadOnlyMode(t *testing.T) {
+	e := newEnv(t) // 未开写模式：Guard 默认只读
+	if _, err := e.svc.Create(ctx(), local, ManualInput{Hostname: "ro01"}); err != nil {
+		t.Fatalf("只读模式下台账写入应允许: %v", err)
+	}
+	e.dir.put(e.computer("WS01", "aaaaaaaa-0000-0000-0000-000000000009", "OU=A,DC=corp,DC=example"))
+	if _, err := e.svc.Sync(ctx(), local, e.dom.ID, SyncOptions{}, nil); err != nil {
+		t.Fatalf("同步: %v", err)
+	}
+	recs, _, err := e.db.Audit().List(ctx(), store.AuditFilter{}, store.Page{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) < 4 {
+		t.Fatalf("写入与同步都应有判定+结果两段审计，实际 %d 条", len(recs))
+	}
+}
