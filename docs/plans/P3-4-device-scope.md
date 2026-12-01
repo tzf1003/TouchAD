@@ -1,7 +1,7 @@
 # P3-4 设备授权清单与范围检查：实施计划（#26）
 
-> 状态：**计划，尚未实现**。取舍点 T1–T17 已决定（负责人 2026-12-01，全部按推荐，见 §8）。PR-A 在本计划复审通过后启动，PR-B 跟在 PR-A 之后；PR-0 即 #102，由另一条线程在做。
-> 核对基准：master `eef8975`（已含 #100 SSH 连接器）；在飞的 #103（#27 WinRM，草稿）head `596f118`、#102（#91 遗留，草稿）head `f8ab4d3`。它们合并后一律以 master 为准，PR-A 开工时按当时的 master 重新核对 §10.1 的清单。
+> 状态：**计划，尚未实现**。取舍点 T1–T17 已决定（负责人 2026-12-01，全部按推荐，见 §8）。PR-A 在本计划复审通过后启动，PR-B 跟在 PR-A 之后；PR-0 即 #102，已合并。
+> 核对基准：master `25f89db`（已含 #100 SSH 连接器与 #102 资产同步列级更新）；在飞的 #103（#27 WinRM，草稿）head `441185f`，预计先于 PR-A 合并。合并后一律以 master 为准，PR-A 开工时按当时的 master 重新核对 §10.1 的清单。
 > 本文件是计划类文档：#26 合并后把结论并入 ARCHITECTURE.md（§3.1、§3.3、§5.2、§6.3、§7.1、§8.3、§13），然后删除本文件（AGENTS.md「文档不堆积」）。
 
 ## 0. 结论速览
@@ -12,21 +12,21 @@
 - **`assets.authorization` 列**：改为「生效授权状态」的物化结果，只由范围重算写入；同步、普通编辑、导入都不再写它（顺带根治 #91 N1）。Guard 判定时**实时重算**，不信物化列，所以物化列漏更新只会造成显示滞后，不会放行。
 - **放宽与收紧不对称**：授权（放宽）= `asset.authorize`，受只读约束 + 两级原生确认；撤销（收紧）= `asset.deauthorize`，只读模式下也能做、不弹原生确认、照常审计。这与 #26 评论的原话有出入，负责人已按此决定，最终口径见 §8 T4。
 - **撤销即断开**：远程会话统一登记在一个池里（`internal/service/remote` 持有的 `session.Manager[remote.Session]`，SSH 与 WinRM 共用，键里带项目、资产与端口）；范围重算给出「由授权变未授权」的资产集合，提交后按资产回收会话。会话**先登记、再复核**，拨号期间被撤销的连接不会入池（§3.4）。
-- **结构上默认拒绝**：`internal/protocol/**` 对外的拨号入口——远程一侧（SSH、WinRM、探测）和目录一侧（LDAP、Kerberos 的 KDC）——都只接受 Guard 给出的地址类型（`dialaddr.Addr`，零值无效，非测试代码里只有 `internal/access` 能构造），不再留「给主机名、协议层自己解析」的入口；解析（含 KDC 的 SRV 发现）收进 Guard。`archtest` 按「包 × 符号」的允许清单禁止其他包自行解析或拨号。以后的连接器漏标 `Remote` 或绕开 Guard，拿不到地址，结果是拨不出去。这是「编译器 + CI 检查」的保证，不是纯类型系统的保证，边界与不能保证的情形列在 §3.5。
+- **结构上默认拒绝**：`internal/protocol/**` 对外的拨号入口——远程一侧（SSH、WinRM、探测）和目录一侧（LDAP、Kerberos 的 KDC）——都只接受 Guard 给出的地址类型（`dialaddr.Addr`，零值无效，非测试代码里只有 `internal/access` 能构造），不再留「给主机名、协议层自己解析」的入口；我们自己代码里的解析（含 KDC 的 SRV 发现）收进 Guard。`archtest` 按「包 × 符号」的允许清单禁止其他包自行解析或拨号。以后的连接器漏标 `Remote` 或绕开 Guard，拿不到地址，结果是拨不出去。这是「编译器 + CI 检查」的保证，不是纯类型系统的保证。有两处由第三方库自己拨号（WinRM 走 HTTP 时的 NTLM/Kerberos 传输、Kerberos 库拨 KDC），`archtest` 看不进库里，约束办法是只喂 IP 字面量、系统代理生效时拒绝连接，并各配单测；Windows 上 LDAP 的 SSPI 绑定由操作系统定位 KDC，不经 Guard。边界与不能保证的情形列在 §3.5。
 - **四处竞态已补**：确认框关闭后重判范围；授权提交在确认之后、写库事务里再核对摘要；会话先登记再复核；同步中途失败也重算并通知撤销（§3.2、§4.2、§3.4、§7.1）。
-- **拆分**：PR-0（#91 遗留 N1–N3，即在飞的 #102）→ PR-A1（只收紧：地址类型、目录一侧的拨号入口、`archtest`；可以先合并）→ PR-A2（迁移、判定、Guard 范围检查、远程一侧的拨号入口、会话统一登记、服务、IPC、对已合并的 #100 与在飞的 #103 的必改项、资产用户侧写入改按列写、测试；删除 `DenyAll` 的几项不可从 Guard 范围检查里拆出去，见 §10.1）→ PR-B（界面）。
-- **远程 Kerberos 的 KDC 来源**（T17，已决定）：realm 与 KDC 只取资产所属域的域配置，设备记录与调用方都不能指定；手工设备没有所属域，Phase 3 不支持 Kerberos。
+- **拆分**：PR-0（#91 遗留 N1–N3，即 #102，已合并）→ PR-A1（只收紧：地址类型、目录一侧的拨号入口、`archtest`；排在 #103 之后，同一个 PR 里把 `winrm` 对 `kerb` 的调用一起改掉，保证编译）→ PR-A2（迁移、判定、Guard 范围检查、远程一侧的拨号入口、会话统一登记、服务、IPC、对 #100 与 #103 的必改项、资产用户侧写入改按列写、测试；删除 `DenyAll` 的几项不可从 Guard 范围检查里拆出去，见 §10.1）→ PR-B（界面）。
+- **远程 Kerberos 的 KDC 来源**（T17，已决定，协调者细化）：realm 与 KDC 只取**本项目里已配置、且域闸门已打开**的域的域配置，范围是「资产所属域」与「凭据 realm 所在域」两者的并集（后者为了支持跨域管理员）；设备记录与调用方都不能指定 KDC。手工设备没有所属域，Phase 3 不支持 Kerberos。
 
 ## 1. 现状与约束（已核对代码）
 
 | 事实 | 位置 | 对本计划的含义 |
 | --- | --- | --- |
 | `assets.authorization` 已存在，`CHECK IN ('unauthorized','authorized')`，默认 `unauthorized` | `internal/store/migrations/sqlite/0004_assets.sql` | 不改列定义（SQLite 改 CHECK 要重建表）；只改写入方 |
-| `AssetRepo.Update` 覆盖整行。master 上同步把资产读进内存后整行写回（#91 N1）；在飞的 #102 把同步一侧改成列级的 `UpdateDirectory` / `ClaimOrphan`。用户一侧（`Service.Update`、CSV 导入）仍然先读后整行写 | `internal/store/asset.go`、`internal/service/asset/asset.go`、`csv.go`、`sync.go`；#102 | 同步一侧随 #102 修掉。反向竞态还在：用户编辑与同步或撤销交错时，旧的目录列与 `authorization` 会被写回。PR-A 把用户侧也改成按列写，并取消整行 `Update`（§7.1） |
+| `AssetRepo.Update` 覆盖整行。master 上同步把资产读进内存后整行写回（#91 N1）；#102（已合并）把同步一侧改成列级的 `UpdateDirectory` / `ClaimOrphan`。用户一侧（`Service.Update`、CSV 导入）仍然先读后整行写 | `internal/store/asset.go`、`internal/service/asset/asset.go`、`csv.go`、`sync.go` | 同步一侧已由 #102 修掉。反向竞态还在：用户编辑与同步或撤销交错时，旧的目录列与 `authorization` 会被写回。PR-A 把用户侧也改成按列写，并取消整行 `Update`。另外 `Create` 与 `ClaimOrphan` 的语句里也还写着 `authorization`（`internal/store/sqlite/assets.go`），一并去掉（§2.4、§7.1） |
 | 台账 IP 的写入方只有手工建档、编辑（目录设备只允许改 IP）与 CSV 导入；LDAP 同步不取 IP（`syncAttrs` 里没有），目录设备的 IP 没有人刷新 | `internal/service/asset/asset.go`、`csv.go`、`sync.go` | IP/CIDR 规则与「台账 IP 冲突」检查依赖的数据可能陈旧；谁维护、何时刷新见 §2.6 |
-| `doSync` 中途有多处 `return res, err` | `sync.go:342-371` 等 | 「一轮结束后重算」必须用 `defer`，否则部分同步不重算 |
+| `doSync` 中途有多处 `return res, err` | `internal/service/asset/sync.go` 的 `doSync` | 「一轮结束后重算」必须用 `defer`，否则部分同步不重算 |
 | 孤儿资产认领时核对域 SID 并把授权重置为未授权 | `sync.go`（认领分支） | 授权不随域重建继承——范围表沿用同一语义 |
-| Guard 步骤：只读 → `Policy.Allow` → 明文 → 高风险确认（`Reconfirm` 非空则两级）→ **确认后只复判只读**（`guard.go:461`）→ 审计 | `internal/access/guard.go` `check()` | 范围检查插在只读之后、`Policy` 之前；确认后要再判一次范围 |
+| Guard 步骤：只读 → `Policy.Allow` → 明文 → 高风险确认（`Reconfirm` 非空则两级）→ **确认后只复判只读**→ 审计 | `internal/access/guard.go` `check()` | 范围检查插在只读之后、`Policy` 之前；确认后要再判一次范围 |
 | `Policy.Allow(req, spec) (bool, string)` 没有 ctx、不能返回错误，拒绝码固定 `access.policy` | `guard.go` | 范围检查不塞进 `Policy`，单独一步、单独错误码 |
 | 域级只读只对 `Write && Target && DomainID != ""` 的请求生效 | `guard.go` `readOnlyDenial` | Guard 给远程请求填不填 `DomainID` 会改变产品语义（T11） |
 | `ActionSpec{Write, Target, ExemptGlobalReadOnly, MinRisk, AuditAllowed}`；资产写入三个动作豁免全局只读 | `internal/access/actions.go` | 新增 `Remote` 标记与两个授权动作；授权动作**不**豁免只读 |
@@ -35,12 +35,12 @@
 | `session.Manager[C io.Closer]`：`Get` 在拨号前就登记条目；`RecycleWhere` 连「正在拨号」的条目一起回收，拨号期间被回收的连接建成后直接关闭、不入池（`epoch` 比对） | `internal/session/session.go` | 远程会话登记直接复用它，不另写登记表；`remote.Session` 有 `Close() error`，满足 `io.Closer` |
 | `netprobe.Target.Addr`、`sshx.Endpoint.Addr`、`winrm.Target.Addr` 非空时跳过 DNS 直连 | `internal/protocol/*` | 钉住地址拨号的机制是现成的。但 `Addr` 为空时协议层会**自己解析 `Host` 并拨号**（`netprobe` 的 `resolve`），连接器不经 Guard 也能拨通。目录侧用的包同样对外提供按主机名拨号的入口：`ldapx.NetDialer.Dial` / `FetchCert`（`internal/protocol/ldapx/dial.go:24,308`）、`kerb.Login`（`internal/protocol/kerb/kerb.go:47`，KDC 列表为空时还会做 SRV 发现）——协议层入口要整体收紧（§3.5） |
 | 目录侧的每次拨号都紧跟在一次 `Guard.Check` 之后：连接用 `directory.connect`，连接测试与取证书用 `domain.test`；服务器与 KDC 的名字来自域记录或正在测试的表单 | `internal/service/domain/connect.go:101`、`domain.go:710`、`pin.go:309` | 目录侧也能做到「拿着 Grant 向 Guard 要地址」，不需要另开入口（§3.5） |
-| SQLite 已开 `foreign_keys(1)`、`_txlock=immediate`，有 `Store.InTx`；删域目前**不在事务里** | `internal/store/sqlite/sqlite.go`、`internal/service/domain/domain.go:193` | 可以用外键级联；删域要改成事务（§7.2） |
+| SQLite 已开 `foreign_keys(1)`、`_txlock=immediate`，有 `Store.InTx`；删域目前**不在事务里** | `internal/store/sqlite/sqlite.go`、`internal/service/domain/domain.go` 的 `Delete` | 可以用外键级联；删域要改成事务（§7.2） |
 | 前端还没有资产台账页（`Computers.tsx` 目前是目录对象页） | `frontend/src/pages` | 台账页入口属于 #30；#26 的界面范围见 §5 |
 
-**#100（#28 SSH 连接器）已合并**（master `eef8975`），与本计划直接相关的现状：
+**#100（#28 SSH 连接器）已合并**（下表按 master `25f89db` 核对），与本计划直接相关的现状：
 
-| #100 留在 master 上的现状 | 位置（master `eef8975`） |
+| #100 留在 master 上的现状 | 位置（master `25f89db`） |
 | --- | --- |
 | 契约包 `internal/remote` 不依赖业务、权限与存储；含 `Session`/`Shell`，以及 `Device{AssetID 可空, Host, Port}`、`DeviceAuthorizer.Authorized(ctx, projectID, Device) (bool, error)`、默认实现 `DenyAll` | `internal/remote/remote.go:60-77` |
 | `sshconn.Connect` 先调 `devices.Authorized`，不通过就 `Guard.Reject(..., "remote.device_not_authorized", …)`，再 `Guard.Check(remote.ssh_connect)` | `internal/service/sshconn/sshconn.go:29,113-131` |
@@ -52,18 +52,18 @@
 
 **#103（#27 WinRM，草稿）在飞**，与本计划直接相关的现状（合并后行号以 master 为准）：
 
-| #103 现状 | 位置（#103 `596f118`） |
+| #103 现状 | 位置（#103 `441185f`） |
 | --- | --- |
 | 新增 `internal/service/remote`：`Service` 自带会话池 `session.Manager[remote.Session]`，键由项目、设备、协议、凭据组成（没有端口）；已有状态事件 `remote:status`、空闲清扫、`RecycleAll`、`Forget(deviceID)`、`Disconnect`、`Sessions()`，并已接进组合根与 IPC | `internal/service/remote/service.go:62-145`、`internal/app/app.go`、`internal/ipc/remote.go` |
 | `DenyAll` 的第二个使用方：`Deps.Authorizer remote.DeviceAuthorizer` 缺省为 `remote.DenyAll{}`；`authorize()` 不通过时 `Guard.Reject`，拒绝码 `remote.device_unauthorized`、`remote.authorizer_failed` | `service.go:41-44,64,205-215`、`internal/service/remote/types.go:22,25` |
 | 请求的 `TargetType` 是 `"device"`；设备信息由 `Devices` 接口给出，`Device` 自带 `Host`、`Addr`（覆盖 DNS）、`Realm`、`KDCs` | `service.go:206-207,257-258`、`types.go:34-40` |
 | 新动作 `remote.connect`、`remote.query`（低风险）；`remote.exec` 在变基后沿用 master 的定义 | `internal/access/actions.go:151,153,213-214` |
-| 协议层 `winrm.Target.Addr` 为空时用 `Host` 拨号（HTTP 走第三方库，HTTPS 走自带的 `net.Dialer`）；`Probe` 自己 `LookupHost` 取第一个地址、自己 `net.Dialer` 拨号，随后 `New(t)` 再解析一次，地址没有钉住 | `internal/protocol/winrm/conn.go:46-47`、`https.go:37-40`、`probe.go:34-56` |
-| Kerberos：`Target.KDCs` 来自设备配置；`Probe` 用它调 `kerb.Login`，`buildConn` 用它生成 krb5 配置交给第三方库——口令派生的预认证数据会发往设备配置里写的任意主机 | `internal/protocol/winrm/target.go:50`、`probe.go:88`、`conn.go:73`、`internal/app/remote.go:24-31` |
+| 协议层 `winrm.Target.Addr` 为空时用 `Host` 拨号。HTTPS 走自己的传输（自带 `net.Dialer`，没有设代理）；**HTTP 的 NTLM / Kerberos 传输是第三方库内部建的**（`mwinrm.NewEncryptionWithSettings` → 库里自己的 `net.Dialer` 与 `http.Transport`，`Proxy` 取 `http.ProxyFromEnvironment`），这条路径上库不接受外部传入的拨号函数或代理函数。`Probe` 自己 `LookupHost` 取第一个地址、自己 `net.Dialer` 拨号，随后 `New(t)` 再解析一次，地址没有钉住 | `internal/protocol/winrm/conn.go:61-62,83,101,112-113`、`https.go:37-40`、`probe.go:34-56` |
+| Kerberos：`Target.KDCs` 来自设备配置，realm 在设备没填时取凭据的 realm；`Probe` 用它们调 `kerb.Login`，`buildConn` 用它们生成 krb5 配置交给第三方库，库自己去拨这些 KDC——口令派生的预认证数据会发往设备记录指定的主机 | `internal/protocol/winrm/target.go:49-50`、`probe.go:88`、`conn.go:90`、`internal/service/remote/types.go:39-40`、`internal/app/remote.go:28` |
 | 长命令期间用定时器保活：`keepAlive` 周期性调用新增的 `session.Manager.Touch` | `service.go:33,458-471`、`internal/session/session.go:273-274` |
 | 组合根没有给 `Devices` 与 `Authorizer`，现在什么都拨不出去；IPC 只暴露 `Sessions` / `Disconnect` | `internal/app/app.go`、`internal/ipc/remote.go` |
 
-`internal/remote` 这个契约包同时被两条线改过（#100 定义，#103 新增 `internal/remote/ext.go` 等），PR-A 删 `Device` / `DeviceAuthorizer` / `DenyAll` 时以当时的 master 为准。#25 还没有分支。#102（#91 遗留 N1–N3，草稿）在飞，就是本计划的 PR-0。对齐办法与由谁落地见 §3.3 与 §10.1。
+`internal/remote` 这个契约包同时被两条线改过（#100 定义，#103 新增 `internal/remote/ext.go` 等），PR-A 删 `Device` / `DeviceAuthorizer` / `DenyAll` 时以当时的 master 为准。#25 还没有分支。#102（#91 遗留 N1–N3，即本计划的 PR-0）已合并。对齐办法与由谁落地见 §3.3 与 §10.1。
 
 来自 #26 评论的硬约束：`SetAuthorized` 是独立高风险动作，受只读约束并走两级原生确认，不得复用 `asset.write` 的只读豁免；资产改挂新域时授权与范围作废；#91 N1 必须在 #26 之前或之内修掉。
 
@@ -140,7 +140,7 @@ CREATE INDEX assets_ip ON assets(project_id, ip) WHERE ip <> '';
 - **只有一个写入方**：`asset` 服务的范围重算。它在一个事务里读规则与资产、写回有变化的行，并返回 `{Granted, Revoked []资产 ID}`。
 - **Guard 不读这一列**，每次检查用同一个判定函数实时算（一行资产 + 项目规则，本地 SQLite 读取，量级很小；先不加缓存——缓存失效出错就是放行错误）。测试里断言「物化列与实时判定一致」。
 - **改判定输入的写入只有一个入口**。撤销通知靠重算前后的对比得出，所以任何绕过重算就改了判定输入的路径都不会触发断开会话（只能等清扫兜底）。做法：`asset` 服务提供 `scopeTx(ctx, fn)`——开事务、执行 `fn`、同一事务里重算、提交后发撤销通知。`ScopeRepo` 的全部写方法，以及会改判定输入列的资产写入（新建、编辑、导入、删除、同步的目录字段更新、域删除的清理）只在 `scopeTx` 里调用。约定测试：用一个包装 `store.Store` 的测试替身跑遍 `asset` 与 `domain` 服务的全部写方法，断言「写了 `assets` 的判定输入列、`host_scopes` 或 `domain_scopes` ⇒ 同一事务里重算过」；新增写方法没接重算就会失败。
-- **资产行不再有整行写入**（#102 评审 N-a）。同步一侧 #102 已改成只写目录来源列（`UpdateDirectory`、`ClaimOrphan`）；用户一侧的 `Service.Update` 与 CSV 导入在 master 上仍是「读出 → 改内存副本 → 整行 `Update`」，读与写之间若有同步或撤销，旧的目录列、`dir_usn`、`field_meta` 和 `authorization` 会被写回——改一次 IP 就可能把刚撤销的授权写成已授权。PR-A 把用户一侧也改成按列写，并从 `AssetRepo` 里删掉整行 `Update`（§7.1）：此后 `authorization` 只有范围重算这一个写入方，是存储接口保证的，不靠每个调用方自觉。
+- **资产行不再有整行写入**（#102 评审 N-a）。同步一侧 #102 已改成只写目录来源列（`UpdateDirectory`、`ClaimOrphan`）；用户一侧的 `Service.Update` 与 CSV 导入在 master 上仍是「读出 → 改内存副本 → 整行 `Update`」，读与写之间若有同步或撤销，旧的目录列、`dir_usn`、`field_meta` 和 `authorization` 会被写回——改一次 IP 就可能把刚撤销的授权写成已授权。PR-A 把用户一侧也改成按列写，并从 `AssetRepo` 里删掉整行 `Update`（§7.1）。还有两条语句在写这一列，同样去掉：`Create` 的插入列里不再有 `authorization`（靠列的默认值 `unauthorized`；调用方传什么都不起作用），`ClaimOrphan` 不再把它写成未授权（认领发生在 `scopeTx` 里，认领后清掉 `kind='asset'` 行并重算，结果由判定给出，§7.2）。改完以后：此后 `authorization` 只有范围重算这一个写入方，是存储接口保证的，不靠每个调用方自觉；配一条约定测试，断言 `internal/store/sqlite` 里除了那一个方法，没有任何语句写 `authorization`（§9.1）。
 - 物化列显示「范围内」但拨号时因实际地址被拒（§2.5），是预期行为；错误文案要说明是「地址不符」而不是「设备未授权」。
 
 ### 2.5 拨号目标只从资产记录来（T12、T15）
@@ -166,11 +166,15 @@ CREATE INDEX assets_ip ON assets(project_id, ip) WHERE ip <> '';
 
 拒绝一律返回 `*access.DeniedError{Code: "access.out_of_scope"}`，由调用方交给 `Grant.Finish(ctx, err, detail)` 写进结果段审计——不新增审计写入路径。`AuthorizeDial` 只接受 `Remote` 动作的 Grant。解析失败不是拒绝：返回带 DNS 阶段的结构化错误，连接器按连接失败处理（手工设备有台账 IP 时不算失败，见第 1 步）。
 
-**Kerberos 的 KDC 也是拨号目标**（T17）。Kerberos 预认证会把口令派生的数据发给 KDC（AS-REQ 里的加密时间戳可以离线破解），KDC 地址如果来自设备配置或调用方入参，就等于把口令材料发给任意主机——#103 现在正是这样（§1）。规则：
+**Kerberos 的 KDC 也是拨号目标**（T17）。Kerberos 预认证会把口令派生的数据发给 KDC（AS-REQ 里的加密时间戳可以离线破解），KDC 地址如果来自设备配置或调用方入参，就等于把口令材料发给任意主机——#103 现在正是这样（§1）。另一方面，AS-REQ 发往的是**用户所在 realm** 的 KDC，不是资产所在 realm 的：林根域的管理员管理子域的机器时，先向根域的 KDC 取 TGT，再经转介到子域的 KDC 取服务票据。只认资产所属域会把跨域管理员挡掉。规则：
 
-- 远程连接用的 realm 与 KDC **只取资产所属域的域配置**，与目录连接用的是同一份（`domains` 记录里已有）；设备记录与入参里没有这两项。所属域必须在 `domain_scopes` 里，这是 §2.2 本来就有的要求。
+- 远程连接用的 realm 与 KDC **只取本项目里已保存的域配置**，与目录连接用的是同一份（`domains` 记录里已有）；设备记录与入参里没有 KDC，也没有可以直接生效的 realm。
+- 可用的域只有两个来源，取并集：**资产所属域**，以及**凭据的 realm 所对应的域**。两者都必须在 `domain_scopes` 里（域闸门已打开）；资产所属域的这项要求是 §2.2 本来就有的，凭据 realm 所在域是这次加的。
+- 凭据的 realm 只用来**匹配**：按大小写不敏感的方式在本项目的域记录里找 realm 相同的那一条。找不到、对应的域闸门没开、或者匹配到不止一条——都拒绝（`access.out_of_scope`，原因里写明是凭据的 realm），不猜、不做 DNS 发现。凭据没有 realm 时按资产所属域处理。它引不进任何新的 KDC 名字：最多是在已配置并已授权的域里再选中一个。
+- 生成的 krb5 配置里 `[realms]` 只列这一到两个 realm，各自只有 Guard 给出的 KDC 地址（IP 字面量）；`dns_lookup_kdc`、`dns_lookup_realm` 都关掉；资产的服务主体映射到资产所属域的 realm（写在配置里，不靠 DNS）。票据交换中遇到没列出的 realm 就报错。
+- **已知限制**：信任路径要经过第三个 realm 的情形（例如两个子域之间经林根域转介，而凭据与资产分别在这两个子域）P3 不支持，报错里指明缺的是哪个 realm；以后要支持，也只能从本项目已配置并已授权的域里补，不放开 DNS 发现。
 - KDC 的地址同样由 Guard 解析并给出（§3.3），协议层只收 `dialaddr.Addr`（§3.5）。
-- 手工设备没有所属域，P3 不能用 Kerberos，只能用 #27 支持的其他认证方式。
+- 手工设备没有所属域，P3 不能用 Kerberos，只能用 #27 支持的其他认证方式——即使凭据的 realm 对得上某个已配置的域也不行（服务主体属于哪个 realm 无从判断，只能靠猜或 DNS）。
 
 由此得到的行为：
 
@@ -265,9 +269,15 @@ type DialTarget struct {
 }
 func (g *Guard) AuthorizeDial(ctx context.Context, gr *Grant) ([]dialaddr.Addr, error)
     // 只接受 Remote 动作的 Grant：解析 DialHost() 并按 §2.5 判定，返回允许拨的设备地址。
-func (g *Guard) AuthorizeKDC(ctx context.Context, gr *Grant) (realm string, kdcs []DialTarget, err error)
-    // 只接受 Remote 动作的 Grant：资产所属域的 realm 与 KDC（取自域配置，没配就按 SRV 发现），T17。
-    // 资产没有所属域 → 拒绝。
+type KDCRealm struct {
+    Realm string       // 取自域记录，不取自凭据或设备
+    KDCs  []DialTarget // 域配置里的 KDC；没配就按 SRV 发现
+}
+
+func (g *Guard) AuthorizeKDC(ctx context.Context, gr *Grant, credentialRealm string) ([]KDCRealm, error)
+    // 只接受 Remote 动作的 Grant。返回资产所属域（排第一），以及 credentialRealm 对应的域（与前者不同时）。
+    // credentialRealm 只用于在本项目已保存、域闸门已开的域里匹配，空值按资产所属域处理（T17、§2.5）。
+    // 资产没有所属域、凭据的 realm 匹配不到或匹配到多条、对应的域闸门没开 → 拒绝。
 func (g *Guard) AuthorizeDomainDial(ctx context.Context, gr *Grant) (servers, kdcs []DialTarget, err error)
     // 只接受会拨号的目录动作的 Grant（现状是 directory.connect、domain.test）：域控与 KDC。
     // 名字在 Check 时就定下来——已保存的域取 domains 记录；尚未保存的域（新建前的连接测试）取
@@ -302,8 +312,9 @@ func (g *Guard) PartitionInScope(ctx context.Context, projectID string, assetIDs
 | `Deps.Authorizer remote.DeviceAuthorizer`（默认 `remote.DenyAll{}`）、`Service.authorize()` | **删除**，同上 |
 | 拒绝码 `remote.device_unauthorized`、`remote.authorizer_failed` | **删除**，统一为 `access.out_of_scope`。「授权器出错」这一种并入 Guard：读清单失败按拒绝处理，不需要单独的码 |
 | `TargetType: "device"` + 设备 ID | `"asset"` + 资产 ID（设备 ID 就是资产 ID） |
-| `Device` 带 `Host`、`Addr`、`Realm`、`KDCs`，组合根（`internal/app/remote.go`）拿它们组 `winrm.Target` | 这四项从 `Device` 删除。`Host` ← `grant.DialHost()`，`Addr` ← `AuthorizeDial`，`Realm` / KDC ← `AuthorizeKDC` |
-| `winrm` 协议层：`Addr` 为空时自己拨 `Host`；`Probe` 自己解析并拨号；KDC 是名字 | 协议层收紧（§3.5） |
+| `Device` 带 `Host`、`Addr`、`Realm`、`KDCs`，组合根（`internal/app/remote.go`）拿它们组 `winrm.Target`；`Device.Realm` 为空时取凭据的 realm | 这四项从 `Device` 删除。`Host` ← `grant.DialHost()`，`Addr` ← `AuthorizeDial`，realm 与 KDC ← `AuthorizeKDC` 的返回值。**realm 有两个来源，都要收口**：设备上的 `Realm` 删除；凭据的 realm 不再直接填进 `winrm.Target`，只作为 `AuthorizeKDC` 的匹配入参 |
+| `Devices` 接口（按设备 ID 取设备）没有实现，组合根没有注入 | 由 `asset` 服务提供适配器：身份部分（资产 ID、项目、所属域）一律读台账；连接配置（协议、端口、是否 HTTPS、认证方式、CA、是否跳过校验）不在 `assets` 表里，存储由 #27 提供，适配器把两者拼成 `Device`。约束：这份连接配置**不得含主机名、地址、realm、KDC**（§10.2） |
+| `winrm` 协议层：`Addr` 为空时自己拨 `Host`；`Probe` 自己解析并拨号；KDC 是名字 | 协议层收紧；HTTP 模式交给库的地址是 IP 字面量，系统代理生效时拒绝（§3.5） |
 | 自己的会话池，键 `项目\|设备\|协议\|凭据`；`Forget(deviceID)` | 就用它做统一登记，补端口段、按资产回收与范围复核（§3.4） |
 | 命令执行期间 `keepAlive` 定时调 `session.Manager.Touch` | 改用 `Hold`（§3.4），`Touch` / `keepAlive` / `touchEvery` 删除 |
 | `remote.connect`、`remote.query` 没有 `Remote` 标记 | 置 `Remote: true`（§3.1） |
@@ -354,7 +365,7 @@ func (s *Service) OnScopeRevoked(fn func(projectID string, assetIDs []string, re
 // internal/app：a.Assets.OnScopeRevoked(a.Remote.RevokeAssets)
 ```
 
-三道机制，以及它们各自堵住的窗口：
+下面几道机制，以及它们各自堵住的窗口：
 
 1. **主动回收**：`scopeTx` 提交后，把「由授权变未授权」的资产交给回调；`RecycleWhere` 关闭这些资产的会话，终端与在跑的命令随连接关闭而结束，`remote:status` 事件带原因。关闭的会话数写进这次变更的审计结果。
 2. **先登记、再复核**：
@@ -375,7 +386,13 @@ func (s *Service) OnScopeRevoked(fn func(projectID string, assetIDs []string, re
 
 不在池外另记一份「键 → 引用数」的表：那是第二份登记，要和 `Manager` 的回收、拨号失败、代际更替逐条路径对齐，容易漂。
 
+**池只在调用方的 `Get` 里同步拨号，从不在后台自己重拨。** 拨号闭包运行在发起调用的那条调用栈上（`session.Manager.Get` 的现有行为），闭包里捕获的 Grant 与 `dialaddr.Addr` 活不过这次调用；连接断了，池不重连，下一次 `Get` 重新走 `Check` → `AuthorizeDial`。这条是不变量，要写进池的注释并配单测（假会话断开后，没有新的 `Get` 就没有新的拨号）：§3.5 的存放位置检查看不到闭包捕获，靠的就是它。协议层会话对象内部按钉住的地址重发请求（WinRM 每个请求一条 HTTP 连接）不算重拨，地址没有变。
+
+同一个键并发 `Get` 时，后到的调用等前一个的拨号结果并复用那条连接：它自己过了 `Check`（范围判定做过），但没有自己的 `AuthorizeDial`，用的是前一个调用核对过的地址——与复用池里已有的连接是同一回事。为了事后能对上，复用时在审计 detail 里记下复用的是第几代连接（`session.Manager` 的 generation）。
+
 不登记的连接：`ReplaceHostKey` 取主机密钥的握手、连接测试（`Probe`）是一次性的，用完即关，不进池；它们同样要过 `Check` 与 `AuthorizeDial`。
+
+**SSH 主机密钥变更后回收已有会话。** SSH 会话进池以后，`remote.ssh_hostkey_replace` / `remote.ssh_hostkey_forget` 成功时，池里还留着按旧密钥建立的连接。做法：这两个动作成功后，`sshconn` 调池的回收接口，关掉该资产的 SSH 会话：用池的 `RecycleWhere` 按「资产 + SSH 协议」选键回收（`RevokeAssets` 用的是同一个调用，只是不带协议条件），同一资产的 WinRM 会话不受影响，状态事件的原因写「主机密钥已变更」。不选「把已知主机记录的版本并进配置指纹 `fp`」：指纹只在下一次 `Get` 时比对，已经借出去的会话（开着的终端）会继续用旧密钥下建立的连接。首次信任（`remote.ssh_hostkey_trust`）之前不存在已建立的会话，不需要回收。
 
 在飞的操作会被打断（验收要求「已建立的会话被关闭」），这与写模式到期「不打断已放行的动作」不同；被打断的动作在 `Grant.Finish` 里记失败与原因。
 
@@ -411,12 +428,12 @@ func Authorized(ip netip.Addr) Addr // 唯一的构造入口
 | --- | --- |
 | `protocol/netprobe` | 按名字的 `Connect(ctx, resolver, Target)` 与 `Resolver` 接口**删除**，只留 `ConnectAddr(ctx, addr dialaddr.Addr, port, timeout, report)`：不解析，零值直接报错、不发包 |
 | `protocol/sshx` | `Endpoint.Addr` 改为 `dialaddr.Addr`、必填；删除 `Endpoint.Resolver`；`Dial` / `FetchHostKey` 走 `ConnectAddr`。`Host` 只当名字用（已知主机记录的键） |
-| `protocol/winrm`（#103） | `Target.Addr` 改为 `dialaddr.Addr`、必填，删掉「`Addr` 为空就拨 `Host`」的分支；HTTP 传输的 `DialContext` 不看 `net/http` 传进来的地址，固定经 `ConnectAddr` 拨钉住的那个，自带的 `net.Dialer` 删除；`Probe` 不再自己 `LookupHost` 和拨号，各阶段用同一个钉住的地址，DNS 阶段的诊断由服务层从 `AuthorizeDial` 的结果转报；`Target.KDCs` 改为 Guard 给出的地址（见下一行）。`Host` 只用于 URL、TLS 主机名校验与 SPN |
-| `protocol/kerb` | `Config.KDCs` 从名字改为「`dialaddr.Addr` + 端口」、必填；`Config.Resolver` 与按 SRV 发现 KDC 的逻辑删除（发现挪到 Guard）。生成的 krb5.conf 只写 IP 字面量，`dns_lookup_kdc = false` 已有：库自己拨号，但只拨得到这几个地址 |
+| `protocol/winrm`（#103） | `Target.Addr` 改为 `dialaddr.Addr`、必填，删掉「`Addr` 为空就拨 `Host`」的分支。**HTTPS**：传输是我们自己建的，`DialContext` 不看 `net/http` 传进来的地址，固定经 `ConnectAddr` 拨钉住的那个，自带的 `net.Dialer` 删除，`Proxy` 明确为空。**HTTP（NTLM / Kerberos 消息加密）**：传输由第三方库在内部建，换不掉拨号器（见下面第 5 块）——交给库的主机一律是 `addr.String()` 这个 IP 字面量（`mwinrm.NewEndpoint` 的主机与请求 URL），库只可能拨到它；连接前检查系统代理，命中就拒绝。`Probe` 不再自己 `LookupHost` 和拨号，各阶段用同一个钉住的地址，DNS 阶段的诊断由服务层从 `AuthorizeDial` 的结果转报；`Target.KDCs` 改为 Guard 给出的地址（见下一行）。`Host` 只用于 TLS 主机名校验与 SPN，不再出现在任何交给拨号方的位置 |
+| `protocol/kerb` | `Config.KDCs` 从名字改为「realm → 一组 `dialaddr.Addr` + 端口」、必填（目录一侧一个 realm；远程一侧按 T17 最多两个）；`Config.Resolver` 与按 SRV 发现 KDC 的逻辑删除（发现挪到 Guard）。生成的 krb5 配置只写 IP 字面量，`dns_lookup_kdc = false`（已有）并补上 `dns_lookup_realm = false`：库自己拨号，但只拨得到这几个地址（第 5 块）。`winrm` 里另有一份生成 krb5 配置的代码（`writeKrb5Conf`），并到 `kerb` 的这一份，不留两套 |
 | `protocol/ldapx` | `Endpoint.Addr` 改为 `dialaddr.Addr`、必填；`NetDialer.Resolver` 删除；`Dial` / `FetchCert` 走 `ConnectAddr`，传给 `kerb.Login` 的 KDC 同上。多台候选之间的顺序与重试留在调用方（`domain` 服务） |
 | #25 的探测 | TCP 与握手阶段走 `ConnectAddr`；DNS 阶段就是 `AuthorizeDial` |
 
-**3. 解析收进 Guard**：`internal/access` 是全仓库唯一做名字解析（含 SRV 发现）、唯一调用 `dialaddr.Authorized` 的地方；它只解析，不拨号。入口就是 §3.3 的三个：设备地址（`AuthorizeDial`）、资产所属域的 KDC（`AuthorizeKDC`）、域控与 KDC（`AuthorizeDomainDial`）。每个都要一张对应动作的 Grant，名字出自台账或域配置，不出自调用方在 `Check` 之后给的参数。连接器既不解析，也造不出地址。
+**3. 解析收进 Guard**：`internal/access` 是我们自己的代码里唯一做名字解析（含 SRV 发现）、唯一调用 `dialaddr.Authorized` 的地方；它只解析，不拨号。入口就是 §3.3 的三个：设备地址（`AuthorizeDial`）、远程 Kerberos 的 KDC（`AuthorizeKDC`，资产所属域与凭据 realm 所在域）、域控与 KDC（`AuthorizeDomainDial`）。每个都要一张对应动作的 Grant，名字出自台账或域配置，不出自调用方在 `Check` 之后给的参数。连接器既不解析，也造不出地址。
 
 **4. `archtest`**（按现有 `policy_test.go` 的做法，在 `TestPolicyCheckersCatchViolations` 里种入违例做自检）
 
@@ -426,20 +443,47 @@ func Authorized(ip netip.Addr) Addr // 唯一的构造入口
   - `net`：`Dial*`、`Dialer`、`Lookup*`、`Resolver`、`DefaultResolver`、`ResolveTCPAddr` / `ResolveUDPAddr` / `ResolveIPAddr`、`ListenPacket`；
   - `crypto/tls`：`Dial`、`DialWithDialer`、`Dialer`；
   - `net/http`：构造 `http.Transport` 或 `http.Client`（零值的 `Transport` 会用默认拨号器），`DefaultClient`、`DefaultTransport`，`http.Get` / `Post` / `Head` / `PostForm`；
-  - 第三方库自带的拨号入口：`ssh.Dial`、`ldap.Dial*` / `DialURL`、`golang.org/x/net/proxy`。
+  - `golang.org/x/crypto/ssh`：`ssh.Dial`，以及 `*ssh.Client` 的 `Dial`、`DialTCP`、`DialContext`、`Listen`、`ListenTCP`、`ListenUnix`（端口转发：从已授权的机器再跳到别处；master 上没有调用方）；
+  - `github.com/go-ldap/ldap/v3`：`Dial*`、`DialURL`；它的 `gssapi` 子包：`NewClientWithPassword`、`NewClientWithKeytab`、`NewClientFromCCache`、`NewSSPIClient*`；
+  - `github.com/jcmturner/gokrb5/v8`：`client.NewWithPassword`、`NewWithKeytab`、`NewFromCCache`，`spnego.NewClient`（传空值会用默认 HTTP 客户端）、`spnego.SetSPNEGOHeader`；
+  - `github.com/masterzen/winrm`（#103 引入）：这个包**只允许 `protocol/winrm` 导入**；包里凡是返回客户端或传输的导出构造函数——`NewClient`、`NewClientWithParameters`、`NewEncryption`、`NewEncryptionWithSettings`、`NewClientKerberos`、`NewClientNTLMWithDial`、`NewClientNTLMWithProxyFunc`、`NewClientWithDial`、`NewClientWithProxyFunc`——以及直接写 `ClientNTLM`、`ClientKerberos` 的字面量，默认全部禁止；
+  - `net/http` 再加一项：`ProxyFromEnvironment`；`golang.org/x/net/proxy` 整包；
+  - 整包禁止导入（标准库里自带拨号的其他包）：`net/smtp`、`net/rpc`、`net/rpc/jsonrpc`、`log/syslog`。
+
+  对上面列出的三个第三方库（`masterzen/winrm`、`gokrb5` 的 `client` 与 `spnego`、go-ldap 的 `gssapi`），规则是**默认禁止、按符号放行**：检查按「导出函数名以 `New` 开头且不在名单里」判，库升级后新增的构造入口自动落在禁止一侧，不靠人去补清单。
 
   允许的例外是一张「包 × 符号」的显式名单，逐项写明理由；名单之外一律禁止，**新加的连接器包默认就在禁止之列**，往名单里加一行是评审看得见的改动：
 
   | 包 | 允许的符号 | 理由 |
   | --- | --- | --- |
   | `protocol/netprobe` | `net.Dialer` | `ConnectAddr` 里拨钉住的地址，全仓库唯一的 TCP 拨号点 |
-  | `protocol/winrm` | 构造 `http.Transport` | `DialContext` 固定走 `ConnectAddr`；配一条单测断言它不拨别的地址 |
-  | `protocol/kerb` | Kerberos 库的客户端 | 库自己拨 KDC；只喂 IP 字面量并关掉 DNS 发现，配一条单测断言生成的配置里没有主机名 |
+  | `protocol/winrm` | 构造 `http.Transport` | 只用于 HTTPS：`DialContext` 固定走 `ConnectAddr`、`Proxy` 为空；配单测断言它不拨别的地址、不走代理 |
+  | `protocol/winrm` | `mwinrm.NewEndpoint`、`mwinrm.NewEncryptionWithSettings`、`mwinrm.NewClientWithParameters` | HTTP 的 NTLM / Kerberos 消息加密只有库里有实现，库自己建传输并拨号。约束与单测见第 5 块 |
+  | `protocol/winrm` | `http.ProxyFromEnvironment` | 只用来在连接前判断「这个地址会不会被代理」，命中就拒绝；不把它设进任何传输 |
+  | `protocol/kerb` | gokrb5 的 `client.NewWithPassword` | 库自己拨 KDC；只喂 IP 字面量并关掉 DNS 发现。约束与单测见第 5 块 |
   | `internal/access` | `net.Resolver` 的 `LookupHost` / `LookupSRV` | 只解析；不得出现任何拨号符号 |
+  | `protocol/ldapx`（仅 `sspi_windows.go`） | go-ldap `gssapi` 的 `NewSSPIClient`、`NewSSPIClientWithChannelBinding` | Windows 上用当前登录身份绑定（现有功能）。它不接收地址：票据由操作系统取，KDC 由系统自己定位，见「不能保证的」 |
 
-  `protocol/sshx` 与 `protocol/ldapx` 不在名单里：它们在 `ConnectAddr` 给的连接上起协议握手，不需要任何拨号符号。
+  `protocol/sshx` 不在名单里，`protocol/ldapx` 除 SSPI 那一项外也不在：它们在 `ConnectAddr` 给的连接上起协议握手，不需要任何拨号符号。名单里的每一项都对应一条单测，名单与单测在同一个 PR 里增减。
 - **存放位置**：第 1 块的规则——服务层、组合根与 IPC 层的字段和包级变量里没有 `dialaddr.Addr`。
 - **叶子包**：`internal/dialaddr` 只导入标准库（加进现有的导入规则表），导出符号集合固定。
+
+**5. 库自己拨号的两处：`archtest` 看不进去，换一种办法约束**
+
+`archtest` 只能检查我们自己的代码引用了哪些符号，看不到库的内部。下面两处，拨号发生在库里：
+
+| 位置 | 库在做什么 | 约束 | 单测（在各自的协议包里） |
+| --- | --- | --- | --- |
+| `winrm`，HTTP + NTLM / Kerberos | `mwinrm.NewEncryptionWithSettings` 得到的传输在库内部建：自己的 `net.Dialer`，`http.Transport` 的 `Proxy` 取 `http.ProxyFromEnvironment`。库只在另外几个构造函数上接受外部的拨号函数或代理函数，消息加密这条路径上给不进去 | 交给库的主机是 `dialaddr.Addr` 的 IP 字面量，库没有名字可解析；SPN 单独给（`KrbSpn`），仍用名字；系统代理见下 | `Host` 填一个解析不了的名字（`.invalid`），`Addr` 填本机监听的地址 → 请求到达这个监听；断言请求 URL 的主机是 IP 字面量 |
+| `kerb`（以及经它取票据的 `winrm`） | gokrb5 按 krb5 配置里的 `kdc` 条目自己解析并拨号（UDP 与 TCP） | 配置里的 `kdc` 只写 Guard 给出的 IP 字面量，`dns_lookup_kdc`、`dns_lookup_realm` 都关；`[realms]` 只有 `AuthorizeKDC` / `AuthorizeDomainDial` 返回的 realm | 断言生成的配置里没有主机名、没有名单外的 realm；向一个没列出的 realm 取票据报错而不是去发现 |
+
+**系统代理：命中就拒绝，不做「替用户关掉代理」。** WinRM 走 HTTP 时，如果进程环境里配了代理（`HTTP_PROXY` 等），库会把请求连同 NTLM / Kerberos 握手一起发给代理：这一跳不在 Guard 的判定里，NTLM 握手还可以被中继。两个办法里选拒绝：
+
+- **选：连接前检查，命中就拒绝。** 建连接之前，用与库相同的标准库函数 `http.ProxyFromEnvironment` 对 `http://<IP>:<端口>/wsman` 判一次（标准库对环境变量只读取一次并缓存，我们与库看到的是同一份结果）；返回了代理就不建连接，返回结构化错误，提示改用 HTTPS 或把这个地址加进 `NO_PROXY`。错误码与文案由 PR-A2 定，文案走 i18n。
+- **不选：显式禁用代理。** 这条路径上库不接受代理函数，能做的只有在进程启动时改环境变量——那是全进程的副作用，会改掉用户有意配置的行为，还会被子进程继承，与「启动无副作用」的约定相冲突。
+- 范围：只有 HTTP 模式受影响。HTTPS 模式的传输是我们自己的，`Proxy` 为空，本来就不走代理；SSH、LDAP、Kerberos 不经 HTTP。Go 只认环境变量，不读操作系统的代理设置，回环地址从不走代理。
+- 单测：检查函数做成可注入的（标准库对环境的缓存让测试没法靠改环境变量覆盖两种情况），注入「返回代理」→ 断言返回的是那个错误码、监听一个连接也没收到。
+
 
 **这样能保证什么**
 
@@ -451,12 +495,17 @@ func Authorized(ip netip.Addr) Addr // 唯一的构造入口
 | 自己构造地址，或从入参、数据库里读地址 | `archtest` 失败；类型本身也没有反序列化入口 |
 | 把拿到的地址存起来以后再用 | `archtest` 的存放位置检查失败 |
 | 新增一个协议包并在里面直接拨号 | 不在名单里 → `archtest` 失败 |
+| 引入或升级一个带拨号入口的库，调用了它新的构造函数 | 对已列出的库：默认禁止、按符号放行，CI 失败。对没列出的新库：见「不能保证的」，靠「新增依赖要在 PR 里说明」的评审 |
+| 运行环境配了 HTTP 代理 | WinRM 的 HTTP 模式连接前检查并拒绝；HTTPS 模式不走代理 |
 
 **不能保证的**：
 
 - 用 `reflect` / `unsafe` 伪造地址、用 `os/exec` 调外部客户端、引入一个自带拨号入口而又不在禁止清单里的新依赖、直接改 `archtest` 的名单——都绕得过去。它们都是评审里看得见的改动；新增网络类依赖时要同步补禁止清单（AGENTS.md 已要求新增依赖在 PR 里说明）。
 - 地址不绑定资产：一段同时持有两台已授权设备地址的代码把它们用反了，类型检查不出来。靠存放位置的限制把地址的寿命压到一次调用之内，并靠各连接器的行为测试。
-- 名单里的三个包自己写错（比如 `winrm` 的 `DialContext` 没有固定地址）。靠名单表里列的那几条单测。
+- **库内部的拨号不在 `archtest` 的视野里**。`masterzen/winrm` 的 HTTP 传输与 gokrb5 拨 KDC，靠的是第 5 块的两条约束（只喂 IP 字面量、代理命中就拒绝）和对应的单测，不是结构检查。库升级后行为变了（比如开始读别的环境变量、自己做 SRV 发现），单测是唯一的防线；这两个库的版本升级单独开 PR，评审时重跑这些单测。
+- 名单里的包自己写错（比如 `winrm` 的 HTTPS `DialContext` 没有固定地址）。靠名单表里列的那几条单测。
+- **Windows 上的 SSPI 绑定**（`internal/protocol/ldapx/sspi_windows.go`，现有功能）：票据由操作系统取，KDC 由系统的 LSA 自己定位，不经 Guard，也没有地址可钉。它用的是当前登录身份，不发送本应用保管的口令，目标仍是 `AuthorizeDomainDial` 给出的域控；风险低，但「解析都在 Guard」对它不成立，这里明说。
+- **没有配置 KDC 时的 SRV 发现信任 DNS**。`AuthorizeKDC` / `AuthorizeDomainDial` 在域配置没填 KDC 时按 realm 做 SRV 发现，发现到谁就把预认证数据发给谁；§2.5 第 2 步的「按实际 IP 复判」只针对设备地址，不针对 KDC。这是目录连接的现有行为，这次没有收紧，也没有放宽；要防 DNS 被污染，就在域配置里显式填 KDC（域记录里已有 KDC 这一项）。
 
 ## 4. 授权、撤销与确认
 
@@ -649,20 +698,20 @@ func Authorized(ip netip.Addr) Addr // 唯一的构造入口
 | 模块 | 改动 | 复用（不另起一套） |
 | --- | --- | --- |
 | `internal/store` + `migrations/sqlite` + `sqlite` + `storetest` | 新迁移；`ScopeRepo`（规则与域闸门的增删查）；`AssetRepo`：只写授权状态的方法（仅范围重算调用）、用户一侧按列写的方法（手工设备的用户列、IP 及其来源与时间，`field_meta` 按键合并），**删除整行 `Update`**（§2.4、§7.1） | 现有 `InTx`、迁移机制、`storetest` 的仓库契约测试；#102 的 `UpdateDirectory` / `ClaimOrphan` 与按键合并 `field_meta` 的写法 |
-| `internal/access` | `ActionSpec.Remote`、`TargetAsset`、两个新动作、范围判定纯函数（`scope.go`）、`check()` 的范围检查与确认后复判、`Grant.DialHost`、`AuthorizeDial` / `AuthorizeKDC` / `AuthorizeDomainDial`（名字解析与 SRV 发现都在这里，`Resolver` 接口从 `netprobe` 挪来，`SetResolver`）、`StillInScope`/`PartitionInScope`、错误码 `access.out_of_scope` | `Request.Reconfirm` 两级确认、`Targets/TargetsTotal/Digest/Risks`、确认后复判只读的写法、确认限流与冷却、`Grant.Finish` 记录拒绝、`accesstest` |
+| `internal/access` | `ActionSpec.Remote`、`TargetAsset`、新动作 `asset.authorize` / `asset.deauthorize`、范围判定纯函数（`scope.go`）、`check()` 的范围检查与确认后复判、`Grant.DialHost`、`AuthorizeDial` / `AuthorizeKDC`（返回 `KDCRealm`，凭据 realm 只用来匹配本项目已配置的域）/ `AuthorizeDomainDial`（名字解析与 SRV 发现都在这里，`Resolver` 接口从 `netprobe` 挪来，`SetResolver`）、`StillInScope`/`PartitionInScope`、错误码 `access.out_of_scope` | `Request.Reconfirm` 两级确认、`Targets/TargetsTotal/Digest/Risks`、确认后复判只读的写法、确认限流与冷却、`Grant.Finish` 记录拒绝、`accesstest` |
 | `internal/service/asset` | `scope.go`：规则管理、`SetAuthorized`、预览、`scopeTx` 与重算、撤销通知；同步的重算放进 `defer`（写回已由 #102 改成 `UpdateDirectory`）；`Update` 与 CSV 导入改成按列写；`Create/Update/Import` 加「会不会落入范围」的判断；写 IP 的服务入口（带来源与时间，供 #25 回填，§2.6） | `write()` 的 Guard 包装、CSV 导入的 `ExpectDigest` 做法、`normIP`/`validHostname`、同步的收尾复核 |
-| `internal/service/remote`（#103） | 就用它的会话池做统一登记（§3.4）：键加端口段、`lease()` 登记后复核、`RevokeAssets` / `CountByAssets`、范围清扫；删除 `Deps.Authorizer`、`authorize()`、两个旧拒绝码、`Device` 里的主机名/地址/realm/KDC、`keepAlive`。#103 未合并时由 PR-A 建最小的一份（§10.1） | `internal/session` 的登记、拨号期间回收、空闲清扫；#103 已有的状态事件、`RecycleAll` 接线与 IPC；`internal/remote` 的会话契约 |
+| `internal/service/remote`（#103） | 就用它的会话池做统一登记（§3.4）：键加端口段、`lease()` 登记后复核、`RevokeAssets` / `CountByAssets`、范围清扫、按「资产 + 协议」回收（SSH 主机密钥变更用）；写明并测试「只在调用方的同步 `Get` 里拨号」；删除 `Deps.Authorizer`、`authorize()`、两个旧拒绝码、`Device` 里的主机名/地址/realm/KDC、`keepAlive`。#103 未合并时由 PR-A 建最小的一份（§10.1） | `internal/session` 的登记、拨号期间回收、空闲清扫；#103 已有的状态事件、`RecycleAll` 接线与 IPC；`internal/remote` 的会话契约 |
 | `internal/service/domain` | `Delete` 从直接调用 `Domains().Delete` 改为 `InTx`：事务内调用组合根注入的钩子（`asset` 服务清理该域资产的 `kind='asset'` 行并重算），提交后发撤销通知。连接、连接测试、取证书改为先 `AuthorizeDomainDial` 再拨号，候选域控的顺序与重试留在这里（§3.5） | 现有 `OnChange` 钩子的接线方式 |
-| `internal/remote`、`internal/service/sshconn`（master） | 删除 `Device`/`DeviceAuthorizer`/`DenyAll` 与 `remote.device_not_authorized`；入参只留资产 ID；接入 `DialHost`/`AuthorizeDial`；会话经统一的池取得（§3.3、§3.4、§10.1） | 已有的 `DialFunc`/`FetchFunc` 注入点、`guarded` 包装、`deploy/ssh-lab` |
+| `internal/remote`、`internal/service/sshconn`（master） | 删除 `Device`/`DeviceAuthorizer`/`DenyAll` 与 `remote.device_not_authorized`；入参只留资产 ID；接入 `DialHost`/`AuthorizeDial`；会话经统一的池取得；替换或删除已知主机密钥成功后回收该资产的 SSH 会话（§3.3、§3.4、§10.1） | 已有的 `DialFunc`/`FetchFunc` 注入点、`guarded` 包装、`deploy/ssh-lab` |
 | `internal/ipc` | `AssetService.SetAuthorized / AuthorizePreview / Scope`；`AccessService.ListScopes / PreviewScope / AddScope / RemoveScope / SetDomainScope`（ARCHITECTURE §7.1 已把「授权清单」划给这两个服务）；`surface_test.go`、`docs/ipc.md` 同步 | `AppError` 编码、现有 `access:changed` 事件（范围变更后发它，不新增事件） |
 | `internal/platform` | **不改**。确认框渲染已满足需要 | `NativeConfirmer`、`sanitize` |
 | `internal/audit` / `internal/redact` | 不改；范围相关 detail 不含敏感属性 | 两段式审计 |
 | `internal/session` | **小改**：加 `Hold`（按代际的占用计数，`Sweep` 跳过被占用的条目）与 `KeysWhere`（列出存活条目的键），都是通用接口（§3.4）；#103 加的 `Touch` 不保留。现有方法的行为不变，LDAP 连接池不受影响 | `Manager.Get/RecycleWhere/Recycle`、拨号前登记与 `epoch`、`Invalidate` 按代际的写法 |
 | `internal/dialaddr`（新） | Guard 判定后才给得出的地址类型（§3.5） | —— |
-| `protocol/netprobe`、`sshx`、`winrm`（#103）、`ldapx`、`kerb` | 全部对外拨号入口只收 `dialaddr.Addr`（§3.5）：`netprobe` 只留不解析的 `ConnectAddr`，按名字的 `Connect` 与 `Resolver` 删除；`sshx.Endpoint`、`winrm.Target`、`ldapx.Endpoint` 的 `Addr` 改类型且必填，各自的解析器字段删除；`kerb` 的 KDC 改为地址，SRV 发现挪走；`winrm` 的 HTTP 传输与 `Probe` 固定拨钉住的地址。这些包的集成 / `winhost` 测试改为在测试文件里构造地址 | 现有「`Addr` 非空就直连」的路径、`diag` 的阶段报告 |
+| `protocol/netprobe`、`sshx`、`winrm`（#103）、`ldapx`、`kerb` | 全部对外拨号入口只收 `dialaddr.Addr`（§3.5）：`netprobe` 只留不解析的 `ConnectAddr`，按名字的 `Connect` 与 `Resolver` 删除；`sshx.Endpoint`、`winrm.Target`、`ldapx.Endpoint` 的 `Addr` 改类型且必填，各自的解析器字段删除；`kerb` 的 KDC 改为地址，SRV 发现挪走；`winrm` 自己建的 HTTPS 传输与 `Probe` 固定拨钉住的地址；HTTP 模式（NTLM / Kerberos 报文加密）的传输由第三方库在内部建，只把钉住的 IP 字面量交给它，命中系统代理时拒绝连接；`kerb` 与 `winrm` 生成的 krb5 配置只写 Guard 给出的 KDC 的 IP 字面量（§3.5 第 5 块）。这些包的集成 / `winhost` 测试改为在测试文件里构造地址 | 现有「`Addr` 非空就直连」的路径、`diag` 的阶段报告 |
 | 其余 `protocol/*`（不拨号的包） | **不改** | —— |
-| `internal/app` | 接线：`Assets.OnScopeRevoked(Remote.RevokeAssets)`、删域钩子；`remote.go`（#103）不再用设备记录里的主机名、地址、KDC 组 `winrm.Target` | `Domain.OnChange` 的同款写法 |
-| `internal/archtest` | 新增检查（§3.5）：`dialaddr.Authorized` 的调用方；禁止的解析与拨号符号及「包 × 符号」例外名单（按 `go/types` 判定）；`dialaddr.Addr` 的存放位置；`internal/dialaddr` 只导入标准库且导出符号固定。现有分层检查应继续通过（`access` 不得导入 `service/*`；`internal/remote` 不依赖权限与存储；#103 加的「`service` 不直接依赖 `protocol/winrm`」） | `policy_test.go` 的「种入违例」自检、`archtest_test.go` 的导入规则表 |
+| `internal/app` | 接线：`Assets.OnScopeRevoked(Remote.RevokeAssets)`、删域钩子；`remote.go`（#103）不再用设备记录里的主机名、地址、KDC 组 `winrm.Target`；`Devices` 接口由 `asset` 服务的适配器实现并在这里接上（§3.3） | `Domain.OnChange` 的同款写法 |
+| `internal/archtest` | 新增检查（§3.5）：`dialaddr.Authorized` 的调用方；禁止的解析与拨号符号及「包 × 符号」例外名单（按 `go/types` 判定）；第三方库的构造入口默认禁止、按符号放行，`masterzen/winrm` 只许 `protocol/winrm` 导入；`dialaddr.Addr` 的存放位置；`internal/dialaddr` 只导入标准库且导出符号固定。现有分层检查应继续通过（`access` 不得导入 `service/*`；`internal/remote` 不依赖权限与存储；#103 加的「`service` 不直接依赖 `protocol/winrm`」） | `policy_test.go` 的「种入违例」自检、`archtest_test.go` 的导入规则表 |
 | `frontend` | 设置页「项目与范围」小节、规则对话框、授权确认组件、`access.out_of_scope` 与 `asset.scope_*` 错误文案（两份 i18n，键集合一致）；删除 `err.remote.device_not_authorized`、`err.remote.device_unauthorized`、`err.remote.authorizer_failed`；计算机详情与授权原因里显示 IP 的来源与时间（§2.6） | DESIGN.md §3 的 `Dialog`/`AlertDialog`、`VirtualList`、`Notice`、`ErrorState`、`toAppError`、现有设置页结构 |
 | 文档 | ARCHITECTURE §3.1（范围检查步骤、动作表）、§3.3（远程会话登记）、§5.2、§6.3、§7.1、§8.3、§13.1、§14；`docs/ipc.md`；HANDOFF 的 #24 行里关于同步连接的表述（#91 N3） | —— |
 
@@ -685,7 +734,7 @@ func Authorized(ip netip.Addr) Addr // 唯一的构造入口
 ### 7.2 域删除与重建
 
 - 删域（`service/domain.Delete` 改为事务，§6）：`domain_scopes` 与绑定该域的规则由外键级联删除；资产保留为孤儿（`domain_id` 置空）；**同一事务**里删除这些资产的 `kind='asset'` 行并重算（物化列置为未授权）；提交后通知撤销（关闭会话）。用 Go 里的显式事务做，不用触发器。
-- 同名域重新加入：#24 的孤儿认领（核对域 SID）照旧把授权重置，认领分支再清一次 `kind='asset'` 行作为第二道保险。
+- 同名域重新加入：#24 的孤儿认领照旧核对域 SID。认领在 `scopeTx` 里做：`ClaimOrphan` 不再自己写 `authorization`（§2.4），认领分支清掉这台资产的 `kind='asset'` 行，随后的重算给出结果——域闸门是新域的、默认关着，所以结果是未授权。「授权不随域重建继承」由判定保证，不靠认领语句里的一次赋值。
 - **哪些不随重建继承、哪些保留**：按资产的授权、绑定该域的规则、域闸门——都不继承，需要重新授权。`domain_id` 为空的**项目级** `hostname`/`cidr` 规则与域无关，会保留下来：重建后只要域闸门还关着，被认领的资产就仍是未授权；重新打开域闸门时，匹配这些规则的设备会立刻获得授权。开闸门是 `asset.authorize`（两级确认），它的预览必须单独列出「因项目级规则将自动获授权」的设备，确认框的风险项里也写明。
 - 域 SID 不一致的孤儿不认领（现状），它们保持未授权。#91 N2/N3（告警聚合、集成用例断言真实域 SID、复用 `secdesc.SplitDomainSID`）由 #102 处理。
 
@@ -738,7 +787,7 @@ func Authorized(ip netip.Addr) Addr // 唯一的构造入口
 **T1–T17：已决定（负责人 2026-12-01，全部按推荐）。** 下表「决定」一栏就是当时的推荐。两点说明：
 
 - **T16** 的原则没变（一份登记、放在 `internal/service/remote`、键的写法、撤销即关闭），**由谁引入在决定之后变了**，随计划复审确认：#103 已经在同一个包里带来了会话池，改为复用它而不是由 PR-A 另建。
-- **T17** 是第三次修订新增的，负责人随后单独答复「按推荐」。
+- **T17** 是第三次修订新增的，负责人随后单独答复「按推荐」。第四次修订按协调者转达的负责人决定细化了一处：KDC 只能来自**本项目里已配置且域闸门打开的域**，可用的集合是「资产所属域 ∪ 凭据 realm 对应的域」；凭据的 realm 只用来在这个集合里匹配，不能引入新的 KDC。
 
 | # | 问题 | 决定（即原推荐） | 未采用的备选 |
 | --- | --- | --- | --- |
@@ -758,7 +807,7 @@ func Authorized(ip netip.Addr) Addr // 唯一的构造入口
 | T14 | 没有登记为资产的临时目标（#100 允许 `AssetID` 为空） | **P3 一律拒绝**：先登记为手工设备并授权 | 备选：允许临时目标，按 `host:port` 单独授权——需要第二套不挂在资产上的授权与审计模型 |
 | T15 | 台账 IP 与解析出的 IP 不一致 | **手工设备拒绝**（有台账 IP 时只拨台账 IP；主机名能解析且结果不含它就拒绝）；**目录设备不拒绝，只记审计** | 备选 A：都只记审计——手工设备的主机名一旦被改指向，连接跟着走。备选 B：都拒绝——目录设备的 IP 多半是动态的，台账 IP 一过期就连不上 |
 | T16 | 远程会话登记由谁引入、键怎么定 | **只有一份登记，在 `internal/service/remote`**，键为「项目\|资产\|协议\|端口\|凭据」，SSH 与 WinRM 共用；撤销按资产回收。决定时写的是「由 PR-A 引入 `Sessions`」；#103 已在同一个包里实现了会话池，**现改为复用 #103 的池**，PR-A 补端口段、按资产回收与范围复核（§3.4）。#103 晚于 PR-A 合并时，由 PR-A 先建最小的一份 | 备选：PR-A 照原样另建 `Sessions`，与 #103 的池并存——两份登记，撤销、计数、清扫、锁屏回收都要做两遍 |
-| T17 | 远程连接用 Kerberos 时（WinRM），realm 与 KDC 从哪来 | **只取资产所属域的域配置**，地址由 Guard 解析给出（§2.5、§3.3）；设备记录与入参里没有 KDC。手工设备没有所属域，Phase 3 不支持 Kerberos | 备选：KDC 可以按设备指定，但当作单独的远程目标来授权（必须命中一条 `cidr` 或 `asset` 允许规则）——能覆盖「非域成员设备用 Kerberos」这种少见情形，要多一套判定与确认。不可取的是 #103 的现状：KDC 名字出自设备记录，Kerberos 预认证会把口令派生的数据发给它 |
+| T17 | 远程连接用 Kerberos 时（WinRM），realm 与 KDC 从哪来 | **只取本项目里已配置且域闸门打开的域的域配置**：资产所属域，加上凭据 realm 对应的域（跨域或信任场景下凭据在另一个域里）。凭据的 realm 只用来匹配，匹配不上、对应的域闸门关着或匹配到多个 → `access.out_of_scope`。地址由 Guard 解析给出（§2.5、§3.3）；设备记录与入参里没有 KDC。手工设备没有所属域，Phase 3 不支持 Kerberos | 备选：KDC 可以按设备指定，但当作单独的远程目标来授权（必须命中一条 `cidr` 或 `asset` 允许规则）——能覆盖「非域成员设备用 Kerberos」这种少见情形，要多一套判定与确认。不可取的是 #103 的现状：KDC 名字出自设备记录、realm 出自凭据且不校验，Kerberos 预认证会把口令派生的数据发给它。已知限制：信任路径要经过第三个域（未在本项目配置）时 Phase 3 不支持 |
 
 **T4 的最终口径（已决定），以及它与 #26 评论原话的差异**
 
@@ -776,14 +825,14 @@ func Authorized(ip netip.Addr) Addr // 唯一的构造入口
 
 - **判定函数**（表驱动）：排除优先；四种规则各自的命中与不命中；域闸门未开；孤儿；目录已删除；手工设备不被 `hostname` 允许规则命中、但被 `hostname` 排除规则命中；主机名大小写、FQDN 与短名、通配符不跨标签、无字面字符的模式被拒；CIDR 的 IPv4/IPv6/映射地址、无 IP 不匹配、`/0` 被拒；DN 子树按 RDN 比较（`OU=A,DC=x` 不匹配 `OU=BA,DC=x`）。
 - **Guard**：远程动作缺资产目标或 `TargetType` 不是 `asset` → 拒绝；未授权 → `access.out_of_scope` 且审计里有一条拒绝判定；已授权 → 审计 detail 带命中规则，`TargetHost` 是台账里的名字而不是调用方填的；`mcp:*` 与 `system` 调 `asset.authorize` 被拒；只读下 `asset.authorize` → `access.read_only`、`asset.deauthorize` 放行；域级只读不拦远程动作也不拦撤销；两级确认——假 `Confirmer` 记录到 Stage 1/2 与 2/2，任一级取消则状态不变；确认期间写模式到期 → 不生效；**假 `Confirmer` 在确认回调里撤销授权 → 高风险远程请求被拒（确认后重判范围）**。
-- **拨号判定**（给 Guard 注入假解析器）：`AuthorizeDial` 拒绝非 `Remote` 的 Grant；被解析的名字等于 `DialHost()`，且只解析一次；解析失败返回的是 DNS 阶段的错误而不是拒绝；DNS 指进排除网段 → 拒绝；手工设备解析结果不含台账 IP → 拒绝，解析失败 → 只返回台账 IP；目录设备台账 IP 与实际不同 → 放行且 detail 里有两个地址；只靠 `cidr` 允许的设备实际地址出了前缀 → 拒绝；IP 冲突 → 拒绝。`AuthorizeKDC`：资产没有所属域 → 拒绝；返回的地址出自域配置（没配时出自对 realm 的 SRV 发现）；拒绝非 `Remote` 的 Grant。`AuthorizeDomainDial`：拒绝 `Remote` 动作与不拨号的动作的 Grant；域已保存时用的是域记录里的名字，请求里另外申报的名字不起作用。
-- **存储**：迁移可从上一版本升级；外键级联（删域、删资产）；唯一约束与 `kind='asset'` 行 `domain_id` 必须为空的 CHECK；`UpdateDirectory` 不动 `authorization`/`note`；用户一侧按列写的方法不动目录来源列与 `authorization`，`field_meta` 只合并写到的键；写 IP 时来源与时间一并落库。
+- **拨号判定**（给 Guard 注入假解析器）：`AuthorizeDial` 拒绝非 `Remote` 的 Grant；被解析的名字等于 `DialHost()`，且只解析一次；解析失败返回的是 DNS 阶段的错误而不是拒绝；DNS 指进排除网段 → 拒绝；手工设备解析结果不含台账 IP → 拒绝，解析失败 → 只返回台账 IP；目录设备台账 IP 与实际不同 → 放行且 detail 里有两个地址；只靠 `cidr` 允许的设备实际地址出了前缀 → 拒绝；IP 冲突 → 拒绝。`AuthorizeKDC`：资产没有所属域 → 拒绝；返回的 realm 与地址出自域配置（没配时出自对 realm 的 SRV 发现）；凭据的 realm 与资产所属域相同或为空 → 只返回一个域；凭据的 realm 对应本项目另一个已开闸门的域 → 返回两个域；对应的域闸门没开、项目里没有这个 realm、匹配到多条、realm 属于别的项目的域 → 拒绝且原因指明凭据的 realm；手工设备 → 拒绝；拒绝非 `Remote` 的 Grant。`AuthorizeDomainDial`：拒绝 `Remote` 动作与不拨号的动作的 Grant；域已保存时用的是域记录里的名字，请求里另外申报的名字不起作用。
+- **存储**：迁移可从上一版本升级；外键级联（删域、删资产）；唯一约束与 `kind='asset'` 行 `domain_id` 必须为空的 CHECK；`UpdateDirectory` 不动 `authorization`/`note`；用户一侧按列写的方法不动目录来源列与 `authorization`，`field_meta` 只合并写到的键；写 IP 时来源与时间一并落库；`Create` 传入「已授权」→ 落库仍是未授权；`ClaimOrphan` 不改 `authorization`；约定测试：`internal/store/sqlite` 里只有范围重算那一个方法的语句写 `authorization`。
 - **服务**：§7.1 的两条并发用例（同步方向与用户编辑 / 导入方向）；**IP 回填入口：回填的地址落进排除网段 → 撤销回调收到这台设备；回填不会让未授权设备变成已授权**；**同步在中途返回错误时，已写入的部分仍被重算、撤销回调收到对应资产**；孤儿认领、手工设备被认领后显式授权行被清除；预览后有变更 → 提交直接返回 `asset.scope_stale`；**假 `Confirmer` 在确认回调里触发一次改变受影响集合的写入 → 提交返回 `asset.scope_stale` 且库里没有任何变化**；手工设备改 IP 落入允许网段时走 `asset.authorize`；删域在一个事务里清掉按资产的授权并通知撤销；`scopeTx` 约定测试（§2.4）；物化列与实时判定一致。
-- **会话池**（真实 `session.Manager` + `_test.go` 里的假会话）：撤销后对应资产的会话被关闭、别的资产不受影响，返回的关闭数正确；SSH 与 WinRM 两种协议的会话在同一次按资产撤销里都被关闭；同一资产不同端口是两条会话；**拨号进行中撤销 → 建成的连接被关闭、不入池**；**连接建成后、交给调用方之前撤销（在复核前后两个时点各测一次）→ 调用方拿不到可用会话**；有打开的终端时（`Hold` 未释放）不被空闲清扫回收，但撤销仍能强制关闭它；**回收后同一个键重建：拿旧代际去 `Hold` 返回 `ok = false`，旧的 `release` 不改变新连接的占用数**。
+- **会话池**（真实 `session.Manager` + `_test.go` 里的假会话）：撤销后对应资产的会话被关闭、别的资产不受影响，返回的关闭数正确；SSH 与 WinRM 两种协议的会话在同一次按资产撤销里都被关闭；同一资产不同端口是两条会话；**拨号进行中撤销 → 建成的连接被关闭、不入池**；**连接建成后、交给调用方之前撤销（在复核前后两个时点各测一次）→ 调用方拿不到可用会话**；有打开的终端时（`Hold` 未释放）不被空闲清扫回收，但撤销仍能强制关闭它；**回收后同一个键重建：拿旧代际去 `Hold` 返回 `ok = false`，旧的 `release` 不改变新连接的占用数**；**池不在后台拨号：没有调用方的 `Get` 时，清扫、回收、状态事件都不触发拨号闭包（计数为 0）**；并发复用同一个键时只拨一次，后到的调用方的审计 detail 标明「复用已有会话」；替换或删除 SSH 已知主机密钥后，该资产的 SSH 会话被关闭、WinRM 会话不受影响。
 - **直接 IPC 调用**：不经界面，直接调绑定方法——只读模式下 `AssetService.SetAuthorized(ids, true)` 返回 `access.read_only`；写模式下假确认器拒绝则不生效。远程入口的直接 IPC 用例随各入口落地：在 `internal/ipc` 里维护一张「远程 IPC 方法 → 用未授权资产调用」的表驱动测试，并断言表里的方法集合等于 `RemoteService` 的导出方法集合（反射计算，不写死条数），新增远程方法忘了加用例就会失败；同一张表断言这些方法的入参类型里没有主机名与地址字段。`AssetService.Probe`（#25）同理。
-- **结构检查**（`go test ./internal/archtest/...`）：§3.5 的各项检查在现有代码上通过；自检用例里种入的违例逐个被抓到——服务包里调用 `dialaddr.Authorized`；新协议包里直接 `net.Dial`；连接器包里自己 `LookupHost`；给 `net` 起别名后写 `Dialer{}` 零值；`tls.Dial`；零值 `http.Transport`；`net.ResolveTCPAddr`；服务层结构体字段里放 `dialaddr.Addr`（直接放与嵌套在别的类型里各一例）；`internal/dialaddr` 多出一个导出符号；`internal/access` 里出现拨号符号。
-- **协议层**（`go test ./internal/protocol/...`）：`ConnectAddr` 对零值地址报错且监听器收到 0 个连接、全程不碰解析器；`sshx`、`winrm`、`ldapx` 在 `Host` 指向别处时仍只拨 `Addr`（WinRM 用本地监听器验证 HTTP 传输与 `Probe` 的各阶段拨的都是钉住的地址）；`kerb` 生成的配置里只有 IP 字面量、没有主机名，KDC 为空时报错而不是去发现；各协议的会话 `Close` 之后不再拨号。
-- **连接器**（`sshconn`，以及 #103 的 `service/remote`）：未授权资产、非 `Remote` Grant → 注入的拨号函数调用 0 次；撤销授权后 `ForgetKnownHost` 仍然可用；WinRM 的连接测试（`Probe`）对未授权资产同样 0 次拨号，且不向任何 KDC 发包。
+- **结构检查**（`go test ./internal/archtest/...`）：§3.5 的各项检查在现有代码上通过；自检用例里种入的违例逐个被抓到——服务包里调用 `dialaddr.Authorized`；新协议包里直接 `net.Dial`；连接器包里自己 `LookupHost`；给 `net` 起别名后写 `Dialer{}` 零值；`tls.Dial`；零值 `http.Transport`；`net.ResolveTCPAddr`；服务层结构体字段里放 `dialaddr.Addr`（直接放与嵌套在别的类型里各一例）；`internal/dialaddr` 多出一个导出符号；`internal/access` 里出现拨号符号；`protocol/winrm` 以外的包导入 `masterzen/winrm`；`protocol/winrm` 里调用名单之外的库构造函数；`protocol/kerb` 以外调用 gokrb5 的客户端构造函数；协议包里用 `*ssh.Client` 的转发拨号方法；导入 `net/smtp`。
+- **协议层**（`go test ./internal/protocol/...`）：`ConnectAddr` 对零值地址报错且监听器收到 0 个连接、全程不碰解析器；`sshx`、`winrm`、`ldapx` 在 `Host` 指向别处时仍只拨 `Addr`（WinRM 用本地监听器分别验证：自建的 HTTPS 传输、`Probe` 的各阶段、**HTTP + NTLM 模式下第三方库收到的端点主机是钉住的 IP 字面量**，`Host` 填一个解析不了的名字时连接照样到达监听器）；**HTTP 模式命中代理（注入的代理判定函数返回非空）→ 连接被拒绝、监听器收到 0 个连接；`NO_PROXY` 覆盖该地址 → 放行**；`kerb` 与 `winrm` 生成的 krb5 配置里 `kdc` / `admin_server` 只有 Guard 给出的 IP 字面量、没有主机名，`dns_lookup_kdc` 与 `dns_lookup_realm` 关闭，KDC 为空时报错而不是去发现；各协议的会话 `Close` 之后不再拨号。
+- **连接器**（`sshconn`，以及 #103 的 `service/remote`）：未授权资产、非 `Remote` Grant → 注入的拨号函数调用 0 次；撤销授权后 `ForgetKnownHost` 仍然可用；WinRM 的连接测试（`Probe`）对未授权资产同样 0 次拨号，且不向任何 KDC 发包；凭据的 realm 不属于本项目已配置的域 → `access.out_of_scope`、0 次拨号；连接配置的存储里写不进主机名、地址、realm、KDC（结构体里没有这些字段）。
 
 ### 9.2 Samba AD 集成（`-tags integration`，`deploy/samba-ad`）
 
@@ -815,11 +864,11 @@ docker compose -f deploy/samba-ad/compose.yaml down -v
 
 ### 9.4 winhost（联合，CI `windows-latest` 本机 WinRM，依赖 #27）
 
-与 9.3 的 1–3 相同，协议换成 WinRM（对本机）：未授权被拒且没有 WS-Man 请求发出（用只计数的本地监听器当目标来证明）→ 授权后 `hostname` 有输出 → 撤销后 shell 被关闭。CI 的 `winhost` job 目前只跑 `./internal/protocol/...`，需要由 #27 或届时的 PR 把 `./internal/service/...` 加进去。再加一步：同一台资产上同时有 SSH 与 WinRM 会话时（SSH 用假会话即可），撤销一次两者都被关闭。
+与 9.3 的 1–3 相同，协议换成 WinRM（对本机）：未授权被拒且没有 WS-Man 请求发出（用只计数的本地监听器当目标来证明）→ 授权后 `hostname` 有输出 → 撤销后 shell 被关闭。HTTPS 与 HTTP + NTLM（报文加密）两种模式各跑一遍；HTTP 模式另断言交给第三方库的端点主机是 IP 字面量，以及设了代理环境变量时连接被拒绝、监听器收到 0 个连接。CI 的 `winhost` job 目前只跑 `./internal/protocol/...`，需要由 #27 或届时的 PR 把 `./internal/service/...` 加进去。再加一步：同一台资产上同时有 SSH 与 WinRM 会话时（SSH 用假会话即可），撤销一次两者都被关闭。
 
 ### 9.5 winlab（本机域实验环境，不进 CI）
 
-域成员机 + Kerberos WinRM 上重复 9.2 的第 2、3 步与 9.4。另断言 Kerberos 的请求只发往域配置里的 KDC（T17）。**没跑就在 PR 里明说**。
+域成员机 + Kerberos WinRM 上重复 9.2 的第 2、3 步与 9.4，HTTPS 与 HTTP（报文加密）两种模式各跑一遍。另断言：Kerberos 的请求只发往域配置里的 KDC（T17）；HTTP 模式下抓包看到的 TCP 目的地址只有钉住的设备 IP 与这些 KDC；设了 `HTTP_PROXY` 时 HTTP 模式被拒绝。**没跑就在 PR 里明说**。
 
 ### 9.6 界面实测（PR-B）
 
@@ -838,18 +887,19 @@ docker compose -f deploy/samba-ad/compose.yaml down -v
 
 ## 10. 拆分与顺序
 
-T1–T17 已决定（§8）。PR-A 在本计划复审通过后启动；T16 的落地调整随这次复审确认。
+T1–T17 已决定（§8）。PR-A 在本计划复审通过后启动。预期 #103 先于 PR-A 合并，下面的顺序按这个情况写；反过来的情况见 §10.1 末尾。
 
-1. **PR-0 = #102**（另一线程，草稿）。#91 遗留的 N1–N3：`UpdateDirectory` / `ClaimOrphan`、并发测试、告警聚合、真实域 SID 断言。PR-A 以它合并后的 master 为基础；它没合并之前，PR-A 基于它的分支。
+1. **PR-0 = #102（已合并）**。#91 遗留的 N1–N3：`UpdateDirectory` / `ClaimOrphan`、并发测试、告警聚合、真实域 SID 断言。PR-A 以含它的 master 为基础。
 2. **PR-A：范围后端**。体量比最初大了（多了目录侧收紧、会话池合并、用户一侧按列写），按下面的线拆成两个，顺序固定：
-   - **PR-A1：收紧目录侧与公共部分**。`internal/dialaddr`；`netprobe.ConnectAddr`；`ldapx`、`kerb` 的入口改类型；Guard 的解析器与 `AuthorizeDomainDial`；`domain` 服务改用它；`archtest` 的各项检查（远程一侧还没改完的包先列进例外名单并注明「PR-A2 移除」）。它不涉及授权数据，也不放开任何东西，可以先合。
-   - **PR-A2：范围检查与切换**。迁移、判定函数、Guard 的范围检查与确认后复判、`DialHost` / `AuthorizeDial` / `AuthorizeKDC` / `StillInScope` / `PartitionInScope`；远程一侧的协议层收紧（`sshx`，以及已在 master 时的 `winrm`），删除按名字的 `netprobe.Connect`；会话池与 `internal/session` 的两个小接口；`asset` 服务的范围管理、预览、`scopeTx`、撤销通知、按列写与 IP 写入入口；删域事务；IPC；`docs/ipc.md` 与 ARCHITECTURE 更新；9.1–9.3 的测试；§10.1 的必改清单与删除清单。
+   - **PR-A1：收紧目录侧与公共部分**，在 #103 合并之后开。`internal/dialaddr`；`netprobe.ConnectAddr`；`ldapx`、`kerb` 的入口改类型；Guard 的解析器与 `AuthorizeDomainDial`；`domain` 服务改用它；`archtest` 的各项检查（远程一侧还没改完的包——`sshx`、`winrm`、按名字的 `netprobe.Connect`——先列进例外名单并注明「PR-A2 移除」）。它不涉及授权数据，也不放开任何东西，可以先合。
+     - **`kerb.Config.KDCs` 改类型会牵动 `winrm`**（#103 的 `Probe` 调 `kerb.Login`，`buildConn` 用同一份 KDC 生成 krb5 配置）。为了让 master 一直能编译，A1 同时改这几处：`winrm.Target.KDCs` 改成「`dialaddr.Addr` + 端口」，`Probe` 传给 `kerb.Login` 的、`writeKrb5Conf` 写进配置的都是它；组合根（`internal/app/remote.go`）不再从设备记录取 KDC。`AuthorizeKDC` 要到 A2 才有，所以 A1 到 A2 之间组合根给不出 KDC，Kerberos 的 WinRM 连接报「没有可用的 KDC」——这段时间生产路径本来就被 `DenyAll` 挡着，没有回退。A1 不动 `winrm.Target.Addr` 与 HTTP 模式的处理，那是 A2 的 W4、W5。
+   - **PR-A2：范围检查与切换**。迁移、判定函数、Guard 的范围检查与确认后复判、`DialHost` / `AuthorizeDial` / `AuthorizeKDC` / `StillInScope` / `PartitionInScope`；远程一侧的协议层收紧（`sshx`、`winrm`，含 HTTP 模式的 IP 字面量与代理拒绝），删除按名字的 `netprobe.Connect`；会话池与 `internal/session` 的两个小接口；`asset` 服务的范围管理、预览、`scopeTx`、撤销通知、按列写与 IP 写入入口；删域事务；IPC；`docs/ipc.md` 与 ARCHITECTURE 更新；9.1–9.3 的测试；§10.1 的必改清单与删除清单。
    - 若 PR-A2 还要再拆，只能把 IPC 与规则管理界面用的查询放到后一个 PR；§10.1 标了「不可拆」的几项必须留在一起。
 3. **PR-B：界面**。设置「项目与范围」、规则对话框、授权确认组件、错误文案与 i18n、IP 来源与时间的显示、9.6 的截图。
 
 ### 10.1 PR-A 的必改清单：master（#100）与 #103（#27）
 
-#100 已合并，下面「master」一表的各项全部由 PR-A 落地。#103 还是草稿，两种合并顺序都写了。位置按 master `eef8975`、#103 `596f118` 核对过；PR-A 开工时以当时的代码为准，按名字 `grep`，不照抄行号。
+#100、#102 已合并，下面「master」一表的各项全部由 PR-A 落地。#103 还是草稿，预期先于 PR-A 合并，W 表按「它已在 master」写。位置按 master `25f89db`、#103 `441185f` 核对过；PR-A 开工时以当时的代码为准，按名字 `grep`，不照抄行号。
 
 **master（#100 带进来的代码，以及目录侧）**
 
@@ -865,9 +915,10 @@ T1–T17 已决定（§8）。PR-A 在本计划复审通过后启动；T16 的�
 | 8 | 集成测试改为「手工设备 + 按资产授权」，不再用假授权器与 `Addr` 覆盖 | A2 |
 | 9 | `protocol/sshx`：`Endpoint.Addr` 改为 `dialaddr.Addr` 且必填，删除 `Endpoint.Resolver`，`Dial` / `FetchHostKey` 走 `netprobe.ConnectAddr` | A2 |
 | 10 | `protocol/netprobe`：新增 `ConnectAddr`（A1）；删除按名字的 `Connect` 与 `Resolver` 接口（A2，等最后一个调用方 `sshx` 改完） | A1 / A2 |
-| 11 | 目录侧：`ldapx.Endpoint.Addr` 改类型、`NetDialer.Resolver` 删除；`kerb.Config` 的 KDC 改为地址、`Resolver` 与 SRV 发现删除；`domain` 服务的连接、连接测试、取证书先 `AuthorizeDomainDial` | A1 |
+| 11 | 目录侧：`ldapx.Endpoint.Addr` 改类型、`NetDialer.Resolver` 删除；`kerb.Config` 的 KDC 改为地址、`Resolver` 与 SRV 发现删除，`winrm` 里用到它的几处一并改（见 §10 的 PR-A1）；`domain` 服务的连接、连接测试、取证书先 `AuthorizeDomainDial` | A1 |
 | 12 | `internal/session`：`Hold`（按代际）与 `KeysWhere` | A2 |
-| 13 | `AssetRepo` 删除整行 `Update`；`Service.Update` 与 CSV 导入按列写；写 IP 的入口（§2.4、§2.6、§7.1） | A2 |
+| 13 | `AssetRepo` 删除整行 `Update`；`Service.Update` 与 CSV 导入按列写；写 IP 的入口；`Create` 的插入列去掉 `authorization`，`ClaimOrphan` 不再写它（§2.4、§2.6、§7.1） | A2 |
+| 14 | `sshconn`：`remote.ssh_hostkey_replace` / `remote.ssh_hostkey_forget` 成功后回收该资产的 SSH 会话（§3.4） | A2 |
 
 **#103（#27 WinRM）**
 
@@ -875,12 +926,13 @@ T1–T17 已决定（§8）。PR-A 在本计划复审通过后启动；T16 的�
 | --- | --- |
 | W1 | `service/remote`：删除 `Deps.Authorizer` 及其默认的 `remote.DenyAll{}`、`Service.authorize()`、`CodeDeviceUnauthorized`、`CodeAuthorizerFailed` |
 | W2 | 请求改为 `TargetType: access.TargetAsset` + 资产 ID（现在是 `"device"`）；`remote.connect`、`remote.query` 置 `Remote: true`；`remote.exec` 用 master 已有的定义，不重复注册 |
-| W3 | `Device` 删除 `Host`、`Addr`、`Realm`、`KDCs`；组合根（`internal/app/remote.go`）不再拿它们组 `winrm.Target`：`Host` ← `grant.DialHost()`，`Addr` ← `AuthorizeDial`，realm 与 KDC ← `AuthorizeKDC`（T17） |
-| W4 | **`winrm` 协议层收紧**：`Target.Addr` 改为 `dialaddr.Addr` 且必填，删掉「`Addr` 为空就拨 `Host`」的分支；HTTP 传输的 `DialContext` 固定经 `netprobe.ConnectAddr` 拨钉住的地址，删掉自带的 `net.Dialer`；`Target.KDCs` 改为 Guard 给出的地址 |
-| W5 | **`Probe` 改用钉住的地址**：不再自己 `LookupHost`、不再自带 `net.Dialer`；DNS 之后的每个阶段（TCP、TLS、HTTP、认证）都拨同一个 `dialaddr.Addr`，交给 `kerb.Login` 的 KDC 也是地址；DNS 阶段的诊断由服务层从 `AuthorizeDial` 的结果转报。连接测试同样先过 `Check(remote.connect)` 与 `AuthorizeDial`，一次性连接不进池 |
-| W6 | **会话表并入统一登记**——就用 #103 的池（理由见 §3.4）：键加端口段；`lease()` 在登记完成后做 `StillInScope` 复核；`Forget(deviceID)` 换成 `RevokeAssets(projectID, assetIDs, reason)`；加 `CountByAssets` 与范围清扫；SSH 会话进同一个池 |
+| W3 | `Device` 删除 `Host`、`Addr`、`Realm`、`KDCs`；组合根（`internal/app/remote.go`）不再拿它们组 `winrm.Target`：`Host` ← `grant.DialHost()`，`Addr` ← `AuthorizeDial`，realm 与 KDC ← `AuthorizeKDC`（T17）。**凭据里的 realm 不再直接进 krb5 配置**：它作为 `credentialRealm` 交给 `AuthorizeKDC` 匹配本项目已配置的域，写进配置的 realm 与 KDC 都取返回值。**`Devices` 接口由谁实现**：`asset` 服务出一个适配器（资产 ID → 台账里的协议端口等连接配置），在组合根接上；#27 的连接配置存储里不得有主机名、地址、realm、KDC 字段（§3.3） |
+| W4 | **`winrm` 协议层收紧**：`Target.Addr` 改为 `dialaddr.Addr` 且必填，删掉「`Addr` 为空就拨 `Host`」的分支。**HTTPS 模式**（自己建的 `http.Transport`）：`DialContext` 固定经 `netprobe.ConnectAddr` 拨钉住的地址，删掉自带的 `net.Dialer`，`Proxy` 保持为空。**HTTP 模式**（NTLM / Kerberos 报文加密，传输由 `masterzen/winrm` 在内部建，拨号器与代理都注入不进去）：交给库的端点主机一律是钉住地址的 IP 字面量（`addr.String()`），SPN 与显示用的名字另取 `DialHost()`；建连接前用标准库的 `http.ProxyFromEnvironment` 对 `http://<IP>:<端口>/wsman` 判一次，命中代理就**拒绝连接**并提示改用 HTTPS 或把该地址加进 `NO_PROXY`（取舍见 §3.5 第 5 块）。`Target.KDCs` 改为 Guard 给出的地址，krb5 配置只写 IP 字面量 |
+| W5 | **`Probe` 改用钉住的地址**：不再自己 `LookupHost`、不再自带 `net.Dialer`；DNS 之后的每个阶段（TCP、TLS、HTTP、认证）都拨同一个 `dialaddr.Addr`，交给 `kerb.Login` 的 KDC 也是地址；HTTP 模式的认证阶段同样只给库 IP 字面量，并先做代理判定；DNS 阶段的诊断由服务层从 `AuthorizeDial` 的结果转报。连接测试同样先过 `Check(remote.connect)` 与 `AuthorizeDial`，一次性连接不进池 |
+| W6 | **会话表并入统一登记**——就用 #103 的池（理由见 §3.4）：键加端口段；`lease()` 在登记完成后做 `StillInScope` 复核；`Forget(deviceID)` 换成 `RevokeAssets(projectID, assetIDs, reason)`；加 `CountByAssets` 与范围清扫；SSH 会话进同一个池；写明「只在调用方的同步 `Get` 里拨号」并配测试 |
 | W7 | 占用改用 `Hold`：删除 `keepAlive`、`touchEvery` 与 `session.Manager.Touch` |
-| W8 | 测试：去掉假授权器，改为「手工设备 + 按资产授权」；CI 的 `winhost` job 加上 `./internal/service/...`（§9.4） |
+| W8 | 测试：去掉假授权器，改为「手工设备 + 按资产授权」；`winhost` 上 HTTP + NTLM 模式断言库拿到的是 IP 字面量、命中代理时被拒绝；CI 的 `winhost` job 加上 `./internal/service/...`（§9.4） |
+| W9 | `archtest`：把 `protocol/winrm` 从 A1 的临时例外里移除，换成 §3.5 的按符号名单（`masterzen/winrm` 的构造入口 `NewEndpoint` / `NewEncryptionWithSettings` / `NewClientWithParameters`、`http.ProxyFromEnvironment`、自建 HTTPS 传输的 `http.Transport`），每一项配名单表里写的单测 |
 
 **删除清单**（AGENTS.md「删除要彻底」：同一个 PR 里删调用方、测试、文案与文档，删完按旧名字 `grep`）
 
@@ -891,10 +943,10 @@ T1–T17 已决定（§8）。PR-A 在本计划复审通过后启动；T16 的�
 | 拒绝码 `remote.device_unauthorized`（`CodeDeviceUnauthorized`）、`remote.authorizer_failed`（`CodeAuthorizerFailed`） | #103 | `Service.authorize()`；i18n 两份各两个键；`docs/ipc.md` 里 `remote（#27）` 一行 |
 | 对上述类型与码的文字描述 | 两者 | ARCHITECTURE §6.3 里 #28 与 #27 的两段；HANDOFF 里 #28、#27 的条目（届时还在的话） |
 | 主机名与地址入参：`sshconn.Target.Host`、`ConnectInput.Addr`、`targetID()` 的 `host:port` 回退 | master | `ReplaceHostKey` 的入参；IPC 绑定与重新生成的 `frontend/src/mygo.ts` |
-| `Device.Host`、`Device.Addr`、`Device.Realm`、`Device.KDCs` | #103 | 组合根里组 `winrm.Target` 的代码；IPC 入参；`mygo.ts` |
+| `Device.Host`、`Device.Addr`、`Device.Realm`、`Device.KDCs` | #103 | 组合根里组 `winrm.Target` 的代码与「凭据 realm 直接写进 krb5 配置」的那条路径；IPC 入参；`mygo.ts` |
 | 协议层的名字入口与解析器：`netprobe.Connect`（按名字）、`netprobe.Resolver`、`sshx.Endpoint.Resolver`、`ldapx.NetDialer.Resolver`、`kerb.Config.Resolver` 与 SRV 发现、`winrm` 的空 `Addr` 分支与自带拨号器、`winrm.Probe` 里的解析 | 两者 | 各协议包的测试改为在测试文件里构造地址 |
 | 会话：`Service.Forget(deviceID)`、`keepAlive`、`touchEvery`、`session.Manager.Touch` | #103 | 调用方与对应测试 |
-| 存储：整行的 `AssetRepo.Update` | master | `Service.Update`、CSV 导入、`storetest` 契约测试 |
+| 存储：整行的 `AssetRepo.Update`；`Create` 插入列里的 `authorization`、`ClaimOrphan` 里对它的赋值 | master | `Service.Update`、CSV 导入、`storetest` 契约测试 |
 
 收尾时 `grep` 的旧名字：`DeviceAuthorizer`、`DenyAll`、`device_not_authorized`、`device_unauthorized`、`authorizer_failed`、`CodeDeviceNotAuthorized`、`CodeDeviceUnauthorized`、`CodeAuthorizerFailed`、`touchEvery`。
 
@@ -905,14 +957,14 @@ T1–T17 已决定（§8）。PR-A 在本计划复审通过后启动；T16 的�
 
 **#103 与 PR-A 的先后**
 
-- **#103 先合并**：它照现在的写法用 `DenyAll`，生产路径连不出去，不构成空窗。W1–W8 全部进 PR-A2。#103 评审里已经指出的两点（`Addr` 为空时协议层自行解析、`Probe` 不用固定地址）建议在 #103 里先按现有的字符串地址修掉——`Addr` 必填、`Probe` 各阶段用同一个地址——这样 PR-A2 对 `winrm` 只剩类型替换。
-- **PR-A 先合并**：W1–W8 作为 #103 的评审意见，#103 rebase 后直接按对齐后的接口实现：不引入 `DeviceAuthorizer` 与那两个码，`winrm` 一进主干就受 `archtest` 约束，会话池建在 PR-A2 留下的那份上（PR-A2 在 `internal/service/remote` 建最小的池：键、`lease`、`RevokeAssets`、`CountByAssets`、清扫；#103 加 WinRM、状态事件与 IPC），不引入 `Touch`。
+- **#103 先合并（预期）**：它照现在的写法用 `DenyAll`，生产路径连不出去，不构成空窗。A1 在它之后开，一并改 `kerb.Config.KDCs` 牵动的 `winrm` 调用点（§10）；W1–W9 全部进 PR-A2。#103 评审里已经指出的两点（`Addr` 为空时协议层自行解析、`Probe` 不用固定地址）建议在 #103 里先按现有的字符串地址修掉——`Addr` 必填、`Probe` 各阶段用同一个地址——这样 PR-A2 对 `winrm` 的 HTTPS 一侧只剩类型替换；HTTP 模式的 IP 字面量与代理拒绝若能在 #103 里先做，PR-A2 只需补名单与单测。
+- **PR-A 先合并（备用）**：A1 不需要碰 `winrm`。W1–W9 作为 #103 的评审意见，#103 rebase 后直接按对齐后的接口实现：不引入 `DeviceAuthorizer` 与那两个码，`winrm` 一进主干就受 `archtest` 约束（含第三方库的按符号名单），会话池建在 PR-A2 留下的那份上（PR-A2 在 `internal/service/remote` 建最小的池：键、`lease`、`RevokeAssets`、`CountByAssets`、清扫；#103 加 WinRM、状态事件与 IPC），不引入 `Touch`。
 - #25 若在 #26 之前合并，同样照现状用 `DenyAll`，届时一并替换。
 
 ### 10.2 与其它并行工作的衔接
 
 - **#25**：注册 `asset.probe` 时置 `Remote: true`；调度器先 `PartitionInScope` 再逐台 `Check`；探测链的 DNS 阶段就是 `AuthorizeDial`（探测代码自己不解析），TCP 与握手阶段经 `netprobe.ConnectAddr` 只探测通过的地址。漏了其中任何一步，探测发不出包（§3.5）。探测连通后经 `asset` 服务的入口回填目录设备的 IP，来源记为 `probe`（§2.6）；手工设备不回填。
-- **#27**：见 §10.1 的 W1–W8。
+- **#27**：见 §10.1 的 W1–W9。
 - **#29**：每个 `RemoteService` 方法在 9.1 的表驱动 IPC 测试里有一行；入参只有资产 ID。终端打开期间用 `Hold` 占住会话。
 - **#30**：台账页的列、视图、批量条与详情卡片接入 PR-A 的 IPC 与 PR-B 的组件。
 - **P6（MCP）**：MCP 拒绝清单加入 `asset.deauthorize`；#26 不涉及。
