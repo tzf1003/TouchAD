@@ -85,6 +85,8 @@ type RootDSE struct {
 	NamingContexts                []string `json:"namingContexts"`
 	DNSHostName                   string   `json:"dnsHostName"`
 	ServerName                    string   `json:"serverName"`
+	DSServiceName                 string   `json:"dsServiceName"`       // 本台域控的 NTDS Settings 对象 DN
+	HighestCommittedUSN           string   `json:"highestCommittedUSN"` // 本台域控已提交的最大 USN（每次读取都会变）
 	DomainFunctionality           string   `json:"domainFunctionality"`
 	ForestFunctionality           string   `json:"forestFunctionality"`
 	DomainControllerFunctionality string   `json:"domainControllerFunctionality"`

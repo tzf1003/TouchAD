@@ -194,6 +194,8 @@ type SecurityRepo interface {
 type ProjectRepo interface {
 	Get(ctx context.Context, id string) (Project, error)
 	List(ctx context.Context) ([]Project, error)
+	// Create 新建项目（P5 起由项目管理使用；P3 的仓储测试用它验证项目间隔离）。ID 已存在返回 ErrConflict。
+	Create(ctx context.Context, p Project) error
 }
 
 // CredentialRepo 管理密文凭据。
@@ -262,6 +264,7 @@ type Store interface {
 	Domains() DomainRepo
 	Audit() AuditRepo
 	SavedQueries() SavedQueryRepo
+	Assets() AssetRepo
 
 	// InTx 在事务内运行 fn；fn 里只能使用传入的 Store。fn 返回错误则回滚。
 	InTx(ctx context.Context, fn func(tx Store) error) error

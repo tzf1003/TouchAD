@@ -1,0 +1,168 @@
+package store
+
+import (
+	"context"
+	"time"
+)
+
+// 资产来源与字段来源。
+const (
+	AssetSourceLDAP   = "ldap"   // 由目录同步创建的计算机对象
+	AssetSourceManual = "manual" // 手工录入或 CSV 导入的设备（含非域设备）
+
+	FieldSourceLDAP   = "ldap"
+	FieldSourceManual = "manual"
+	FieldSourceProbe  = "probe" // 在线探测（#25）
+)
+
+// 目录对象状态（LDAP 计算机对象的维度；与「实际在线」无关）。
+const (
+	DirStateNone    = ""        // 手工录入的设备，没有目录对象
+	DirStatePresent = "present" // 最近一次同步时对象仍在目录里
+	DirStateDeleted = "deleted" // 同步发现对象已从目录消失（资产保留，只标记）
+)
+
+// 授权管理状态（#26 接入；#24 只保存默认值）。
+const (
+	AuthUnauthorized = "unauthorized"
+	AuthAuthorized   = "authorized"
+)
+
+// FieldMeta 记录一个字段的来源与最近一次变更时间。
+type FieldMeta struct {
+	Source string    `json:"source"`
+	At     time.Time `json:"at"`
+}
+
+// Asset 是台账里的一台设备/计算机对象。
+type Asset struct {
+	ID         string
+	ProjectID  string
+	Source     string // AssetSourceLDAP | AssetSourceManual
+	DomainID   string // 空：非域设备，或所属域已被删除
+	DomainName string
+	Hostname   string
+	FQDN       string
+	IP         string
+	OU         string // 对象的父 DN
+	DN         string
+	ObjectGUID string // 小写 GUID 文本
+	SID        string
+	OS         string
+	OSVersion  string
+	LastLogon  *time.Time
+	Note       string
+	// Authorization 是授权管理状态（#26），默认 unauthorized。
+	Authorization string
+
+	// 目录对象维度（仅 Source=ldap 有意义）。
+	DirState       string
+	DirEnabled     bool
+	DirIsDC        bool
+	DirWhenChanged *time.Time
+	DirUSN         string
+	DirDeletedAt   *time.Time
+	DirSyncedAt    *time.Time
+
+	// FieldMeta 的键是字段名（hostname、fqdn、ip、os、os_version、ou、last_logon、note、domain）。
+	FieldMeta map[string]FieldMeta
+
+	// 以下由仓储在读取时联表填充，不是 assets 表的列。
+	Tags     []string
+	Favorite bool
+	Probe    *AssetProbe // 最近一次探测；从未探测为 nil（界面显示「未探测」，不是「离线」）
+
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// AssetProbe 是一次探测的结果（#25 写入）。
+type AssetProbe struct {
+	ID        string
+	ProjectID string
+	AssetID   string
+	ProbedAt  time.Time
+	Online    *bool // nil = 未能判断
+	Detail    []byte
+}
+
+// AssetFilter 是台账查询条件，零值字段不参与过滤。
+type AssetFilter struct {
+	Query         string // 在主机名/FQDN/IP/DN/系统/备注/标签里做不区分大小写的子串匹配
+	DomainID      string
+	NoDomain      bool   // 只要非域设备（domain_id 为空）
+	OU            string // 子树：对象所在容器等于该 DN 或在其下
+	OS            string // 操作系统子串
+	Tag           string // 精确匹配（不区分大小写）
+	FavoriteOnly  bool
+	Source        string // ldap | manual
+	DirState      string // present | deleted
+	Online        string // online | offline | unknown（未探测或无法判断）
+	Authorization string
+}
+
+// AssetCursor 是 ListAfter 的游标：上一页最后一行的主机名与 id。
+type AssetCursor struct {
+	Hostname string
+	ID       string
+}
+
+// AssetSort 是排序条件。Field 取值由仓储白名单限定。
+type AssetSort struct {
+	Field string
+	Desc  bool
+}
+
+// AssetGroup 是分组视图的一行。
+type AssetGroup struct {
+	Key   string // 分组键（域名/OU DN/操作系统/标签）；空串表示「未设置」
+	Count int
+}
+
+// AssetSyncState 是某个域的目录同步水位。
+type AssetSyncState struct {
+	ProjectID    string
+	DomainID     string
+	Server       string // 上次所连域控的 dnsHostName（仅展示）
+	InvocationID string // 域控的复制身份（invocationId / dsServiceName）；与当前不同则水位作废、做全量同步
+	MaxUSN       int64  // 同步开始前读到的 highestCommittedUSN（在 InvocationID 那台域控上）
+	LastFullAt   *time.Time
+	LastSyncAt   *time.Time
+	LastResult   []byte // JSON
+}
+
+// AssetRepo 管理台账。所有方法都按项目隔离：用别的项目的 ID 读写一律表现为不存在。
+type AssetRepo interface {
+	Create(ctx context.Context, a Asset) error // 目录对象或手工主机名重复返回 ErrConflict
+	// Update 覆盖资产的全部列（不含标签、收藏、探测）；按 id 与 project_id 匹配，不存在返回 ErrNotFound。
+	Update(ctx context.Context, a Asset) error
+	Get(ctx context.Context, projectID, id string) (Asset, error) // 含标签、收藏与最近探测
+	// FindByGUID 按（域, objectGUID）查目录同步建出的资产；不存在 ErrNotFound。
+	FindByGUID(ctx context.Context, projectID, domainID, guid string) (Asset, error)
+	// FindByHostname 按主机名（不区分大小写）找资产，优先返回手工录入的那条；不存在 ErrNotFound。
+	FindByHostname(ctx context.Context, projectID, hostname string) (Asset, error)
+	// ListByDomain 返回某个域下由目录同步建出的全部资产（同步对账用；不含标签与探测）。
+	// 域被删除后资产的 domain_id 变空、domain_name 保留；domainName 非空时一并返回这些「孤儿」，
+	// 这样同一个域被重新添加（新 ID）后，同步按 GUID 认领它们而不是再新建一份。
+	ListByDomain(ctx context.Context, projectID, domainID, domainName string) ([]Asset, error)
+	List(ctx context.Context, projectID string, f AssetFilter, s AssetSort, p Page) ([]Asset, int, error)
+	// ListAfter 按 (主机名 NOCASE, id) 升序做 keyset 分页（导出用）：after 为 nil 取第一页，
+	// 否则取排在游标之后的 limit 行。不用 OFFSET，遍历期间增删不会造成重复或错位。
+	ListAfter(ctx context.Context, projectID string, f AssetFilter, after *AssetCursor, limit int) ([]Asset, error)
+	// Groups 返回分组视图：by 为 domain | ou | os | tag。
+	Groups(ctx context.Context, projectID string, f AssetFilter, by string) ([]AssetGroup, error)
+	// Delete 删除资产（连带标签、收藏、探测）；业务层只对手工录入的设备开放。
+	Delete(ctx context.Context, projectID, id string) error
+
+	// SetTags 整体替换标签（已规范化、去重）；SetNote/SetFavorite 同理。资产不存在返回 ErrNotFound。
+	SetTags(ctx context.Context, projectID, id string, tags []string) error
+	SetNote(ctx context.Context, projectID, id, note string, at time.Time) error
+	SetFavorite(ctx context.Context, projectID, id string, fav bool, at time.Time) error
+
+	// AppendProbe 追加一条探测结果（#25）；LatestProbe 返回该资产最近一条，没有返回 ErrNotFound。
+	AppendProbe(ctx context.Context, p AssetProbe) error
+	LatestProbe(ctx context.Context, projectID, assetID string) (AssetProbe, error)
+
+	GetSyncState(ctx context.Context, projectID, domainID string) (AssetSyncState, error) // 没有返回 ErrNotFound
+	PutSyncState(ctx context.Context, s AssetSyncState) error
+}

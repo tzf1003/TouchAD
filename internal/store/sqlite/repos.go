@@ -123,6 +123,12 @@ func (r projectRepo) List(ctx context.Context) ([]store.Project, error) {
 	return out, rows.Err()
 }
 
+func (r projectRepo) Create(ctx context.Context, p store.Project) error {
+	_, err := r.d.q.ExecContext(ctx, `INSERT INTO projects (id, name, description, created_at) VALUES (?,?,?,?)`,
+		p.ID, p.Name, p.Description, store.FormatTime(p.CreatedAt))
+	return mapErr(err)
+}
+
 // ---- credentials ----
 
 type credentialRepo struct{ d *DB }

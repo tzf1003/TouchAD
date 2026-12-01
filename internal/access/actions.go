@@ -37,6 +37,8 @@ type ActionSpec struct {
 	Target bool
 	// ExemptGlobalReadOnly 不受全局只读约束：开关只读自身（否则一旦开启就无法关闭），
 	// 以及只改本机界面偏好的 settings.update（切换语言/主题不应要求先开写模式；照样写审计）。
+	// 资产台账本地写入（asset.write/sync/import：标签、备注、收藏、手工设备、目录同步结果）同属此类：
+	// 只改本机数据库、不改目标环境，仍受 RBAC 并写两段式审计（ARCHITECTURE §3.1）。
 	ExemptGlobalReadOnly bool
 	MinRisk              Risk
 	// AuditAllowed：允许时是否写审计。纯读取（列表/查询）为 false 以免淹没审计；拒绝一律写审计。
@@ -106,6 +108,16 @@ const (
 	ActDirectoryChangePassword = "directory.change_password"
 )
 
+// 资产台账（#24）：台账只存在本机数据库里，同步只读目录，导入导出只读写本地文件，都不改变目标环境，
+// 故写类动作不受全局只读约束（与保存查询同理），但一律审计。授权管理状态（#26）与探测（#25）各有自己的动作，不在这里。
+const (
+	ActAssetRead   = "asset.read"   // 列表、详情、分组
+	ActAssetWrite  = "asset.write"  // 手工录入/编辑/删除设备，标签、备注、收藏
+	ActAssetSync   = "asset.sync"   // 从目录同步计算机对象（读目录 + 写台账）
+	ActAssetImport = "asset.import" // CSV 导入（预览不写库，只提交时审计）
+	ActAssetExport = "asset.export" // 导出 CSV/JSON
+)
+
 // LDIF 导入导出（#19）。
 const (
 	// ActDirectoryImport 是一次 LDIF 导入批次的整体请求：写类、改变目标环境，注册表最低风险即高风险——
@@ -152,6 +164,12 @@ func DefaultActions() map[string]ActionSpec {
 		ActDirectoryQueryRead:     {MinRisk: RiskLow},
 		ActDirectoryQuerySave:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryQueryDrop:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		// 资产台账：只改本机数据库。
+		ActAssetRead:   {MinRisk: RiskLow},
+		ActAssetWrite:  {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActAssetSync:   {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActAssetImport: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActAssetExport: {MinRisk: RiskLow, AuditAllowed: true},
 		// 目录写：写类 + 改变目标；风险由调用方按内容升级。
 		ActDirectoryAdd:    {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryModify: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},

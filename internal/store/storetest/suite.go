@@ -34,6 +34,13 @@ func Run(t *testing.T, newStore Factory) {
 		"审计并发追加不分叉":     testAuditConcurrent,
 		"审计只追加（不可改删）":   testAuditAppendOnly,
 		"保存查询增删改查与项目隔离": testSavedQueries,
+		"资产增删改查与唯一约束":   testAssetsCRUD,
+		"资产标签收藏备注":      testAssetsTagsFavNote,
+		"资产搜索筛选排序分页":    testAssetsListFilters,
+		"资产分组视图":        testAssetsGroups,
+		"资产探测与在线维度":     testAssetsProbes,
+		"资产项目间互不可见":     testAssetsProjectIsolation,
+		"资产同步水位":        testAssetsSyncState,
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })

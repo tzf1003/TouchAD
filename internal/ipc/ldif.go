@@ -259,6 +259,11 @@ func (s *LdifService) source(handle string) (directory.ImportSource, error) {
 // 选择时的 os.Stat 与之后的 os.Open 之间路径可能被换成 FIFO/设备等（TOCTOU），
 // 对 FIFO 直接 open 还会永远阻塞；这里用非阻塞方式打开，并对「已打开的那个文件」判断类型与大小。
 func openRegular(path string) (io.ReadCloser, error) {
+	return openRegularLimit(path, directory.MaxImportBytes, errs.CodeInvalidArgument, "文件超过 64 MiB 上限，请拆分后再导入")
+}
+
+// openRegularLimit 是 openRegular 的可配置版本（上限与超限时的错误码/文案）。
+func openRegularLimit(path string, limit int64, tooLargeCode, tooLargeMsg string) (io.ReadCloser, error) {
 	f, err := openNonblock(path)
 	if err != nil {
 		return nil, err
@@ -272,9 +277,9 @@ func openRegular(path string) (io.ReadCloser, error) {
 		_ = f.Close()
 		return nil, errs.New(errs.CodeInvalidArgument, "所选路径现在不是普通文件，已拒绝读取")
 	}
-	if fi.Size() > directory.MaxImportBytes {
+	if fi.Size() > limit {
 		_ = f.Close()
-		return nil, errs.New(errs.CodeInvalidArgument, "文件超过 64 MiB 上限，请拆分后再导入")
+		return nil, errs.New(tooLargeCode, tooLargeMsg)
 	}
 	return f, nil
 }
