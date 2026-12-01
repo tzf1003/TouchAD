@@ -269,8 +269,10 @@ func TestLabPagingFiveThousand(t *testing.T) {
 	if len(pg.Entries) != 500 || pg.Done {
 		t.Fatalf("第一页应为 500 条且未结束: %d done=%v", len(pg.Entries), pg.Done)
 	}
-	if first > time.Second {
-		t.Fatalf("第一页耗时 %v，超过 1s", first)
+	// 「第一页不等全量」由上面的断言保证（只返回 500 条且 Done=false）；耗时只用来发现数量级的退化（拉完 5000 条再返回），
+	// 不做严格的墙钟断言：靶场与测试机负载（多个工作树共用靶场、CI 抢占）会让个位数秒的波动变成误报。
+	if first > 10*time.Second {
+		t.Fatalf("第一页耗时 %v，超过 10s：疑似退化为先读完全部结果再返回", first)
 	}
 	t.Logf("第一页 %d 条，耗时 %v（服务端报告 %dms）", len(pg.Entries), first, pg.ElapsedMs)
 

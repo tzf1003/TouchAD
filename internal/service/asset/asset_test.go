@@ -997,3 +997,28 @@ func TestSyncClaimOrphanKeepsConcurrentNote(t *testing.T) {
 		t.Fatalf("认领后应挂到新域、授权重置、备注保留: %+v", got)
 	}
 }
+
+// UpdateDirectory 只合并 store.DirectoryMetaKeys 里的 field_meta 键：applyDir 新增了目录键却忘了登记，那个键的来源标记会被静默丢掉。
+func TestApplyDirMetaKeysAreRegistered(t *testing.T) {
+	logon := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	a := store.Asset{}
+	f := dirFields{guid: "g", dn: "CN=X,DC=a", sid: "S-1-5-21-1-2-3-1", hostname: "X", fqdn: "x.a", ou: "OU=O", os: "Windows", osVersion: "10", lastLogon: &logon, usn: "1"}
+	if !applyDir(&a, f, "dom", "a.example", logon) {
+		t.Fatal("全新资产应有变化")
+	}
+	reg := map[string]bool{}
+	for _, k := range store.DirectoryMetaKeys {
+		reg[k] = true
+	}
+	for k := range a.FieldMeta {
+		if !reg[k] {
+			t.Errorf("applyDir 设置了 field_meta 键 %q，但它不在 store.DirectoryMetaKeys 里，UpdateDirectory 会丢掉它", k)
+		}
+	}
+	// 反向：登记的键除了 dir_state（对账时另行设置）都应由 applyDir 产生，避免清单里留着没人写的键。
+	for k := range reg {
+		if _, ok := a.FieldMeta[k]; !ok && k != "dir_state" {
+			t.Errorf("DirectoryMetaKeys 里的 %q 没有任何目录写入路径", k)
+		}
+	}
+}
