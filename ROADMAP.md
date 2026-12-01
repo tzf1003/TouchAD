@@ -177,7 +177,7 @@
 | 事项 | 最晚需要的时间 | 建议 |
 |---|---|---|
 | 开源许可证 | 已决定：Apache-2.0（PR #53 加入 LICENSE） | — |
-| PSRP 是否必须完整实现 | #23 spike 结论出来后 | 先看 spike 结论 |
+| PSRP 是否必须完整实现 | #23 spike 已出结论（推荐方案③，见 `docs/spikes/winrm-psrp.md`），待负责人确认 | 先看 spike 结论 |
 | 本地多操作者是否需要（审批人约束已定为可配置，见上） | Phase 5 开始前（#39） | 先做单操作者 + 可选应用锁，保留多操作者数据模型 |
 | PostgreSQL 是否实际实现 | Phase 5（#43） | 按需求实现，可延后 |
 | 代码签名/公证证书 | Phase 6（#49） | 提供 Apple Developer ID 与 Windows 代码签名证书 |

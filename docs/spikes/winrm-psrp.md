@@ -11,7 +11,7 @@
 |---|---|---|---|
 | 能力 | 完整 runspace/pipeline/流/输入 | 会话、管道、流式输出、输入、终止 | 执行脚本、取 JSON、流式 stdout/stderr、取消；无 runspace 复用、无对象流/Progress |
 | 对 Phase 3/4 的影响 | 省协议工作，但要**包装/打补丁**：见下 | +3~4 人周（PSRP 分片/CLIXML/运行空间池 + 真机互操作测试），#27/#29 各 +1 周 | 基本不增加：#27 的传输层即原型；#29/#31/#33/#34 各写一段 PowerShell + JSON 解析 |
-| 风险 | 单维护者、2025-12 创建、无 tag、**开箱不能编译**（需手工 pin `go-psrpcore` 伪版本）；NTLM 在 5985 上不封装（`AllowUnencrypted=false` 下 401）；无自定义 TLS 钩子（不能做 SPKI 固定）、krb5 只认文件路径；无法满足 §6.1/§6.2 的安全约定 | 协议复杂、互操作坑多（Windows 5.1 vs 7、SecureString、Progress/Host 回调）；`go-psrpcore` 同样是单维护者无 tag，需 vendoring 并锁定提交 | 每次执行起新 powershell 进程（冷启动 ~0.3–1s）；输出靠 JSON（`ConvertTo-Json`），大对象需自己限深度与分页；无「保持变量的会话」 |
+| 风险 | 单维护者、2025-12 创建、无 tag、**开箱不能编译**（需手工 pin `go-psrpcore` 伪版本）；NTLM 在 5985 上不封装（`AllowUnencrypted=false` 下 401）；无自定义 TLS 钩子（不能做 SPKI 固定）、krb5 只认文件路径；无法满足 §6.1/§6.2 的安全约定 | 协议复杂、互操作坑多（Windows 5.1 vs 7、SecureString、Progress/Host 回调）；`go-psrpcore` 同样是单维护者无 tag，需 vendoring 并锁定提交 | 每次执行起新 powershell 进程（有进程启动开销，未单独测量）；输出靠 JSON（`ConvertTo-Json`），大对象需自己限深度与分页；无「保持变量的会话」 |
 | 许可证 | MIT | MIT（`go-psrpcore`，仅依赖 `google/uuid`） | Apache-2.0（`masterzen/winrm`）+ 自有代码 |
 
 **工作量对比的前提**：无论选哪个，**WinRM 传输层都要自己掌握**（见 §4 的缺陷：`masterzen/winrm` 的 Kerberos 路径对真实 AD 不可用），这部分约 +2 人周计入 #27，三个方案共有，不是 PSRP 的增量。
@@ -25,7 +25,7 @@
 | `target.go` | `Target`（Host/Addr/Port/HTTPS/Auth/凭据/Realm/KDCs/TLS/OperationTimeout）与 `Validate`：**Basic 只允许 HTTPS**；Kerberos 需要 FQDN、realm、KDC（SPN `HTTP/<FQDN>`，不能用 IP）；不接受哈希 |
 | `client.go` | `New(Target)`、`Run`（cmd.exe）、`RunPowerShell`（`-EncodedCommand`）、`QueryJSON`；ctx 取消 → WS-Man Signal(terminate)；错误脱敏（去掉二进制体、保留 SOAP Fault 文本） |
 | `https.go` | 5986 传输：复用 `certpin`（pin → 仅 SPKI；`SkipVerify`；否则 CA 链）；NTLM 用 `go-ntlmssp` 协商器，Basic 用头；`Addr` 覆盖拨号地址，`Host` 作 TLS ServerName |
-| `*_test.go` | 单测（`target_test.go`）；`livesuite_test.go` 共用用例（认证/退出码/stderr 分流/中文输出/流式/取消并核对远端进程消失/并发）；`winhost_test.go`（CI 本机）；`winlab_test.go`（域） |
+| `*_test.go` | 单测（`target_test.go`）；`livesuite_test.go` 共用用例（认证/退出码/stdout-stderr 分流/PowerShell 结构化输出/流式/取消并核对远端进程消失/并发）；`winhost_test.go`（CI 本机）；`winlab_test.go`（域） |
 
 HTTP 5985 的 NTLM 与 Kerberos 直接使用 `masterzen/winrm` 的消息级加密（`application/HTTP-SPNEGO-session-encrypted`）；这是原型的权宜做法，**#27 起应替换**（§4、§6）。
 
@@ -47,7 +47,7 @@ HTTP 5985 的 NTLM 与 Kerberos 直接使用 `masterzen/winrm` 的消息级加�
 | 项 | 结果 |
 |---|---|
 | 5985 + NTLM（域管理员 `WINLAB\Administrator`），DC | 通过；取消后远端进程消失（延迟≈13–15s，受 §4.3 影响） |
-| 5985 + **Kerberos**（域账号 `spk23`，IT-Admins ⇒ 成员机本地管理员），成员机 `wlws1.win.touchad.test` | **通过**（`whoami = winlab\spk23`；流式；取消；并发） |
+| 5985 + **Kerberos**（域账号 `spk23`，IT-Admins ⇒ 成员机本地管理员），成员机 `wlws1.win.touchad.test` | **部分通过**：认证、执行、流式通过（`whoami = winlab\spk23`）；取消能杀掉远端进程（≈11–13s 后消失）但 `Run` 返回的是 HTTP 500 错误；`OperationTimeout=3s` 时取消/并发用例因 §4.4 失败 |
 | 域管理员 `Administrator` 经 masterzen Kerberos | **失败**：`KDC_ERR_PREAUTH_FAILED`。原因：`masterzen/winrm` 写死 `client.AssumePreAuthentication(true)`（猜 etype/salt），对该账号不对；同一账号用本仓库 `kerb.Login`（不假设预认证）成功 |
 | 普通域用户 `alice`（非管理员） | Kerberos 取票据成功；WinRM 返回 HTTP 401（无远程管理权限，符合预期） |
 | 域环境 WinRM 服务认证面 | 成员机：Negotiate/Kerberos 开，Basic 关，`CbtHardeningLevel=Relaxed` |
