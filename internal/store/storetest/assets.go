@@ -518,3 +518,72 @@ func testAssetsSyncState(t *testing.T, s store.Store) {
 		t.Fatalf("域删除后水位应清除: %v", err)
 	}
 }
+
+// 目录同步的列级更新：读到写回之间用户改的备注、授权、IP 不被旧快照覆盖；目录拥有的列与 field_meta 键照常更新。
+func testAssetsDirectoryUpdate(t *testing.T, s store.Store) {
+	d := mustDomain(t, s, "lab")
+	r := s.Assets()
+	a := newLDAPAsset(store.DefaultProjectID, d.ID, "WS01", "22222222-2222-2222-2222-222222222222", "OU=Corp,DC=lab")
+	if err := r.Create(ctx(), a); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := r.Get(ctx(), store.DefaultProjectID, a.ID) // 同步读到的快照
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 快照之后：用户改了备注（带 field_meta）、授权与 IP。
+	later := stale.UpdatedAt.Add(time.Hour)
+	if err := r.SetNote(ctx(), store.DefaultProjectID, a.ID, "用户备注", later); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := r.Get(ctx(), store.DefaultProjectID, a.ID)
+	cur.Authorization, cur.IP, cur.UpdatedAt = store.AuthAuthorized, "10.0.0.5", later
+	if err := r.Update(ctx(), cur); err != nil {
+		t.Fatal(err)
+	}
+	// 同步用旧快照写回目录字段。
+	stale.OS, stale.OU, stale.DirUSN = "Windows 11", "OU=New,DC=lab", "99"
+	stale.FieldMeta["os"] = store.FieldMeta{Source: store.FieldSourceLDAP, At: later}
+	if err := r.UpdateDirectory(ctx(), stale); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := r.Get(ctx(), store.DefaultProjectID, a.ID)
+	if got.OS != "Windows 11" || got.OU != "OU=New,DC=lab" || got.DirUSN != "99" || got.FieldMeta["os"].Source != store.FieldSourceLDAP {
+		t.Fatalf("目录列应更新: %+v", got)
+	}
+	if got.Note != "用户备注" || got.Authorization != store.AuthAuthorized || got.IP != "10.0.0.5" {
+		t.Fatalf("备注/授权/IP 不得被旧快照覆盖: %+v", got)
+	}
+	if got.FieldMeta["note"].Source != store.FieldSourceManual || got.FieldMeta["hostname"].Source != store.FieldSourceManual {
+		t.Fatalf("field_meta 只合并目录键，其余保留: %+v", got.FieldMeta)
+	}
+	if !got.UpdatedAt.Equal(later) {
+		t.Fatalf("updated_at 只能向前，不能被旧快照回退: %v != %v", got.UpdatedAt, later)
+	}
+	missing := stale
+	missing.ID = store.NewID()
+	if err := r.UpdateDirectory(ctx(), missing); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("不存在应 ErrNotFound: %v", err)
+	}
+	other := stale
+	other.ProjectID = "other-project"
+	if err := r.UpdateDirectory(ctx(), other); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("别的项目应表现为不存在: %v", err)
+	}
+
+	// 认领孤儿：只改域与授权重置；已有域的资产不是孤儿。
+	if err := s.Domains().Delete(ctx(), d.ID); err != nil {
+		t.Fatal(err)
+	}
+	nd := mustDomain(t, s, "lab2")
+	if err := r.ClaimOrphan(ctx(), store.DefaultProjectID, a.ID, nd.ID, later.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := r.Get(ctx(), store.DefaultProjectID, a.ID)
+	if c.DomainID != nd.ID || c.Authorization != store.AuthUnauthorized || c.Note != "用户备注" || c.IP != "10.0.0.5" || c.OS != "Windows 11" {
+		t.Fatalf("认领应改域并重置授权，其余不动: %+v", c)
+	}
+	if err := r.ClaimOrphan(ctx(), store.DefaultProjectID, a.ID, nd.ID, later); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("已有域的资产不能被认领: %v", err)
+	}
+}

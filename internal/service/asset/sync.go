@@ -10,6 +10,7 @@ import (
 
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/protocol/adattr"
+	"github.com/tzf1003/touchad/internal/protocol/secdesc"
 	"github.com/tzf1003/touchad/internal/service/directory"
 	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/store"
@@ -316,18 +317,23 @@ func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Doma
 	// 不一致或无法核对（读不到域 SID、孤儿没有 SID）的一律不认领、也不参与本轮对账。认领时授权状态重置为未授权：
 	// 授权是对「这个域里的这台设备」的决定（#26），域换了，旧的授权不能自动继承。
 	kept := known[:0]
+	var skipped []string
 	for _, a := range known {
 		if a.DomainID != domainID {
 			if !sameDomainSID(a.SID, end.DomainSID) {
-				res.Warnings = append(res.Warnings, "孤儿资产 "+a.Hostname+" 的域 SID 与当前域不一致或无法核对，未认领")
+				skipped = append(skipped, a.Hostname)
 				continue
 			}
-			a.DomainID, a.Authorization, a.UpdatedAt = domainID, store.AuthUnauthorized, s.now()
-			if err := s.st.Assets().Update(ctx, a); err != nil {
+			// 列级认领（只改 domain_id 与授权重置）：读到写回之间用户改的备注、标签等不被旧值覆盖。
+			if err := s.st.Assets().ClaimOrphan(ctx, store.DefaultProjectID, a.ID, domainID, s.now()); err != nil {
 				return res, err
 			}
+			a.DomainID, a.Authorization = domainID, store.AuthUnauthorized
 		}
 		kept = append(kept, a)
+	}
+	if len(skipped) > 0 {
+		res.Warnings = append(res.Warnings, orphanWarning(skipped))
 	}
 	known = kept
 	byGUID := make(map[string]store.Asset, len(known))
@@ -352,7 +358,7 @@ func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Doma
 		if a.DirState == store.DirStateDeleted && present[a.ObjectGUID] && !fetchedSet[a.ObjectGUID] {
 			a.DirState, a.DirDeletedAt, a.UpdatedAt = store.DirStatePresent, nil, now
 			setMeta(&a, "dir_state", store.FieldSourceLDAP, now)
-			if err := s.st.Assets().Update(ctx, a); err != nil {
+			if err := s.st.Assets().UpdateDirectory(ctx, a); err != nil {
 				return res, err
 			}
 			res.Restored++
@@ -365,7 +371,7 @@ func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Doma
 			}
 			a.DirState, a.DirDeletedAt, a.UpdatedAt = store.DirStateDeleted, &now, now
 			setMeta(&a, "dir_state", store.FieldSourceLDAP, now)
-			if err := s.st.Assets().Update(ctx, a); err != nil {
+			if err := s.st.Assets().UpdateDirectory(ctx, a); err != nil {
 				return res, err
 			}
 			res.MarkedDeleted++
@@ -410,14 +416,14 @@ func (s *Service) upsert(ctx context.Context, f dirFields, byGUID map[string]sto
 		a.DirSyncedAt = &now
 		if !changed {
 			// 只更新核对时间：不算内容变化，也不动 updated_at。
-			if err := repo.Update(ctx, a); err != nil {
+			if err := repo.UpdateDirectory(ctx, a); err != nil {
 				return err
 			}
 			res.Unchanged++
 			return nil
 		}
 		a.UpdatedAt = now
-		if err := repo.Update(ctx, a); err != nil {
+		if err := repo.UpdateDirectory(ctx, a); err != nil {
 			return err
 		}
 		if !wasDeleted {
@@ -430,7 +436,7 @@ func (s *Service) upsert(ctx context.Context, f dirFields, byGUID map[string]sto
 		(m.DomainName == "" || strings.EqualFold(m.DomainName, domainName)) && strings.EqualFold(m.Hostname, f.hostname) {
 		applyDir(&m, f, domainID, domainName, now)
 		m.DirState, m.DirSyncedAt, m.UpdatedAt = store.DirStatePresent, &now, now
-		if err := repo.Update(ctx, m); err != nil {
+		if err := repo.UpdateDirectory(ctx, m); err != nil {
 			return err
 		}
 		res.Adopted++
@@ -450,6 +456,20 @@ func (s *Service) upsert(ctx context.Context, f dirFields, byGUID map[string]sto
 
 // sameDomainSID 判断对象 SID（域 SID + RID）是否属于给定的域 SID；任一为空都视为无法确认。
 func sameDomainSID(objectSID, domainSID string) bool {
-	i := strings.LastIndex(objectSID, "-")
-	return domainSID != "" && i > 0 && strings.EqualFold(objectSID[:i], domainSID)
+	d, _, ok := secdesc.SplitDomainSID(objectSID)
+	return domainSID != "" && ok && strings.EqualFold(d, domainSID)
+}
+
+// orphanWarning 把「未认领的孤儿资产」聚合成一条提示：带总数和少量示例，孤儿很多时不刷屏。
+func orphanWarning(hosts []string) string {
+	const maxExamples = 3
+	ex := hosts
+	if len(ex) > maxExamples {
+		ex = ex[:maxExamples]
+	}
+	msg := fmt.Sprintf("%d 个孤儿资产的域 SID 与当前域不一致或无法核对，未认领（如 %s", len(hosts), strings.Join(ex, "、"))
+	if len(hosts) > len(ex) {
+		msg += " 等"
+	}
+	return msg + "）"
 }

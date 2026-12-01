@@ -327,6 +327,24 @@ func TestLabSyncAddModifyDelete(t *testing.T) {
 	if state, err := lb.db.Assets().GetSyncState(ctx, store.DefaultProjectID, lb.domID); err != nil || !strings.HasPrefix(state.InvocationID, "invocation:") || state.MaxUSN <= 0 {
 		t.Fatalf("同步状态应记 invocationId 身份与 highestCommittedUSN: %+v %v", state, err)
 	}
+	// 真实域控必须读得到域 SID：读不到时孤儿认领会静默全部跳过（fail-safe，但功能等于没生效），fake 测不到这一点。
+	sp, err := lb.dir.SyncPoint(ctx, op, lb.domID)
+	if err != nil || !strings.HasPrefix(sp.DomainSID, "S-1-5-21-") {
+		t.Fatalf("SyncPoint 应给出真实域 SID: %+v %v", sp, err)
+	}
+	synced := 0
+	for _, a := range mustListLab(t, lb, Filter{}) {
+		if a.Source != "ldap" || a.Directory == nil || a.Directory.State != "present" {
+			continue
+		}
+		synced++
+		if !sameDomainSID(a.SID, sp.DomainSID) {
+			t.Fatalf("同步到的资产 SID %q 应以域 SID %q 为前缀", a.SID, sp.DomainSID)
+		}
+	}
+	if synced == 0 {
+		t.Fatal("没有同步到任何目录资产")
+	}
 }
 
 func labAsset(t *testing.T, lb *lab, host string) Asset {

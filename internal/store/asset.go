@@ -131,11 +131,21 @@ type AssetSyncState struct {
 	LastResult   []byte // JSON
 }
 
+// DirectoryMetaKeys 是目录同步拥有的 field_meta 键（UpdateDirectory 只合并这些键，note、ip 的来源标记不动）。
+var DirectoryMetaKeys = []string{"hostname", "fqdn", "os", "os_version", "ou", "domain", "last_logon", "dir_state"}
+
 // AssetRepo 管理台账。所有方法都按项目隔离：用别的项目的 ID 读写一律表现为不存在。
 type AssetRepo interface {
 	Create(ctx context.Context, a Asset) error // 目录对象或手工主机名重复返回 ErrConflict
 	// Update 覆盖资产的全部列（不含标签、收藏、探测）；按 id 与 project_id 匹配，不存在返回 ErrNotFound。
 	Update(ctx context.Context, a Asset) error
+	// UpdateDirectory 是目录同步专用的列级更新：只写目录拥有的列（来源、域、主机名、FQDN、OU、DN、GUID、SID、系统、最近登录、
+	// dir_* 状态）与 field_meta 里的 DirectoryMetaKeys；**不写** IP、备注、授权状态、创建时间，也不碰标签/收藏/探测。
+	// 同步先读后写，读到写回之间用户改的备注或撤销的授权不会被旧值覆盖。updated_at 只会向前（取较大者）。
+	UpdateDirectory(ctx context.Context, a Asset) error
+	// ClaimOrphan 把孤儿资产（domain_id 为空）改挂到 domainID，并把授权状态重置为未授权（授权是对「这个域里这台设备」的决定）。
+	// 只改这两列与 updated_at；资产不存在或已不是孤儿返回 ErrNotFound。
+	ClaimOrphan(ctx context.Context, projectID, id, domainID string, at time.Time) error
 	Get(ctx context.Context, projectID, id string) (Asset, error) // 含标签、收藏与最近探测
 	// FindByGUID 按（域, objectGUID）查目录同步建出的资产；不存在 ErrNotFound。
 	FindByGUID(ctx context.Context, projectID, domainID, guid string) (Asset, error)
