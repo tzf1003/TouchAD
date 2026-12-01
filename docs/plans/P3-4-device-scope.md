@@ -1,7 +1,7 @@
 # P3-4 设备授权清单与范围检查：实施计划（#26）
 
 > 状态：**计划，尚未实现**。§8 的取舍点需要负责人确认后再开工（§10 的 PR-0 不依赖取舍，可先做）。
-> 核对基准：master `5426dc7`、#100（#28 SSH 连接器，草稿）head `de21201`。
+> 核对基准：master `5426dc7`、#100（#28 SSH 连接器，草稿）head `5fabdc7`。
 > 本文件是计划类文档：#26 合并后把结论并入 ARCHITECTURE.md（§3.1、§3.3、§5.2、§6.3、§7.1、§8.3、§13），然后删除本文件（AGENTS.md「文档不堆积」）。
 
 ## 0. 结论速览
@@ -37,12 +37,12 @@
 
 **#100（#28）已推送并定义了契约**，与本计划直接相关的现状：
 
-| #100 现状 | 位置（#100 `de21201`） |
+| #100 现状 | 位置（#100 `5fabdc7`） |
 | --- | --- |
-| 契约包 `internal/remote` 不依赖业务、权限与存储；含 `Session`/`Shell`，以及 `Device{AssetID 可空, Host, Port}`、`DeviceAuthorizer.Authorized(ctx, projectID, Device) (bool, error)`、默认实现 `DenyAll` | `internal/remote/remote.go:57-74` |
-| `sshconn.Connect` 先调 `devices.Authorized`，不通过就 `Guard.Reject(..., "remote.device_not_authorized", …)`，再 `Guard.Check(remote.ssh_connect)` | `internal/service/sshconn/sshconn.go:28,111-129` |
-| `Target{ProjectID, AssetID 可空, Host, Port}` 的 `Host` 由调用方给；`ConnectInput.Addr` 可覆盖 DNS；请求的 `TargetType` 是 `"ssh"`，`TargetID` 是资产 ID 或 `host:port` | `sshconn.go:66-71,96-100,116-118,150-155` |
-| `Connect` 直接把 `remote.Session` 交给调用方，**没有会话登记**；`guarded.Exec/Shell` 每次只过 `Guard.Check(remote.exec/shell)` | `sshconn.go:111-148`、`session.go:33-61` |
+| 契约包 `internal/remote` 不依赖业务、权限与存储；含 `Session`/`Shell`，以及 `Device{AssetID 可空, Host, Port}`、`DeviceAuthorizer.Authorized(ctx, projectID, Device) (bool, error)`、默认实现 `DenyAll` | `internal/remote/remote.go:60-77` |
+| `sshconn.Connect` 先调 `devices.Authorized`，不通过就 `Guard.Reject(..., "remote.device_not_authorized", …)`，再 `Guard.Check(remote.ssh_connect)` | `internal/service/sshconn/sshconn.go:29,113-131` |
+| `Target{ProjectID, AssetID 可空, Host, Port}` 的 `Host` 由调用方给；`ConnectInput.Addr` 可覆盖 DNS；请求的 `TargetType` 是 `"ssh"`，`TargetID` 是资产 ID 或 `host:port` | `sshconn.go:67-72,98-103,118-120,152-157` |
+| `Connect` 直接把 `remote.Session` 交给调用方，**没有会话登记**；`guarded.Exec/Shell` 每次只过 `Guard.Check(remote.exec/shell)` | `sshconn.go:113-150`、`session.go:33-61` |
 | 已注册动作：`remote.ssh_connect`（低风险，不受只读约束）、`remote.exec` / `remote.shell`（`Write+Target`）、`remote.ssh_hostkey_trust/replace/forget`（高风险）。`forget` 是纯本地操作，不向目标发包 | `internal/access/actions.go` |
 | 迁移 `0005_ssh_known_hosts.sql`；已知主机按（项目, `host:port` 字面值）记录 | `internal/store/migrations/sqlite/` |
 | `sshconn` 还没有接进组合根与 IPC（随 #29/#30 绑定）；SSH 靶场 `deploy/ssh-lab` | `internal/app`、`deploy/ssh-lab` |
