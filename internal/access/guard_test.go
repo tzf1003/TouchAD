@@ -493,7 +493,7 @@ func TestWriteModeExpiresAutomatically(t *testing.T) {
 	// 即使定时器没跑，判定也立即按只读处理
 	_, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDomainCreate})
 	var de *DeniedError
-	if !errors.As(err, &de) || de.Code != "access.read_only" {
+	if !errors.As(err, &de) || de.Code != "access.write_expired" {
 		t.Fatalf("到期后应拒绝: %v", err)
 	}
 	if exp, err := g.ExpireWriteMode(ctx); err != nil || !exp {
@@ -617,8 +617,8 @@ func TestWriteModeExpiringDuringConfirmDeniesAfterConfirm(t *testing.T) {
 	g.SetConfirmer(&advancingConfirmer{answer: true, during: func() { clk.advance(25 * time.Hour) }})
 	_, err := g.Check(ctx, Request{Actor: Local("a"), Action: ActDirectoryDelete, DomainID: "d1", Risk: RiskHigh})
 	var de *DeniedError
-	if !errors.As(err, &de) || de.Code != "access.read_only" {
-		t.Fatalf("确认期间写模式到期后应按 access.read_only 拒绝，got %v", err)
+	if !errors.As(err, &de) || de.Code != "access.write_expired" {
+		t.Fatalf("确认期间写模式到期后应按 access.write_expired 拒绝，got %v", err)
 	}
 	var denied, allowed int
 	for _, r := range records(t, rec) {

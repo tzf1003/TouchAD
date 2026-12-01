@@ -282,7 +282,7 @@ func TestLabWriteReadOnlyAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	try := func(label string) {
+	try := func(label, code string) {
 		t.Helper()
 		calls := map[string]func() error{
 			"add": func() error {
@@ -307,7 +307,7 @@ func TestLabWriteReadOnlyAndExpiry(t *testing.T) {
 			},
 		}
 		for name, fn := range calls {
-			if err := fn(); codeOf(err) != "access.read_only" || !errors.Is(err, access.ErrDenied) {
+			if err := fn(); codeOf(err) != code || !errors.Is(err, access.ErrDenied) {
 				t.Errorf("%s/%s 应被只读拒绝: %v", label, name, err)
 			}
 		}
@@ -323,7 +323,7 @@ func TestLabWriteReadOnlyAndExpiry(t *testing.T) {
 	if err := lb.g.SetReadOnly(ctx, op, true); err != nil {
 		t.Fatal(err)
 	}
-	try("只读")
+	try("只读", "access.read_only")
 
 	// 2) 重新开启写模式后，时钟越过到期时间 → 拒绝（不依赖定时器）
 	if err := lb.g.EnableWriteMode(ctx, op, 0); err != nil {
@@ -336,7 +336,7 @@ func TestLabWriteReadOnlyAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	lb.g.SetClock(func() time.Time { return time.Now().Add(access.DefaultWriteWindow + time.Minute) })
-	try("写模式到期")
+	try("写模式到期", "access.write_expired")
 
 	// 拒绝都有审计，且没有产生任何 outcome=ok 的写记录对应的额外变更。
 	var denied int

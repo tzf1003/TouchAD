@@ -321,6 +321,7 @@ export const en: Record<MessageKey, string> = {
   "settings.saved": "Saved",
 
   "err.access.read_only": "Read-only mode: the write was rejected",
+  "err.access.write_expired": "Write mode has expired and the app is back in read-only mode: the write was rejected; re-enable write mode if you need it",
   "err.access.domain_read_only": "This domain is read-only: the write was rejected",
   "err.access.confirm_declined": "Cancelled (not confirmed in the system dialog)",
   "err.access.confirm_busy": "A confirmation dialog is already waiting",
@@ -758,6 +759,7 @@ export const en: Record<MessageKey, string> = {
   "err.directory.password_required": "This account has no password yet and cannot be enabled",
   "err.directory.password_not_account": "Only user and computer accounts can have a password set",
   "err.directory.password_derived_attribute": "These attributes are password material derived or held by the directory and cannot be written directly; write unicodePwd to set an account password",
+  "err.directory.laps_encrypted_attribute": "msLAPS-Encrypted* is the encrypted password blob written by the Windows LAPS client and cannot be written directly (a hand-written value breaks LAPS decryption and recovery); rotate the local administrator password with Windows LAPS on the target machine (Reset-LapsPassword)",
   "err.directory.write_access_denied": "Write refused: the account lacks permission, or the object is protected (e.g. OU accidental-deletion protection)",
   "err.directory.write_entry_exists": "An entry with that name already exists",
 };

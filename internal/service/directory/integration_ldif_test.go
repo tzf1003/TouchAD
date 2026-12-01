@@ -310,14 +310,30 @@ func TestLabLDIFImportSetsPassword(t *testing.T) {
 	if !strings.Contains(lvl2.Summary, "不可撤销") {
 		t.Fatalf("第二级应提示不可撤销: %q", lvl2.Summary)
 	}
-	// 注意 Samba 的「旧口令宽限」：重置后上一代口令在宽限期内仍可能被接受，所以这里只断言「新口令可以绑定」，
-	// 不断言「旧口令一定失败」（那取决于 Samba 的版本与宽限设置）。
+	// 注意 Samba 的「旧口令宽限」：单次重置后上一代口令在宽限期内仍可能被接受，所以这里只断言「新口令可以绑定」；
+	// 「旧口令失效」改为在下面连续导入重置两次之后，对最早的口令断言 52e。
 	if err := bindAs(t, lb.ca, upn, second); err != nil {
 		t.Fatalf("导入重置后新口令应能绑定: %v", err)
 	}
 	if err := bindAs(t, lb.ca, newSam+"@lab.touchad.test", newPw); err != nil {
 		t.Fatalf("同批新建账号的口令应能绑定: %v", err)
 	}
+
+	// 连续导入重置两次后，最早的口令必须以 52e 失败（单次重置后上一代口令在宽限期内仍可能被接受，故用「两次之后的最早口令」断言，#93）。
+	third := "TouchAD-Lab-Imp0rt3!"
+	again := fmt.Sprintf("dn: %s\nchangetype: modify\nreplace: unicodePwd\nunicodePwd:: %s\n-\n\n", u.DN, base64.StdEncoding.EncodeToString(utf16Quoted(third)))
+	ap, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(again)))
+	if err != nil || ap.Counts.Invalid != 0 {
+		t.Fatalf("再次重置的预览: %+v %v", ap.Counts, err)
+	}
+	if ar, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(again)), ImportOptions{PlanDigest: ap.PlanDigest}, nil); err != nil || ar.Succeeded != 1 {
+		t.Fatalf("再次导入重置: %+v %v", ar, err)
+	}
+	if err := bindAs(t, lb.ca, upn, third); err != nil {
+		t.Fatalf("第二次导入重置后新口令应能绑定: %v", err)
+	}
+	wantInvalidCredentials52e(t, bindAs(t, lb.ca, upn, first), "连续导入重置两次后最早的口令")
+	second = third
 
 	// 弱口令：目录拒绝，错误是可读的策略错误，不回显口令。
 	weak := fmt.Sprintf("dn: %s\nchangetype: modify\nreplace: unicodePwd\nunicodePwd:: %s\n-\n", u.DN, base64.StdEncoding.EncodeToString(utf16Quoted("weak")))
@@ -341,6 +357,16 @@ func TestLabLDIFImportSetsPassword(t *testing.T) {
 	dp, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(derived)))
 	if err != nil || dp.Counts.Invalid != 1 || !strings.Contains(dp.Items[0].Reason, "派生") {
 		t.Fatalf("supplementalCredentials 应被拒绝并说明原因: %+v %v items=%+v", dp.Counts, err, dp.Items)
+	}
+
+	// msLAPS-Encrypted*：预览即无效并说明改用 Windows LAPS 客户端轮换（#93）；目录不变。
+	laps := fmt.Sprintf("dn: %s\nchangetype: modify\nreplace: msLAPS-EncryptedPassword\nmsLAPS-EncryptedPassword:: AAECAw==\n-\n", u.DN)
+	lp, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(laps)))
+	if err != nil || lp.Counts.Invalid != 1 || lp.Counts.HighRisk != 0 || !strings.Contains(lp.Items[0].Reason, "Reset-LapsPassword") {
+		t.Fatalf("msLAPS-EncryptedPassword 应默认拒绝并说明: %+v %v items=%+v", lp.Counts, err, lp.Items)
+	}
+	if _, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(laps)), ImportOptions{PlanDigest: lp.PlanDigest}, nil); err == nil {
+		t.Fatal("含 msLAPS-Encrypted* 的批次不得执行")
 	}
 
 	// 审计里没有任何口令（明文、base64、UTF-16LE），但记了属性名。

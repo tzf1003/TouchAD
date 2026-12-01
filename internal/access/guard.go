@@ -114,7 +114,7 @@ type Confirmer interface {
 // DeniedError 是拒绝错误：Reason 可直接展示给用户。
 type DeniedError struct {
 	Action string
-	Code   string // access.read_only | access.domain_read_only | access.unknown_action | access.confirm_required | access.confirm_declined | access.confirm_busy | access.confirm_rate_limited | access.actor | access.policy
+	Code   string // access.read_only | access.write_expired | access.domain_read_only | access.unknown_action | access.confirm_required | access.confirm_declined | access.confirm_busy | access.confirm_rate_limited | access.actor | access.policy
 	Reason string
 }
 
@@ -487,12 +487,16 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 // readOnlyDenial 判定全局只读与域只读：返回非空 code 表示应拒绝。
 func (g *Guard) readOnlyDenial(ctx context.Context, spec ActionSpec, domainID string) (code, reason string, err error) {
 	if spec.Write && !spec.ExemptGlobalReadOnly {
-		ro, err := g.GlobalReadOnly(ctx)
+		ro, _, expired, err := g.writeStateX(ctx)
 		if err != nil {
 			return "", "", fmt.Errorf("access: 读取只读模式失败: %w", err)
 		}
+		if expired {
+			// 写模式曾开启但已到期：自动回只读，文案不能说成「全局只读已开启」（#93）。
+			return "access.write_expired", "写模式已到期，已自动回到只读，写类操作被拒绝", nil
+		}
 		if ro {
-			return "access.read_only", "全局只读模式已开启，写类操作被拒绝", nil
+			return "access.read_only", "当前为只读模式（未开启写模式），写类操作被拒绝", nil
 		}
 	}
 	if spec.Write && spec.Target && domainID != "" {
@@ -540,33 +544,42 @@ func (g *Guard) WriteUntil(ctx context.Context) (until time.Time, ok bool, err e
 }
 
 func (g *Guard) writeState(ctx context.Context) (readOnly bool, until time.Time, err error) {
+	readOnly, until, _, err = g.writeStateX(ctx)
+	return readOnly, until, err
+}
+
+// writeStateX 同 writeState，并报告「写模式曾开启、截止时间已过」（expired），用于给出准确的拒绝文案。
+func (g *Guard) writeStateX(ctx context.Context) (readOnly bool, until time.Time, expired bool, err error) {
 	raw, err := g.st.Security().Get(ctx, SettingReadOnly)
 	if errors.Is(err, store.ErrNotFound) {
-		return true, time.Time{}, nil // 从未开启过写模式：默认只读
+		return true, time.Time{}, false, nil // 从未开启过写模式：默认只读
 	}
 	if err != nil {
-		return true, time.Time{}, err
+		return true, time.Time{}, false, err
 	}
 	var ro bool
 	if json.Unmarshal(raw, &ro) != nil || ro {
-		return true, time.Time{}, nil // 值损坏或已只读（fail closed）
+		return true, time.Time{}, false, nil // 值损坏或已只读（fail closed）
 	}
 	rawU, err := g.st.Security().Get(ctx, SettingWriteUntil)
 	if errors.Is(err, store.ErrNotFound) {
-		return true, time.Time{}, nil // 写模式必须带截止时间
+		return true, time.Time{}, false, nil // 写模式必须带截止时间
 	}
 	if err != nil {
-		return true, time.Time{}, err
+		return true, time.Time{}, false, err
 	}
 	var us string
 	t, perr := time.Time{}, error(nil)
 	if json.Unmarshal(rawU, &us) != nil {
-		return true, time.Time{}, nil
+		return true, time.Time{}, false, nil
 	}
-	if t, perr = time.Parse(time.RFC3339, us); perr != nil || !g.now().Before(t) {
-		return true, time.Time{}, nil
+	if t, perr = time.Parse(time.RFC3339, us); perr != nil {
+		return true, time.Time{}, false, nil
 	}
-	return false, t, nil
+	if !g.now().Before(t) {
+		return true, time.Time{}, true, nil
+	}
+	return false, t, false, nil
 }
 
 // SetReadOnly 开启只读（收紧，低风险，立即生效）；关闭只读 = 开启默认时长的写模式（高风险，须原生确认）。

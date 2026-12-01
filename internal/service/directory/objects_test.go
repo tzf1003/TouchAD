@@ -176,9 +176,10 @@ func TestResetPasswordWritesUnicodePwdAndAuditsWithoutIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Risk != "high" || e.conf.n != 1 {
-		t.Fatalf("重置口令必须是高风险并确认一次: risk=%s confirms=%d", res.Risk, e.conf.n)
+	if res.Risk != "high" || e.conf.n != 2 {
+		t.Fatalf("重置口令必须是高风险并两级确认: risk=%s confirms=%d", res.Risk, e.conf.n)
 	}
+	assertTwoLevelPasswordConfirm(t, e, aliceDN)
 	for _, b := range pw.Reveal() {
 		if b != 0 {
 			t.Fatal("调用后口令缓冲区应被清零")
@@ -201,6 +202,9 @@ func TestResetPasswordWritesUnicodePwdAndAuditsWithoutIt(t *testing.T) {
 	recs := e.auditFor(t, access.ActDirectoryResetPassword)
 	if len(recs) != 2 || recs[0].Phase != store.PhaseOutcome || recs[0].Result != store.ResultOK {
 		t.Fatalf("应有判定+结果两段审计: %+v", recs)
+	}
+	if !strings.Contains(text, `"confirm_levels":2`) {
+		t.Fatalf("审计应记录两级确认:\n%s", text)
 	}
 }
 
@@ -240,6 +244,13 @@ func TestChangePasswordIsDeletePlusAddInOneRequest(t *testing.T) {
 	text := e.auditText(t)
 	if strings.Contains(text, testPwd) || strings.Contains(text, "Old-Pw-1!") {
 		t.Fatal("审计里出现了口令")
+	}
+	if e.conf.n != 2 {
+		t.Fatalf("改密同样两级确认: %d", e.conf.n)
+	}
+	assertTwoLevelPasswordConfirm(t, e, aliceDN)
+	if !strings.Contains(text, `"confirm_levels":2`) {
+		t.Fatalf("审计应记录两级确认:\n%s", text)
 	}
 }
 
@@ -471,32 +482,42 @@ func TestEnableWithoutNotReqdUnaffected(t *testing.T) {
 	}
 }
 
-func TestCreateUserWithPasswordClearsPasswdNotReqd(t *testing.T) {
-	for _, enabled := range []bool{true, false} {
+// 带初始口令：新建对象、unicodePwd 与最终 UAC 在同一次 Add 里写入（#94 评审：不先建后改）。
+func TestCreateUserWithPasswordIsOneAddWithFinalUAC(t *testing.T) {
+	for _, tc := range []struct {
+		enabled, mustChange bool
+		wantUAC             string
+	}{{true, false, "512"}, {false, false, "514"}, {true, true, "512"}} {
 		e := setup(t, 0)
 		e.writable(t)
 		parent := "OU=Corp," + baseDN
 		e.put(parent, map[string][]string{"ou": {"Corp"}, "objectClass": {"top", "organizationalUnit"}})
-		newDN := "CN=newbie," + parent
-		e.putUser(newDN, "546", "") // 目录默认给新建用户 546
 		pw := secret.FromString(testPwd)
-		if _, err := e.svc.CreateUser(context.Background(), local, CreateUserRequest{DomainID: "d1", ParentDN: parent, Name: "newbie", SAM: "newbie", Password: pw, Enabled: enabled}); err != nil {
+		res, err := e.svc.CreateUser(context.Background(), local, CreateUserRequest{DomainID: "d1", ParentDN: parent, Name: "newbie", SAM: "newbie", Password: pw, Enabled: tc.enabled, MustChange: tc.mustChange})
+		if err != nil {
 			t.Fatal(err)
 		}
 		w := e.writes()
-		if len(w) != 3 || !strings.HasPrefix(w[0], "add|") || !strings.HasPrefix(w[1], "modify|") || !strings.HasPrefix(w[2], "modify|") {
-			t.Fatalf("应为 新建 → 设口令 → 改 UAC: %v", w)
+		if len(w) != 1 || w[0] != "add|CN=newbie,"+parent {
+			t.Fatalf("应只有一次 Add（口令与最终 UAC 同次写入）: %v", w)
 		}
-		want := "514" // 仍禁用：514
-		if enabled {
-			want = "512"
+		sent := e.conn.sent[len(e.conn.sent)-1]
+		if got := sent["useraccountcontrol"]; len(got) != 1 || got[0] != tc.wantUAC {
+			t.Fatalf("%+v 期望 UAC %s: %v", tc, tc.wantUAC, got)
 		}
-		if got := e.conn.changes[1][0]; got.Attr != "userAccountControl" || got.Vals[0] != want {
-			t.Fatalf("enabled=%v 期望 UAC %s: %+v", enabled, want, got)
+		if len(sent["unicodepwd"]) != 1 {
+			t.Fatalf("Add 应带 unicodePwd: %v", sent)
+		}
+		if tc.mustChange != (len(sent["pwdlastset"]) == 1 && sent["pwdlastset"][0] == "0") {
+			t.Fatalf("mustChange=%v 时 pwdLastSet=0 应同次写入: %v", tc.mustChange, sent["pwdlastset"])
+		}
+		if e.conf.n != 2 || res.Risk != "high" {
+			t.Fatalf("口令写入应两级高风险确认: confirms=%d res=%+v", e.conf.n, res)
 		}
 		if pw.Len() != 0 && bytes.Contains(pw.Reveal(), []byte(testPwd)) {
 			t.Fatal("口令用完后应被清零")
 		}
+		noPwdLeak(t, "审计", e.auditText(t), testPwd)
 	}
 }
 
@@ -578,7 +599,11 @@ func TestTypedWritesDeniedReadOnlyAndAfterExpiry(t *testing.T) {
 				e.adv(access.DefaultWriteWindow + time.Minute)
 			}
 			err := call(e)
-			wantCode(t, err, "access.read_only")
+			if expired {
+				wantCode(t, err, "access.write_expired")
+			} else {
+				wantCode(t, err, "access.read_only")
+			}
 			if w := e.writes(); len(w) != 0 || e.conf.n != 0 {
 				t.Fatalf("%s expired=%v：只读/到期后不得写入或弹确认: writes=%v confirms=%d", name, expired, w, e.conf.n)
 			}

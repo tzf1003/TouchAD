@@ -322,6 +322,7 @@ export const zhCN = {
   "settings.saved": "已保存",
 
   "err.access.read_only": "当前为只读模式，写操作被拒绝",
+  "err.access.write_expired": "写模式已到期，已自动回到只读，写操作被拒绝；需要时请重新开启写模式",
   "err.access.domain_read_only": "此域设为只读，写操作被拒绝",
   "err.access.confirm_declined": "已取消（未在系统确认框中确认）",
   "err.access.confirm_busy": "已有一个确认框在等待处理",
@@ -759,6 +760,7 @@ export const zhCN = {
   "err.directory.password_required": "该账户还没有设置口令，不能启用",
   "err.directory.password_not_account": "只有用户和计算机账户可以设置口令",
   "err.directory.password_derived_attribute": "这些属性是目录依据口令派生或保管的口令材料，不能直接写入：要设置账号口令请写 unicodePwd",
+  "err.directory.laps_encrypted_attribute": "msLAPS-Encrypted* 是 Windows LAPS 客户端加密生成的口令密文，不能直接写入（手写的值会让 LAPS 无法解密、恢复失效）：要轮换本地管理员口令，请在目标机器上用 Windows LAPS 重置（Reset-LapsPassword）",
   "err.directory.write_access_denied": "写入被拒绝：账号没有权限，或对象受保护（如 OU 的「防止意外删除」）",
   "err.directory.write_entry_exists": "同名条目已存在",
 } as const;

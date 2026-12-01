@@ -765,7 +765,7 @@ func TestWinlabWriteGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	lb.g.SetClock(func() time.Time { return time.Now().Add(access.DefaultWriteWindow + time.Minute) })
-	try("写模式到期", "access.read_only")
+	try("写模式到期", "access.write_expired")
 	lb.g.SetClock(time.Now)
 	if err := lb.g.EnableWriteMode(ctx, op, 0); err != nil {
 		t.Fatal(err)

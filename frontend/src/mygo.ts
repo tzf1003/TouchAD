@@ -1384,7 +1384,10 @@ export const ObjectService = {
   createGroup: bind<[CreateGroupRequest], WriteResultDTO>("ObjectService.CreateGroup", (in_: CreateGroupRequest) => [in_]),
   /** CreateOU 新建 OU。 */
   createOU: bind<[CreateOURequest], WriteResultDTO>("ObjectService.CreateOU", (in_: CreateOURequest) => [in_]),
-  /** CreateUser 新建用户（可同时设置口令并启用）。 */
+  /**
+   * CreateUser 新建用户（可同时设置口令并启用）：带口令时新建、unicodePwd 与最终 UAC 在同一次 Add 里写入，
+   * 经两级原生确认（#94），任一级取消都不会建出账号。
+   */
   createUser: bind<[UserCreateDTO], WriteResultDTO>("ObjectService.CreateUser", (in_: UserCreateDTO) => [in_]),
   /** Delete 删除对象（高风险：原生确认）。 */
   delete: bind<[ObjectDeleteDTO], WriteResultDTO>("ObjectService.Delete", (in_: ObjectDeleteDTO) => [in_]),
@@ -1398,7 +1401,7 @@ export const ObjectService = {
   removeMembers: bind<[MembersRequest], WriteResultDTO>("ObjectService.RemoveMembers", (in_: MembersRequest) => [in_]),
   /** Rename 改名。 */
   rename: bind<[ObjectRenameDTO], WriteResultDTO>("ObjectService.Rename", (in_: ObjectRenameDTO) => [in_]),
-  /** ResetPassword 重置口令。只经 LDAPS/StartTLS 连接发送；明文连接直接拒绝。高风险：原生确认。 */
+  /** ResetPassword 重置口令。只经 LDAPS/StartTLS 连接发送；明文连接直接拒绝。高风险，且凡写口令类属性一律两级原生确认（#94）。 */
   resetPassword: bind<[PasswordResetDTO], WriteResultDTO>("ObjectService.ResetPassword", (in_: PasswordResetDTO) => [in_]),
   /** SetEnabled 启用或禁用用户/计算机账户（改 userAccountControl：高风险，原生确认）。 */
   setEnabled: bind<[EnabledDTO], WriteResultDTO>("ObjectService.SetEnabled", (in_: EnabledDTO) => [in_]),

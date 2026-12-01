@@ -326,20 +326,67 @@ func TestImportLDIFDerivedPasswordAttributesStayRefused(t *testing.T) {
 	e.withAlice("512")
 	e.writable(t)
 	for _, attr := range []string{"supplementalCredentials", "dBCSPwd", "ntPwdHistory", "lmPwdHistory", "msDS-ManagedPassword", "trustAuthIncoming",
-		"msDS-KeyCredentialLink", "msTPM-OwnerInformation", "msFVE-KeyPackage", "msDS-ManagedPasswordId", "msPKI-CredentialRoamingTokens"} {
+		"msDS-KeyCredentialLink", "msTPM-OwnerInformation", "msFVE-KeyPackage", "msDS-ManagedPasswordId", "msPKI-CredentialRoamingTokens",
+		"msLAPS-EncryptedPassword", "msLAPS-EncryptedPasswordHistory", "msLAPS-EncryptedDSRMPassword", "msLAPS-EncryptedDSRMPasswordHistory"} {
 		src := "dn: " + aliceDN + "\nchangetype: modify\nreplace: " + attr + "\n" + attr + ":: AAECAw==\n-\n\n"
 		p := e.previewDigest(t, src)
 		if p.Counts.Invalid != 1 || p.Counts.HighRisk != 0 {
 			t.Fatalf("%s 应无效: %+v", attr, p.Counts)
 		}
-		if r := p.Items[0].Reason; !strings.Contains(r, "派生") || !strings.Contains(r, attr) {
+		r := p.Items[0].Reason
+		if !strings.Contains(r, attr) || !(strings.Contains(r, "派生") || strings.Contains(r, "LAPS")) {
 			t.Fatalf("%s 应说明原因: %q", attr, r)
+		}
+		if strings.HasPrefix(attr, "msLAPS-Encrypted") && !strings.Contains(r, "LAPS") {
+			t.Fatalf("%s 应给出 LAPS 专门说明: %q", attr, r)
 		}
 		_, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest, SkipInvalid: true}, nil)
 		wantCode(t, err, CodeWriteInvalid)
 	}
 	if len(e.writes()) != 0 || e.conf.n != 0 {
 		t.Fatalf("writes=%v confirms=%d", e.writes(), e.conf.n)
+	}
+}
+
+// msLAPS-Encrypted*：预览标无效并给出专门说明；跳过无效项也写不进去；通用编辑同样拒绝（#93）。
+func TestImportLDIFLapsEncryptedRejectedByDefault(t *testing.T) {
+	e := ldifEnv(t)
+	e.withAlice("512")
+	e.writable(t)
+	for _, attr := range []string{"msLAPS-EncryptedPassword", "msLAPS-EncryptedDSRMPasswordHistory", "mslaps-encryptedpassword;binary"} {
+		src := "dn: " + aliceDN + "\nchangetype: modify\nreplace: " + attr + "\n" + attr + ":: AAECAw==\n-\n\n"
+		p := e.previewDigest(t, src)
+		if p.Counts.Invalid != 1 || p.Counts.HighRisk != 0 || p.Items[0].Reason == "" {
+			t.Fatalf("%s 应无效: %+v", attr, p.Counts)
+		}
+		if !strings.Contains(p.Items[0].Reason, "Reset-LapsPassword") {
+			t.Fatalf("%s 应提示改用 LAPS 客户端轮换: %q", attr, p.Items[0].Reason)
+		}
+		// 即便 SkipInvalid，也不写入、不弹框；确定性错误码由首个无效项给出。
+		res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest, SkipInvalid: true}, nil)
+		if err == nil && res.Succeeded != 0 {
+			t.Fatalf("不得写入: %+v", res)
+		}
+	}
+	// add 记录带 msLAPS-Encrypted* 同样拒绝。
+	src := "dn: CN=laps1," + corpDN + "\nchangetype: add\nobjectClass: top\nobjectClass: computer\ncn: laps1\nmsLAPS-EncryptedPassword:: AAECAw==\n\n"
+	p := e.previewDigest(t, src)
+	if p.Counts.Invalid != 1 {
+		t.Fatalf("add 带 msLAPS-Encrypted* 应无效: %+v", p.Counts)
+	}
+	if len(e.writes()) != 0 || e.conf.n != 0 {
+		t.Fatalf("writes=%v confirms=%d", e.writes(), e.conf.n)
+	}
+	// 明文 JSON 的 msLAPS-Password 与旧版 ms-Mcs-AdmPwd 不受此规则影响：仍按口令类属性处理，不是「派生」。
+	for _, n := range []string{"msLAPS-Password", "ms-Mcs-AdmPwd", "msLAPS-PasswordExpirationTime"} {
+		if isDerivedPasswordAttr(n) {
+			t.Errorf("%q 不应被当作派生/加密材料", n)
+		}
+	}
+	for _, n := range []string{"msLAPS-EncryptedPassword", "msLAPS-EncryptedDSRMPassword;range=0-1", "OID.msLAPS-EncryptedPasswordHistory"} {
+		if !isLapsEncryptedAttr(n) {
+			t.Errorf("%q 应判为 msLAPS-Encrypted*", n)
+		}
 	}
 }
 

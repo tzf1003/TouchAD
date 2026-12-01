@@ -183,7 +183,7 @@ func (s *ObjectService) Unlock(ctx context.Context, domainID, dn string, expect 
 	return s.done(svc.UnlockAccount(ctx, a, domainID, dn, toExpect(expect)))
 }
 
-// ResetPassword 重置口令。只经 LDAPS/StartTLS 连接发送；明文连接直接拒绝。高风险：原生确认。
+// ResetPassword 重置口令。只经 LDAPS/StartTLS 连接发送；明文连接直接拒绝。高风险，且凡写口令类属性一律两级原生确认（#94）。
 func (s *ObjectService) ResetPassword(ctx context.Context, in PasswordResetDTO) (WriteResultDTO, error) {
 	svc, a, err := s.ready()
 	if err != nil {
@@ -248,7 +248,8 @@ func (s *ObjectService) Delete(ctx context.Context, in ObjectDeleteDTO) (WriteRe
 	return s.done(svc.DeleteObject(ctx, a, in.DomainID, in.DN, directory.Kind(in.Kind), in.Recursive, toExpect(in.Expect)))
 }
 
-// CreateUser 新建用户（可同时设置口令并启用）。
+// CreateUser 新建用户（可同时设置口令并启用）：带口令时新建、unicodePwd 与最终 UAC 在同一次 Add 里写入，
+// 经两级原生确认（#94），任一级取消都不会建出账号。
 func (s *ObjectService) CreateUser(ctx context.Context, in UserCreateDTO) (WriteResultDTO, error) {
 	svc, a, err := s.ready()
 	if err != nil {
