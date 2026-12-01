@@ -176,9 +176,10 @@ func TestResetPasswordWritesUnicodePwdAndAuditsWithoutIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Risk != "high" || e.conf.n != 1 {
-		t.Fatalf("重置口令必须是高风险并确认一次: risk=%s confirms=%d", res.Risk, e.conf.n)
+	if res.Risk != "high" || e.conf.n != 2 {
+		t.Fatalf("重置口令必须是高风险并两级确认: risk=%s confirms=%d", res.Risk, e.conf.n)
 	}
+	assertTwoLevelPasswordConfirm(t, e, aliceDN)
 	for _, b := range pw.Reveal() {
 		if b != 0 {
 			t.Fatal("调用后口令缓冲区应被清零")
@@ -201,6 +202,9 @@ func TestResetPasswordWritesUnicodePwdAndAuditsWithoutIt(t *testing.T) {
 	recs := e.auditFor(t, access.ActDirectoryResetPassword)
 	if len(recs) != 2 || recs[0].Phase != store.PhaseOutcome || recs[0].Result != store.ResultOK {
 		t.Fatalf("应有判定+结果两段审计: %+v", recs)
+	}
+	if !strings.Contains(text, `"confirm_levels":2`) {
+		t.Fatalf("审计应记录两级确认:\n%s", text)
 	}
 }
 
@@ -240,6 +244,13 @@ func TestChangePasswordIsDeletePlusAddInOneRequest(t *testing.T) {
 	text := e.auditText(t)
 	if strings.Contains(text, testPwd) || strings.Contains(text, "Old-Pw-1!") {
 		t.Fatal("审计里出现了口令")
+	}
+	if e.conf.n != 2 {
+		t.Fatalf("改密同样两级确认: %d", e.conf.n)
+	}
+	assertTwoLevelPasswordConfirm(t, e, aliceDN)
+	if !strings.Contains(text, `"confirm_levels":2`) {
+		t.Fatalf("审计应记录两级确认:\n%s", text)
 	}
 }
 

@@ -34,6 +34,9 @@ type PasswordRequest struct {
 	MustChange bool         `json:"mustChange"` // 下次登录必须改密（pwdLastSet=0）
 	Unlock     bool         `json:"unlock"`     // 同时解锁（lockoutTime=0）
 	Expect     Expect       `json:"expect"`
+	// initial 表示这是 CreateUser 刚建好的账号的初始口令：第二级确认文案按「设置初始口令」写，
+	// 且不提示 PASSWD_NOTREQD 会保留（CreateUser 紧接着会在同一次 UAC 写入里清掉它）。只由服务层内部设置，不进 IPC。
+	initial bool
 }
 
 // ChangePasswordRequest 修改口令（已知旧口令：同一请求里 Delete 旧值 + Add 新值）。两个口令在返回前被清零。
@@ -116,6 +119,59 @@ func passwordRisk(pre ldapx.Entry) WriteRisk {
 	return r
 }
 
+// 口令写入的第二级确认（负责人 2026-12-01 决定：凡写口令类属性一律两级原生确认，#94）：
+// 单账号重置/修改口令、创建用户时设初始口令、计算机账号口令都经 Guard 的 Request.Reconfirm，
+// 与 LDIF 口令批次（#87，passwordReconfirm）同一套机制与措辞。文案只在 Go 侧生成，只含对象 DN 与属性名，不含口令值。
+const (
+	pwIrreversibleZH = "口令写入后不可撤销：账号原来的口令立即失效，原值无法恢复；要改回只能由你再重置一次"
+	pwIrreversibleEN = "Writing a password cannot be undone: the account's old password stops working immediately and cannot be restored; changing it back means resetting it again"
+	pwNoValueZH      = "口令值不会显示在这里，也不会写进日志与审计；审计只记录对象与属性名"
+	pwNoValueEN      = "Password values are not shown here and are never written to logs or audit; the audit records only objects and attribute names"
+)
+
+// passwordOpKind 区分单账号口令写入的三种来源，决定第二级确认框的措辞。
+type passwordOpKind int
+
+const (
+	pwReset   passwordOpKind = iota // 管理员重置
+	pwChange                        // 用旧口令修改
+	pwInitial                       // 新建账号的初始口令
+)
+
+// accountPasswordReconfirm 生成单账号口令写入的第二级确认框：强调「不可撤销」，再次列出对象与属性名；
+// keepsNotReq 为真时再警示「账号原带 PASSWD_NOTREQD，写口令后仍保留」（与 LDIF 口令批次一致）。
+func accountPasswordReconfirm(dn string, kind passwordOpKind, keepsNotReq bool) *access.Reconfirm {
+	d := clipRunes(cleanText(dn), maxRiskDNRunes)
+	rc := &access.Reconfirm{
+		Risks:        []string{pwIrreversibleZH, pwNoValueZH},
+		RisksEN:      []string{pwIrreversibleEN, pwNoValueEN},
+		Targets:      []string{clipRunes(d+"（unicodePwd）", maxRiskLineRunes)},
+		TargetsTotal: 1,
+	}
+	switch kind {
+	case pwChange:
+		rc.Summary = "再次确认：将修改 " + d + " 的口令，这不可撤销"
+		rc.SummaryEN = "Confirm again: the password of " + d + " will be changed; this cannot be undone"
+	case pwInitial:
+		rc.Summary = "再次确认：将为新建账号 " + d + " 设置初始口令，这不可撤销"
+		rc.SummaryEN = "Confirm again: an initial password will be set on the new account " + d + "; this cannot be undone"
+	default:
+		rc.Summary = "再次确认：将重置 " + d + " 的口令，这不可撤销"
+		rc.SummaryEN = "Confirm again: the password of " + d + " will be reset; this cannot be undone"
+	}
+	if keepsNotReq {
+		rc.Risks = append(rc.Risks, notReqWarnZH)
+		rc.RisksEN = append(rc.RisksEN, notReqWarnEN)
+	}
+	return rc
+}
+
+// hasNotReq 报告账号当前是否带 PASSWD_NOTREQD（允许空口令）。
+func hasNotReq(pre ldapx.Entry) bool {
+	uac, ok := uacOf(pre.Get("userAccountControl"))
+	return ok && uac&uacPasswdNotReq != 0
+}
+
 // mapPasswordErr 把目录对口令的拒绝转成可读的结构化错误（不含口令、不含服务器的原始细节）。
 func mapPasswordErr(err error, changing bool) error {
 	if err == nil {
@@ -134,7 +190,7 @@ func mapPasswordErr(err error, changing bool) error {
 	return err
 }
 
-// ResetPassword 重置账号口令（动作 directory.reset_password：恒为高风险，须 Go 侧原生确认；MCP 来源一律拒绝）。
+// ResetPassword 重置账号口令（动作 directory.reset_password：恒为高风险，须 Go 侧**两级**原生确认（#94）；MCP 来源一律拒绝）。
 //
 // 只在已加密连接上进行：先在服务层检查（拒绝时写审计、不弹确认框、不发请求），ldapx 与 doWrite 再各挡一次。
 // 口令只用 unicodePwd 写入；审计与确认框里不含口令，只记「敏感属性 unicodePwd 被替换」。
@@ -176,9 +232,18 @@ func (s *Service) ResetPassword(ctx context.Context, actor access.Actor, in Pass
 		touched = append(touched, "lockoutTime")
 	}
 	risk := passwordRisk(pre)
+	kind, keepsNotReq := pwReset, false
+	if in.initial {
+		kind = pwInitial
+	} else if hasNotReq(pre) {
+		// 重置不隐式改 userAccountControl：原带 PASSWD_NOTREQD 的账号重置后仍可空口令，第一级与第二级确认都点明。
+		keepsNotReq = true
+		risk.add(notReqWarnZH, notReqWarnEN)
+	}
 	risk.merge(s.location(in.DomainID, dn))
 	return s.run(ctx, actor, &plan{
 		action: act, domainID: in.DomainID, dn: dn, pre: pre, exists: true, risk: risk, expect: in.Expect, touched: touched,
+		reconfirm: accountPasswordReconfirm(dn, kind, keepsNotReq),
 		summary:   "重置 " + dn + " 的口令",
 		summaryEN: "Reset the password of " + dn,
 		changes:   audit,
@@ -190,7 +255,7 @@ func (s *Service) ResetPassword(ctx context.Context, actor access.Actor, in Pass
 	})
 }
 
-// ChangePassword 修改账号口令（已知旧口令：同一请求里 Delete 旧值 + Add 新值；动作 directory.change_password，同样高风险、仅加密连接）。
+// ChangePassword 修改账号口令（已知旧口令：同一请求里 Delete 旧值 + Add 新值；动作 directory.change_password，同样高风险、两级原生确认、仅加密连接）。
 func (s *Service) ChangePassword(ctx context.Context, actor access.Actor, in ChangePasswordRequest) (WriteResult, error) {
 	defer in.OldPassword.Zero()
 	defer in.NewPassword.Zero()
@@ -230,9 +295,14 @@ func (s *Service) ChangePassword(ctx context.Context, actor access.Actor, in Cha
 		{Op: string(ldapx.ModAdd), Attr: "unicodePwd", Sensitive: true, Count: 1},
 	}
 	risk := passwordRisk(pre)
+	keepsNotReq := hasNotReq(pre)
+	if keepsNotReq {
+		risk.add(notReqWarnZH, notReqWarnEN)
+	}
 	risk.merge(s.location(in.DomainID, dn))
 	return s.run(ctx, actor, &plan{
 		action: act, domainID: in.DomainID, dn: dn, pre: pre, exists: true, risk: risk, expect: in.Expect, touched: []string{"pwdLastSet"},
+		reconfirm: accountPasswordReconfirm(dn, pwChange, keepsNotReq),
 		summary:   "修改 " + dn + " 的口令（已知旧口令）",
 		summaryEN: "Change the password of " + dn + " (old password known)",
 		changes:   audit,

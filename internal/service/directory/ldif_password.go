@@ -25,6 +25,9 @@ import (
 //
 // 通用属性编辑（ModifyEntry/AddEntry 直接调用）仍然一律拒绝口令类属性：放行只发生在带批次授权的 LDIF 导入 context 里。
 
+// CodeLapsEncrypted 表示属性是 Windows LAPS 的加密口令/历史/DSRM 口令密文（msLAPS-Encrypted*），不能直接写入（#93）。
+const CodeLapsEncrypted = "directory.laps_encrypted_attribute"
+
 // CodePasswordDerived 表示属性是目录自己派生/保管的口令材料（哈希、历史、构造属性、信任口令），不能被直接写入。
 const CodePasswordDerived = "directory.password_derived_attribute"
 
@@ -65,6 +68,9 @@ var derivedOIDs = map[string]bool{
 // （去 ;binary 等选项、oid. 前缀、OID 前导零、转小写），再比对清单与 OID。
 func isDerivedPasswordAttr(name string) bool {
 	k := attrKey(name)
+	if isLapsEncryptedAttr(k) {
+		return true
+	}
 	if derivedPasswordAttrs[k] || credentialMaterialAttrs[k] || derivedOIDs[k] {
 		return true
 	}
@@ -77,6 +83,15 @@ func isDerivedPasswordAttr(name string) bool {
 		}
 	}
 	return false
+}
+
+// isLapsEncryptedAttr 报告属性是否是 Windows LAPS 的加密口令类属性（msLAPS-EncryptedPassword、msLAPS-EncryptedPasswordHistory、
+// msLAPS-EncryptedDSRMPassword、msLAPS-EncryptedDSRMPasswordHistory，以及将来以 msLAPS-Encrypted 开头的同类属性）。
+// 它们是 LAPS 客户端用 DPAPI-NG 加密生成的密文：手写任意值会让 LAPS 无法解密、恢复失效，导入没有合法场景，默认拒绝写入。
+// 明文 JSON 的 msLAPS-Password 与旧版 ms-Mcs-AdmPwd 不在此列（仍按口令类属性处理，写入走两级确认）。
+// 按基名比对（先去 ;binary/OID 前缀与连字符、转小写）。
+func isLapsEncryptedAttr(name string) bool {
+	return strings.HasPrefix(strings.ReplaceAll(attrKey(name), "-", ""), "mslapsencrypted")
 }
 
 // isUnicodePwd 报告属性是否是 unicodePwd（账号口令本身）。
@@ -108,10 +123,24 @@ func derivedNames(names []string) []string {
 	return out
 }
 
-// derivedPasswordErr 是写入派生口令材料的拒绝错误（只含属性名，不含值）。
+// derivedPasswordErr 是写入派生口令材料的拒绝错误（只含属性名，不含值）。含 msLAPS-Encrypted* 时用专门的错误码与说明（#93）。
 func derivedPasswordErr(attrs []string) error {
-	return errs.New(CodePasswordDerived, "这些属性是目录依据口令派生或保管的口令/凭据材料，不能直接写入（"+joinClean(attrs)+"）：请改写 unicodePwd 让目录自己生成").
-		WithHint("导入里要设置账号口令，请写 unicodePwd（base64 的 UTF-16LE 带引号口令）")
+	code, msg, hint := derivedRejection(attrs)
+	return errs.New(code, msg).WithHint(hint)
+}
+
+// derivedRejection 给出写入口令派生/凭据材料被拒时的错误码、说明与提示；属性清单里有 msLAPS-Encrypted* 就按 LAPS 说明。
+func derivedRejection(attrs []string) (code, msg, hint string) {
+	for _, a := range attrs {
+		if isLapsEncryptedAttr(a) {
+			return CodeLapsEncrypted,
+				"msLAPS-Encrypted* 是 Windows LAPS 客户端加密生成的口令密文（含历史与 DSRM 口令），不能直接写入：手写的值会让 LAPS 无法解密、恢复失效（" + joinClean(attrs) + "）；要轮换本地管理员口令，请在目标机器上用 Windows LAPS 重置（Reset-LapsPassword），由客户端写入并加密",
+				"要轮换本地管理员口令，请在目标机器上运行 Windows LAPS 的重置（Reset-LapsPassword），由客户端写入并加密"
+		}
+	}
+	return CodePasswordDerived,
+		"这些属性是目录依据口令派生或保管的口令/凭据材料，不能直接写入（" + joinClean(attrs) + "）：请改写 unicodePwd 让目录自己生成",
+		"导入里要设置账号口令，请写 unicodePwd（base64 的 UTF-16LE 带引号口令）"
 }
 
 func joinClean(names []string) string {
@@ -134,8 +163,13 @@ func (s *Service) rejectOrAllowPasswordAttrs(ctx context.Context, actor access.A
 		return s.rejectPasswordAttrs(ctx, actor, action, domainID, dn, names)
 	}
 	if d := derivedNames(names); len(d) > 0 {
+		code, _, _ := derivedRejection(d)
+		reason := "这些属性是目录依据口令派生或保管的口令/凭据材料，不能直接写入"
+		if code == CodeLapsEncrypted {
+			reason = "msLAPS-Encrypted* 是 Windows LAPS 加密生成的口令密文，不能直接写入（会让 LAPS 恢复失效）"
+		}
 		return s.guard.Reject(ctx, s.req(actor, action, domainID, "写入口令派生属性被拒绝", "Writing a derived password attribute was rejected", dn, map[string]any{"attributes": d}),
-			CodePasswordDerived, "这些属性是目录依据口令派生或保管的口令/凭据材料，不能直接写入")
+			code, reason)
 	}
 	return nil
 }

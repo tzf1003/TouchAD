@@ -1398,7 +1398,7 @@ export const ObjectService = {
   removeMembers: bind<[MembersRequest], WriteResultDTO>("ObjectService.RemoveMembers", (in_: MembersRequest) => [in_]),
   /** Rename 改名。 */
   rename: bind<[ObjectRenameDTO], WriteResultDTO>("ObjectService.Rename", (in_: ObjectRenameDTO) => [in_]),
-  /** ResetPassword 重置口令。只经 LDAPS/StartTLS 连接发送；明文连接直接拒绝。高风险：原生确认。 */
+  /** ResetPassword 重置口令。只经 LDAPS/StartTLS 连接发送；明文连接直接拒绝。高风险，且凡写口令类属性一律两级原生确认（#94）。 */
   resetPassword: bind<[PasswordResetDTO], WriteResultDTO>("ObjectService.ResetPassword", (in_: PasswordResetDTO) => [in_]),
   /** SetEnabled 启用或禁用用户/计算机账户（改 userAccountControl：高风险，原生确认）。 */
   setEnabled: bind<[EnabledDTO], WriteResultDTO>("ObjectService.SetEnabled", (in_: EnabledDTO) => [in_]),

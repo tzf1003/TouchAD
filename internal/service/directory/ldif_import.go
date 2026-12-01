@@ -1134,16 +1134,10 @@ func passwordAudit(pw []ImportHighRisk) []map[string]any {
 // 值永远不出现。
 func passwordReconfirm(pw []ImportHighRisk) *access.Reconfirm {
 	rc := &access.Reconfirm{
-		Summary:   fmt.Sprintf("再次确认：将写入 %d 个对象的口令类属性，这不可撤销", len(pw)),
-		SummaryEN: fmt.Sprintf("Confirm again: password attributes will be written on %d objects; this cannot be undone", len(pw)),
-		Risks: []string{
-			"口令写入后不可撤销：账号原来的口令立即失效，原值无法恢复；要改回只能由你再重置一次",
-			"口令值不会显示在这里，也不会写进日志与审计；审计只记录对象与属性名",
-		},
-		RisksEN: []string{
-			"Writing a password cannot be undone: the account's old password stops working immediately and cannot be restored; changing it back means resetting it again",
-			"Password values are not shown here and are never written to logs or audit; the audit records only objects and attribute names",
-		},
+		Summary:      fmt.Sprintf("再次确认：将写入 %d 个对象的口令类属性，这不可撤销", len(pw)),
+		SummaryEN:    fmt.Sprintf("Confirm again: password attributes will be written on %d objects; this cannot be undone", len(pw)),
+		Risks:        []string{pwIrreversibleZH, pwNoValueZH},
+		RisksEN:      []string{pwIrreversibleEN, pwNoValueEN},
 		TargetsTotal: len(pw),
 	}
 	for _, h := range pw {

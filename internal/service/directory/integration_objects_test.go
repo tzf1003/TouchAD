@@ -38,6 +38,25 @@ func bindAs(t *testing.T, ca, upn, pw string) error {
 	return l.Bind(upn, pw)
 }
 
+// lastConfirms 返回最近 n 个确认框请求（按先后顺序）。
+func (lb *lab) lastConfirms(n int) []access.ConfirmRequest {
+	lb.conf.mu.Lock()
+	defer lb.conf.mu.Unlock()
+	return append([]access.ConfirmRequest(nil), lb.conf.reqs[len(lb.conf.reqs)-n:]...)
+}
+
+// wantInvalidCredentials52e 断言绑定因凭据错误被拒（AD 子错误 52e：用户名或口令不对）。
+// 判据用 go-ldap 的 InvalidCredentials 结果码 49 并要求消息带 data 52e，避免把网络/策略类失败误认成口令失效。
+func wantInvalidCredentials52e(t *testing.T, err error, what string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s：应绑定失败（52e），实际成功", what)
+	}
+	if !goldap.IsErrorWithCode(err, goldap.LDAPResultInvalidCredentials) || !strings.Contains(err.Error(), "52e") {
+		t.Fatalf("%s：应是 InvalidCredentials/52e，实际: %v", what, err)
+	}
+}
+
 func (lb *lab) mustObjects(t *testing.T, req ListRequest) ObjectPage {
 	t.Helper()
 	req.DomainID = lb.domID
@@ -316,10 +335,54 @@ func TestLabPasswordResetAndSelfChange(t *testing.T) {
 	if _, err := lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: lb.domID, DN: u.DN, Password: secret.FromString(second)}); err != nil {
 		t.Fatalf("重置口令: %v", err)
 	}
-	// 注：AD/Samba 对刚被替换的上一个口令有短暂宽限，所以这里不断言旧口令立即失效，只断言新口令生效。
+	// 注：AD/Samba 对刚被替换的上一个口令有短暂宽限（上一代口令仍被接受），所以单次重置后不断言旧口令立即失效，
+	// 只断言新口令生效；失效断言放在下面「连续重置两次」之后，对最早的口令断言（#93）。
 	if err := bindAs(t, lb.ca, upn, second); err != nil {
 		t.Fatalf("重置后新口令应能绑定: %v", err)
 	}
+	// 每次重置都是两级原生确认（#94）：第一级 1/2、第二级 2/2，第二级强调不可撤销，两级都同意才写；审计判定记 confirm_levels=2。
+	if lvls := lb.lastConfirms(2); lvls[0].Stage != 1 || lvls[0].Stages != 2 || lvls[1].Stage != 2 || lvls[1].Stages != 2 || !strings.Contains(lvls[1].Summary, "不可撤销") {
+		t.Fatalf("重置口令应弹两级确认: %+v", lvls)
+	}
+	// 再连续重置一次：最早的口令（first）此时已落出「上一代宽限」，必须以 52e 失败；上一代（second）可能仍在宽限内，不断言。
+	fourth := "TouchAD-Lab-Fourth4!"
+	if _, err := lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: lb.domID, DN: u.DN, Password: secret.FromString(fourth)}); err != nil {
+		t.Fatalf("第二次重置口令: %v", err)
+	}
+	if err := bindAs(t, lb.ca, upn, fourth); err != nil {
+		t.Fatalf("第二次重置后新口令应能绑定: %v", err)
+	}
+	wantInvalidCredentials52e(t, bindAs(t, lb.ca, upn, first), "连续重置两次后最早的口令")
+	// 第二级取消：零写入，口令保持不变（fourth 仍可绑定），错误码是 confirm_declined。
+	lb.conf.mu.Lock()
+	n0 := len(lb.conf.reqs)
+	lb.conf.during = func() { // 第一级通过时挂上第二级的钩子：第二级拒绝
+		lb.conf.mu.Lock()
+		lb.conf.during = func() { lb.conf.set(false) }
+		lb.conf.mu.Unlock()
+	}
+	lb.conf.mu.Unlock()
+	_, err = lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: lb.domID, DN: u.DN, Password: secret.FromString("TouchAD-Lab-Never5!")})
+	lb.conf.set(true)
+	time.Sleep(access.DeclineCooldown + 500*time.Millisecond) // 取消后同一动作有真实时间的冷却
+	if codeOf(err) != "access.confirm_declined" {
+		t.Fatalf("第二级取消应 confirm_declined: %v", err)
+	}
+	if got := lb.conf.count() - n0; got != 2 {
+		t.Fatalf("应弹到第二级为止: %d", got)
+	}
+	if err := bindAs(t, lb.ca, upn, fourth); err != nil {
+		t.Fatalf("第二级取消后口令应保持不变: %v", err)
+	}
+	if err := bindAs(t, lb.ca, upn, "TouchAD-Lab-Never5!"); err == nil {
+		t.Fatal("第二级取消后被取消的口令不得生效")
+	}
+	for _, r := range lb.auditRecs(t, access.ActDirectoryResetPassword) {
+		if r.Phase == store.PhaseDecision && r.Result == store.ResultAllowed && !strings.Contains(string(r.Detail), `"confirm_levels":2`) {
+			t.Fatalf("放行判定应记录两级确认: %s", r.Detail)
+		}
+	}
+	second = fourth // 后续自行改密的旧口令
 	// 不满足复杂度 → 结构化的策略错误，口令不出现在错误里。
 	_, err = lb.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: lb.domID, DN: u.DN, Password: secret.FromString("weak")})
 	if codeOf(err) != CodePasswordPolicy || strings.Contains(err.Error(), "weak") {
@@ -330,8 +393,12 @@ func TestLabPasswordResetAndSelfChange(t *testing.T) {
 	if _, err := self.svc.ChangePassword(ctx, op, ChangePasswordRequest{DomainID: self.domID, DN: u.DN, OldPassword: secret.FromString("TouchAD-Wrong-Old9!"), NewPassword: secret.FromString(third)}); codeOf(err) != CodePasswordWrongOld {
 		t.Fatalf("旧口令错误应 password_wrong_old: %v", err)
 	}
+	nSelf := self.conf.count()
 	if _, err := self.svc.ChangePassword(ctx, op, ChangePasswordRequest{DomainID: self.domID, DN: u.DN, OldPassword: secret.FromString(second), NewPassword: secret.FromString(third)}); err != nil {
 		t.Fatalf("自行改密: %v", err)
+	}
+	if got := self.conf.count() - nSelf; got != 2 {
+		t.Fatalf("改密同样两级确认: %d", got)
 	}
 	if err := bindAs(t, lb.ca, upn, third); err != nil {
 		t.Fatalf("改密后新口令应能绑定: %v", err)

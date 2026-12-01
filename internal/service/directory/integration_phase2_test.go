@@ -165,8 +165,8 @@ func TestLabPhase2DelegationAndAccessDenied(t *testing.T) {
 	if _, err := hd.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: hd.domID, DN: target1, Password: secret.FromString("TouchAD-Lab-Reset1!"), MustChange: true}); err != nil {
 		t.Fatalf("委派范围内重置口令应成功: %v", err)
 	}
-	if hd.conf.count() != before+1 {
-		t.Fatalf("重置口令应触发恰好一次确认: %d→%d", before, hd.conf.count())
+	if hd.conf.count() != before+2 {
+		t.Fatalf("重置口令应触发恰好两级确认（#94）: %d→%d", before, hd.conf.count())
 	}
 	if _, err := hd.svc.ResetPassword(ctx, op, PasswordRequest{DomainID: hd.domID, DN: outside, Password: secret.FromString("TouchAD-Lab-Reset2!")}); codeOf(err) != CodeWriteDenied {
 		t.Fatalf("委派 OU 之外重置口令应被拒绝: %v", err)

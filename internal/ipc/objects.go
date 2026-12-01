@@ -183,7 +183,7 @@ func (s *ObjectService) Unlock(ctx context.Context, domainID, dn string, expect 
 	return s.done(svc.UnlockAccount(ctx, a, domainID, dn, toExpect(expect)))
 }
 
-// ResetPassword 重置口令。只经 LDAPS/StartTLS 连接发送；明文连接直接拒绝。高风险：原生确认。
+// ResetPassword 重置口令。只经 LDAPS/StartTLS 连接发送；明文连接直接拒绝。高风险，且凡写口令类属性一律两级原生确认（#94）。
 func (s *ObjectService) ResetPassword(ctx context.Context, in PasswordResetDTO) (WriteResultDTO, error) {
 	svc, a, err := s.ready()
 	if err != nil {

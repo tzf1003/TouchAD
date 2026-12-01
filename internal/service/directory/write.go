@@ -131,6 +131,8 @@ type plan struct {
 	changes   []auditChange
 	digest    string
 	exec      func(ctx context.Context, c ldapx.Conn) error
+	// reconfirm 非空表示这次写入须经两级原生确认（#94：凡写口令类属性一律两级）；交给 Guard 的 Request.Reconfirm。
+	reconfirm *access.Reconfirm
 	resultDN  string // 写后读回的 DN（默认等于 dn）
 	extra     map[string]any
 	touched   []string // 写后读回的非敏感属性
@@ -361,6 +363,7 @@ func (s *Service) run(ctx context.Context, actor access.Actor, p *plan) (WriteRe
 		req.Risks, req.RisksEN = p.risk.Risks, p.risk.RisksEN
 	}
 	req.Detail = map[string]any{"dn": p.dn, "changes": p.changes, "extra": p.extra, "risk": riskName(p.risk.High)}
+	req.Reconfirm = p.reconfirm
 	if cov := importCover(ctx); cov != nil {
 		// LDIF 导入批次已整体确认过的高风险记录不再逐条弹框（仍逐条审计）。但确认只覆盖「预览清单里列出的」高风险：
 		// 执行时出现预览里没有的高风险原因（目录在确认后变化，或对本文件里刚新建的对象改动），拒绝这条并让批次停止。

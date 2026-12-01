@@ -447,7 +447,7 @@ func (s *Service) CreateUser(ctx context.Context, actor access.Actor, in CreateU
 		return res, nil // 无口令：账户保持禁用；目录默认带 PASSWD_NOTREQD，启用会被拒绝，直到先重置口令
 	}
 	// 直接传同一份 secret.Bytes（共享底层数组），由 ResetPassword 用完清零，不产生 string 副本。
-	if _, err := s.ResetPassword(ctx, actor, PasswordRequest{DomainID: in.DomainID, DN: res.DN, Password: in.Password, MustChange: in.MustChange}); err != nil {
+	if _, err := s.ResetPassword(ctx, actor, PasswordRequest{DomainID: in.DomainID, DN: res.DN, Password: in.Password, MustChange: in.MustChange, initial: true}); err != nil {
 		return res, withHint(err, "用户已创建但口令未设置，账户保持禁用：请在用户详情里重置口令")
 	}
 	// 口令已设置：同一次写入里清除 PASSWD_NOTREQD（并按需启用），不留下「允许空口令」的账户。
