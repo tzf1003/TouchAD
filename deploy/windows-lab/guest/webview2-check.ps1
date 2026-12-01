@@ -31,13 +31,16 @@ Say "desktop-ready explorer=$([bool](Get-Process explorer -ErrorAction SilentlyC
 # 纯检测（不弹窗）：与启动时同一个 mygo.WebViewAvailable
 $c = Start-Process 'C:\w10\TouchAD.exe' -ArgumentList '--webview-check', 'C:\w10\webview-check.json' -Wait -PassThru
 Say "webview-check exitCode=$($c.ExitCode) json=$((Get-Content 'C:\w10\webview-check.json' -ErrorAction SilentlyContinue) -join '')"
+# 脚本自己的控制台窗口会盖住对话框：先把所有窗口最小化，截图里才是对话框本身
+(New-Object -ComObject Shell.Application).MinimizeAll()
+Start-Sleep -Seconds 2
 $p = Start-Process 'C:\w10\TouchAD.exe' -PassThru -RedirectStandardOutput 'C:\w10\out.txt' -RedirectStandardError 'C:\w10\err.txt'
 Start-Sleep -Seconds 12
 $p.Refresh()
 Say "scenario1 TouchAD.exe pid=$($p.Id) hasExited=$($p.HasExited) (对话框应在屏幕上)"
 foreach ($w in Get-Process | Where-Object { $_.MainWindowTitle }) { Say "window process=$($w.ProcessName) title=[$($w.MainWindowTitle)]" }
 Say 'scenario1-dialog (宿主随后截图并发 Esc)'
-$done = $p.WaitForExit(120000)
+$done = $p.WaitForExit(900000)
 if (-not $done) {
     # 宿主的按键没把焦点送到对话框：退而用 SendKeys，并如实标注
     Say 'scenario1 host-esc-did-not-close; falling back to SendKeys'
@@ -63,23 +66,37 @@ foreach ($k in "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$guid", 
     Say "after-installer webview2-registry $k = $(if ($v) { $v } else { '<absent>' })"
 }
 
-# 场景 3：交互式安装。宿主周期性发 Enter 走完向导；结束处的 WebView2 提示框出现后宿主截图，选「否」（不打开浏览器）。
-# 用 UI Automation 找含 WebView2 的对话框来发信号；找不到就超时如实记录。
+# 场景 3：交互式安装。宿主每隔十几秒发一次 Enter 走完向导；结束处的 WebView2 提示框出现后宿主截图并选「否」（不打开浏览器）。
+# 向导结束页默认「运行 TouchAD」，应用随即弹出第 1 层的原生对话框，宿主截图后发 Esc，这里记录退出码。
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 Remove-Item 'C:\Users\*\AppData\Local\Programs\TouchAD' -Recurse -Force -ErrorAction SilentlyContinue
 Say 'scenario3-started 交互式安装（宿主发 Enter 走向导）'
 $j = Start-Process 'C:\w10\touchad-setup.exe' -PassThru
-$found = $false
-for ($n = 0; $n -lt 90 -and -not $found -and -not $j.HasExited; $n++) {
-    Start-Sleep -Seconds 2
-    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
-    foreach ($t in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
-        if ($t.Current.Name -like '*WebView2*') { $found = $true; Say "scenario3 msgbox-text=[$($t.Current.Name.Substring(0, [Math]::Min(80, $t.Current.Name.Length)))]"; break }
+$textCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+$found = $false; $seenTexts = @{}
+for ($n = 0; $n -lt 180 -and -not $found -and -not $j.HasExited; $n++) {
+    Start-Sleep -Seconds 1
+    $pc = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $j.Id)
+    foreach ($w in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $pc)) {
+        foreach ($t in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textCond)) {
+            $nm = $t.Current.Name
+            if ($nm -and -not $seenTexts.ContainsKey($nm)) { $seenTexts[$nm] = 1 }
+            if ($nm -like '*WebView2*') { $found = $true; Say "scenario3 msgbox-text=[$($nm.Substring(0, [Math]::Min(100, $nm.Length)))]"; break }
+        }
+        if ($found) { break }
     }
 }
-if ($found) { Say 'scenario3-msgbox (宿主随后截图并选「否」)' } else { Say 'scenario3 msgbox-not-found' }
-$null = $j.WaitForExit(60000)
+if ($found) { Say 'scenario3-msgbox (宿主随后截图并选「否」)' } else { Say "scenario3 msgbox-not-found texts=[$(($seenTexts.Keys | Select-Object -First 8) -join ' | ')]" }
+$null = $j.WaitForExit(120000)
 Say "scenario3 installer finished=$($j.HasExited) exitCode=$(if ($j.HasExited) { $j.ExitCode } else { '<running>' })"
 if (-not $j.HasExited) { Stop-Process -Id $j.Id -Force -ErrorAction SilentlyContinue }
+# 结束页「运行 TouchAD」启动的应用：应该停在原生对话框上
+Start-Sleep -Seconds 8
+$tp = Get-Process TouchAD -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($tp) {
+    Say "scenario3-app-dialog installed TouchAD pid=$($tp.Id) (宿主随后截图并发 Esc)"
+    $null = $tp.WaitForExit(300000)
+    Say "scenario3 installed TouchAD exitCode=$(if ($tp.HasExited) { $tp.ExitCode } else { '<still-running>' })"
+} else { Say 'scenario3 installed TouchAD not running' }
 Say 'READY'
 $port.Close()

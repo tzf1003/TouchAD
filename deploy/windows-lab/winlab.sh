@@ -568,7 +568,7 @@ w10_up() {
   if running "$DC_VM" || running "$MEMBER_VM"; then warn "域环境虚拟机还在运行，内存会很紧；建议先 ./winlab.sh stop"; fi
   local art pw d=$D_CFG/w10 log=$D_LOG/$W10_VM.serial.log disk=$D_DISK/$W10_VM.qcow2 t0; t0=$(now)
   art=$(w10_artifact); pw=$(gen_pw)
-  rm -f "$D_OUT"/w10-scenario*.png   # 上一轮的截图，不要被当成这一轮的
+  rm -f "$D_OUT"/w10-scenario*.png "$D_OUT"/w10-final.png   # 上一轮的截图，不要被当成这一轮的
   CLEAN_PATHS+=("$d" "$D_CFG/w10.iso"); rm -rf "$d" "$D_CFG/w10.iso"; mkdir -p "$d"
   { printf '\xef\xbb\xbf'; cat "$HERE/guest/webview2-check.ps1"; } > "$d/check.ps1"
   WL_IMAGE_NAME=$IMAGE_NAME_W10 WL_HOSTNAME=WLW10 WL_PASSWORD=$pw render_tmpl "$HERE/guest/webview2-unattend.xml.tmpl" > "$d/autounattend.xml"
@@ -579,17 +579,27 @@ w10_up() {
   V define "$x" >/dev/null; rm -f "$x"; V start "$W10_VM" >/dev/null
   say "$W10_VM 已启动（Windows 10 无人值守安装，约 15 分钟）；VNC $(V vncdisplay "$W10_VM" 2>/dev/null)"
   for _ in $(seq 1 45); do V send-key "$W10_VM" KEY_ENTER >/dev/null 2>&1 || true; sleep 1; done
-  local seen=0 n
+  local seen=0 n tick=0
   while ! grep -q '^W10 READY' "$log"; do
     n=$(wc -l < "$log"); [ "$n" -gt "$seen" ] && { tail -n +"$((seen + 1))" "$log" | tr -d '\r' | grep '^W10 ' >&2 || true; seen=$n; }
     [ $(($(now) - t0)) -lt "${WINLAB_BUILD_TIMEOUT:-3600}" ] || die "超时；VNC $(V vncdisplay "$W10_VM")"
-    # 场景 1：对话框出现后截图，再发 Esc（对话框的「退出」按钮）；场景 3：向导期间周期性发 Enter，提示框出现后截图并选「否」。
+    # 场景 1：对话框出现后截图，再发 Esc（对话框的「退出」按钮）；场景 3：向导期间每隔 ~15 秒发 Enter，提示框出现后截图并选「否」，
+    # 结束页启动应用后再截一张并发 Esc。
+    tick=$((tick + 1))
     if grep -q 'scenario1-dialog' "$log" && [ ! -f "$D_OUT/w10-scenario1.png" ]; then
       sleep 2; w10_shot "$D_OUT/w10-scenario1.png" || true; V send-key "$W10_VM" KEY_ESC >/dev/null 2>&1 || true
     fi
-    if grep -q 'scenario3-started' "$log" && ! grep -q 'scenario3-msgbox\|scenario3 msgbox-not-found' "$log"; then V send-key "$W10_VM" KEY_ENTER >/dev/null 2>&1 || true; fi
+    if grep -q 'scenario3-started' "$log" && ! grep -q 'scenario3-msgbox\|scenario3 msgbox-not-found' "$log" && [ $((tick % 3)) -eq 0 ]; then
+      V send-key "$W10_VM" KEY_ENTER >/dev/null 2>&1 || true
+    fi
     if grep -q 'scenario3-msgbox' "$log" && [ ! -f "$D_OUT/w10-scenario3.png" ]; then
-      sleep 2; w10_shot "$D_OUT/w10-scenario3.png" || true; V send-key "$W10_VM" KEY_N >/dev/null 2>&1 || true
+      sleep 1; w10_shot "$D_OUT/w10-scenario3.png" || true; V send-key "$W10_VM" KEY_N >/dev/null 2>&1 || true
+    fi
+    if ! grep -q 'scenario3 installer finished' "$log" && [ $((tick % 3)) -eq 0 ] && { [ -f "$D_OUT/w10-scenario3.png" ] || grep -q 'scenario3 msgbox-not-found' "$log"; }; then
+      V send-key "$W10_VM" KEY_ENTER >/dev/null 2>&1 || true   # 提示框之后的向导页（完成页）
+    fi
+    if grep -q 'scenario3-app-dialog' "$log" && [ ! -f "$D_OUT/w10-scenario3-app.png" ]; then
+      sleep 2; w10_shot "$D_OUT/w10-scenario3-app.png" || true; V send-key "$W10_VM" KEY_ESC >/dev/null 2>&1 || true
     fi
     sleep 5
   done
