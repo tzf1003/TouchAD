@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,7 +33,30 @@ func winhostEnv(t *testing.T) hostEnv {
 	if e.user == "" || e.pass == "" {
 		t.Fatal("缺少 TOUCHAD_WINHOST_USER / TOUCHAD_WINHOST_PASSWORD")
 	}
+	warmOnce.Do(func() { e.warmUp(t) })
 	return e
+}
+
+var warmOnce sync.Once
+
+// warmUp：新起的 runner 上第一次 WinRS 创建 shell 很慢（实测 >5s，会撞上测试里 5s 的 OperationTimeout，
+// 服务端回 OperationTimeout Fault）。先用宽松超时跑一次预热，后面的用例才能用短超时测取消延迟。
+func (e hostEnv) warmUp(t *testing.T) {
+	t.Helper()
+	tg := e.target(AuthNTLM, true)
+	tg.OperationTimeout = 60 * time.Second
+	c, err := New(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	start := time.Now()
+	if _, err := c.Run(ctx, "whoami", nil, nil); err != nil {
+		t.Fatalf("预热失败: %v", err)
+	}
+	t.Logf("WinRS 首次执行耗时 %s", time.Since(start).Round(time.Millisecond))
 }
 
 func (e hostEnv) target(auth Auth, https bool) Target {
