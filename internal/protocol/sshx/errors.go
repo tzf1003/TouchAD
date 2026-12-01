@@ -1,6 +1,8 @@
 package sshx
 
 import (
+	"strings"
+
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 )
 
@@ -44,6 +46,13 @@ func errHostKeyChanged(host string, oldFP, newFP string) *diag.Error {
 	return diag.New(StageHostKey, CodeHostKeyChanged,
 		"主机密钥已变更（已固定 "+oldFP+"，现在收到 "+newFP+"）；连接已中止，没有发送任何凭据",
 		"这可能是中间人攻击，也可能是服务器重装或更换了密钥。请通过带外方式向服务器管理员核对新指纹，确认无误后在「已知主机」里显式替换", false, nil)
+}
+
+// errHostKeyTypeGone：已固定的主机密钥类型不再被服务器提供（只能是换了密钥、重装，或中间人）。
+func errHostKeyTypeGone(offered []string) *diag.Error {
+	return diag.New(StageHostKey, CodeHostKeyChanged,
+		"服务器不再提供已固定类型的主机密钥（现提供："+strings.Join(offered, "、")+"）；连接已中止，没有发送任何凭据",
+		"这可能是中间人攻击，也可能是服务器重装或更换了密钥。请通过带外方式向服务器管理员核对，确认无误后在「已知主机」里显式替换", false, nil)
 }
 
 func errHostKeyUnsupported(keyType string) *diag.Error {

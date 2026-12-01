@@ -81,6 +81,7 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 		return KnownHostInfo{}, errs.New(CodeKnownHostUnchanged, "服务器当前出示的主机密钥与已固定的一致，无需替换")
 	}
 
+	oobZH, oobEN := oobHint(cur.Type)
 	gr, err := s.guard.Check(ctx, access.Request{
 		Actor: actor, Action: access.ActRemoteSSHHostKeyReplace, ProjectID: t.ProjectID, Risk: access.RiskHigh,
 		TargetType: "ssh", TargetID: old.ID, TargetHost: t.Host,
@@ -89,12 +90,12 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 		Risks: []string{
 			"主机密钥变化可能是主机重装，也可能是中间人攻击；替换前必须在目标主机本机核实新指纹",
 			"替换后，后续连接会信任新密钥并向其发送凭据",
-			oobHintZH,
+			oobZH,
 		},
 		RisksEN: []string{
 			"A changed host key means the host was reinstalled — or that someone is intercepting the connection. Verify the new fingerprint on the target host itself before replacing.",
 			"After replacement, later connections trust the new key and send credentials to it.",
-			oobHintEN,
+			oobEN,
 		},
 		Targets: []string{t.addr(), "已固定 / pinned: " + old.Fingerprint + " (" + old.KeyType + ")", "服务器现出示 / presented: " + cur.Fingerprint + " (" + cur.Type + ")"},
 		Digest:  cur.Fingerprint,
@@ -107,7 +108,7 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 	next.KeyType, next.PublicKey, next.Fingerprint, next.UpdatedAt = cur.Type, cur.Blob, cur.Fingerprint, store.Now()
 	rerr := s.st.KnownHosts().Replace(ctx, next, old.Fingerprint)
 	if errors.Is(rerr, store.ErrConflict) {
-		rerr = errs.New(errs.CodeConflict, "已固定的主机密钥在确认期间被改动，请重新操作")
+		rerr = errs.New(CodeKnownHostChanged, "已固定的主机密钥在确认期间被改动，请重新操作")
 	}
 	if e := gr.Finish(ctx, rerr, map[string]any{"host": t.Host, "port": t.Port, "old_fingerprint": old.Fingerprint, "new_fingerprint": cur.Fingerprint}); rerr != nil {
 		return KnownHostInfo{}, rerr
@@ -136,13 +137,14 @@ func (s *Service) ForgetKnownHost(ctx context.Context, actor access.Actor, proje
 		return errs.New(CodeNoSuchKnownHost, "没有这条已固定的主机密钥")
 	}
 	addr := Target{Host: kh.Host, Port: kh.Port}.addr()
+	oobZH, oobEN := oobHint(kh.KeyType)
 	gr, err := s.guard.Check(ctx, access.Request{
 		Actor: actor, Action: access.ActRemoteSSHHostKeyForget, ProjectID: projectID, Risk: access.RiskHigh,
 		TargetType: "ssh", TargetID: kh.ID, TargetHost: kh.Host,
 		Summary:   "忘记 " + addr + " 已固定的 SSH 主机密钥",
 		SummaryEN: "Forget the pinned SSH host key of " + addr,
-		Risks:     []string{"忘记后，下一次连接会被当作首次连接（TOFU），不再有已固定的密钥可供比对", oobHintZH},
-		RisksEN:   []string{"After forgetting, the next connection is treated as a first connection (TOFU) with no pinned key to compare against.", oobHintEN},
+		Risks:     []string{"忘记后，下一次连接会被当作首次连接（TOFU），不再有已固定的密钥可供比对", oobZH},
+		RisksEN:   []string{"After forgetting, the next connection is treated as a first connection (TOFU) with no pinned key to compare against.", oobEN},
 		Targets:   []string{addr, "已固定 / pinned: " + kh.Fingerprint + " (" + kh.KeyType + ")"},
 		Digest:    kh.Fingerprint,
 		Detail:    map[string]any{"host": kh.Host, "port": kh.Port, "fingerprint": kh.Fingerprint},
@@ -152,7 +154,7 @@ func (s *Service) ForgetKnownHost(ctx context.Context, actor access.Actor, proje
 	}
 	derr := s.st.KnownHosts().Delete(ctx, projectID, kh.ID, kh.Fingerprint)
 	if errors.Is(derr, store.ErrConflict) || errors.Is(derr, store.ErrNotFound) {
-		derr = errs.New(errs.CodeConflict, "已固定的主机密钥在确认期间被改动，请重新操作")
+		derr = errs.New(CodeKnownHostChanged, "已固定的主机密钥在确认期间被改动，请重新操作")
 	}
 	if e := gr.Finish(ctx, derr, map[string]any{"host": kh.Host, "port": kh.Port, "fingerprint": kh.Fingerprint}); derr != nil {
 		return derr

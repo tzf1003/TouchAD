@@ -44,11 +44,14 @@ type Shell interface {
 }
 
 // Session 是到一台远程主机的已认证会话。实现必须并发安全：同一 Session 上可以同时有多个 Exec 与 Shell。
+//
+// Exec 与 Close 是必备能力；Shell 是可选能力：不支持交互终端的协议（例如只做 WinRM 命令执行的实现）
+// 对 Shell 返回说明原因的错误即可（不要 panic，也不要返回 nil Shell）；调用方应把它当作能力缺失而非连接故障，降级到 Exec。
 type Session interface {
 	// Exec 执行一次性命令。ctx 取消时实现须尽力终止远端进程并返回 ctx 的错误；
 	// 命令以非零状态退出不算错误，错误只表示执行本身没有完成。
 	Exec(ctx context.Context, cmd Command, out Streams) (ExecResult, error)
-	// Shell 打开交互式终端。
+	// Shell 打开交互式终端；不支持时返回错误。
 	Shell(ctx context.Context, opts ShellOptions) (Shell, error)
 	// Close 关闭会话及其上的全部 Exec 与 Shell。
 	Close() error

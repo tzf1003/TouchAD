@@ -71,11 +71,14 @@ func Dial(ctx context.Context, ep Endpoint, auth Auth, verify HostKeyVerifier, r
 	authStart := time.Now()
 	client, err := dialSSH(ctx, ep, cfg, report)
 	if err != nil {
-		e := classify(ctx, err, hostKeyChecked, verr)
-		if e.Stage == StageAuth {
+		e := classify(ctx, err, hostKeyChecked, verr, len(ep.HostKeyAlgorithms) > 0)
+		switch {
+		case e.Stage == StageAuth:
 			report.Report(diag.Fail(StageAuth, time.Since(authStart), e))
-		} else if e.Stage == StageHandshake {
+		case e.Stage == StageHandshake:
 			report.Report(diag.Fail(StageHandshake, time.Since(started), e))
+		case e.Code == CodeHostKeyChanged: // 协商阶段就判定为「已变更」，校验回调未被调用，这里补报 hostkey 阶段
+			report.Report(diag.Fail(StageHostKey, time.Since(started), e))
 		}
 		return nil, e
 	}
@@ -111,7 +114,8 @@ func fixNetHint(err error) error {
 	return err
 }
 
-func classify(ctx context.Context, err error, hostKeyChecked bool, verr error) *diag.Error {
+// classify 把握手/认证错误归类。pinned 表示调用方把主机密钥算法限制在了「已固定的类型」上。
+func classify(ctx context.Context, err error, hostKeyChecked bool, verr error, pinned bool) *diag.Error {
 	if de, ok := diag.As(err); ok {
 		return de // netprobe 的 dns/tcp 错误
 	}
@@ -142,6 +146,12 @@ func classify(ctx context.Context, err error, hostKeyChecked bool, verr error) *
 	if hostKeyChecked {
 		// 主机密钥通过之后连接才断开，多半是认证被服务器拒绝后关连接（MaxAuthTries、账户锁定等）。
 		return diag.New(StageAuth, CodeAuthFailed, "SSH 认证失败：服务器在认证过程中断开了连接", "核对用户名与凭据；服务器可能限制了认证尝试次数", false, err)
+	}
+	// 已固定了某类型的主机密钥，而服务器不再提供该类型：与「密钥内容变了」同样必须阻断，
+	// 不能当成普通握手失败让操作者去重试或放宽算法。
+	var ane *ssh.AlgorithmNegotiationError
+	if pinned && errors.As(err, &ane) && ane.What == "host key" {
+		return errHostKeyTypeGone(ane.RequestedAlgorithms)
 	}
 	return errHandshake(err)
 }

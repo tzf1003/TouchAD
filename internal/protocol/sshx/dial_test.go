@@ -217,12 +217,32 @@ func TestAlgorithmsForPinnedType(t *testing.T) {
 	if AlgorithmsFor("") != nil {
 		t.Fatal("空类型应不限制")
 	}
-	// 服务器只有 ed25519 主机密钥，而调用方只允许 ecdsa → 握手失败（不是「已变更」）。
+}
+
+// 已固定 ecdsa 而服务器只提供 ed25519：不是普通的握手失败，必须按「主机密钥已变更」阻断且不发凭据。
+func TestPinnedTypeGoneIsHostKeyChanged(t *testing.T) {
 	srv := startServer(t, nil)
 	ep := srv.endpoint()
 	ep.HostKeyAlgorithms = AlgorithmsFor("ecdsa-sha2-nistp256")
-	_, err := Dial(context.Background(), ep, pwAuth("s3cret-pw"), acceptAll, nil)
-	mustCode(t, err, CodeHandshakeFailed, StageHandshake)
+	var hostKeyFailed bool
+	rec := func(r diag.StageResult) {
+		if r.Stage == StageHostKey && r.Status == diag.StatusFailed {
+			hostKeyFailed = true
+		}
+	}
+	_, err := Dial(context.Background(), ep, pwAuth("s3cret-pw"), acceptAll, rec)
+	mustCode(t, err, CodeHostKeyChanged, StageHostKey)
+	if srv.authAttempts.Load() != 0 {
+		t.Fatal("不得发起认证")
+	}
+	if !hostKeyFailed {
+		t.Fatal("应上报 hostkey 阶段失败")
+	}
+	// 没有固定类型时，同样的握手失败（对端不说 SSH 之类）仍是 handshake 错误，不被误判。
+	ep.HostKeyAlgorithms = nil
+	if _, err := Dial(context.Background(), ep, pwAuth("s3cret-pw"), acceptAll, nil); err != nil {
+		t.Fatalf("未固定时应正常连接：%v", err)
+	}
 }
 
 func TestTCPRefusedHintIsSSH(t *testing.T) {

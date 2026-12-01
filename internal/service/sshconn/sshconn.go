@@ -10,8 +10,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/tzf1003/touchad/internal/access"
@@ -87,7 +88,8 @@ func (t Target) norm() (Target, error) {
 	return t, nil
 }
 
-func (t Target) addr() string { return fmt.Sprintf("%s:%d", t.Host, t.Port) }
+// addr 是展示用的「主机:端口」；IPv6 字面量带方括号（[::1]:22），避免与端口混淆。
+func (t Target) addr() string { return net.JoinHostPort(t.Host, strconv.Itoa(t.Port)) }
 func (t Target) device() remote.Device {
 	return remote.Device{AssetID: t.AssetID, Host: t.Host, Port: t.Port}
 }
@@ -232,12 +234,28 @@ func (s *Service) compare(t Target, kh store.KnownHost, hk sshx.HostKey) error {
 	return sshx.ErrHostKeyChanged(t.addr(), kh.Fingerprint, hk.Fingerprint)
 }
 
-const (
-	oobHintZH = "请在目标主机本机用 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub（Windows：ssh-keygen -lf C:\\ProgramData\\ssh\\ssh_host_ed25519_key.pub）取得指纹，与上面逐项核对（带外核对）后再确认。"
-	oobHintEN = "On the target host run ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub (Windows: ssh-keygen -lf C:\\ProgramData\\ssh\\ssh_host_ed25519_key.pub) and compare the fingerprint with the one above — out of band — before confirming."
-)
+// oobHint 给出带外核对指纹的做法，路径按实际的主机密钥类型给出（服务器可能只启用了 rsa 或 ecdsa）。
+func oobHint(keyType string) (zh, en string) {
+	var alg string
+	switch {
+	case keyType == "ssh-ed25519":
+		alg = "ed25519"
+	case strings.HasPrefix(keyType, "ecdsa-sha2-"):
+		alg = "ecdsa"
+	case keyType == "ssh-rsa":
+		alg = "rsa"
+	default:
+		alg = "*" // 未知类型：让操作者挑与上面类型一致的那个文件
+	}
+	unix := "/etc/ssh/ssh_host_" + alg + "_key.pub"
+	win := `C:\ProgramData\ssh\ssh_host_` + alg + "_key.pub"
+	zh = "请在目标主机本机用 ssh-keygen -lf " + unix + "（Windows：ssh-keygen -lf " + win + "）取得指纹，与上面逐项核对（带外核对）后再确认。"
+	en = "On the target host run ssh-keygen -lf " + unix + " (Windows: ssh-keygen -lf " + win + ") and compare the fingerprint with the one above — out of band — before confirming."
+	return zh, en
+}
 
 func (s *Service) trustFirstUse(ctx context.Context, actor access.Actor, t Target, hk sshx.HostKey) error {
+	oobZH, oobEN := oobHint(hk.Type)
 	gr, err := s.guard.Check(ctx, access.Request{
 		Actor: actor, Action: access.ActRemoteSSHHostKeyTrust, ProjectID: t.ProjectID, Risk: access.RiskHigh,
 		TargetType: "ssh", TargetID: targetID(t), TargetHost: t.Host,
@@ -246,12 +264,12 @@ func (s *Service) trustFirstUse(ctx context.Context, actor access.Actor, t Targe
 		Risks: []string{
 			"首次信任（TOFU）：此刻若连接被中间人劫持，固定下来的就是攻击者的密钥，之后的连接都会被骗",
 			"确认后，凭据会发送给出示该密钥的服务器",
-			oobHintZH,
+			oobZH,
 		},
 		RisksEN: []string{
 			"Trust on first use: if the connection is being intercepted right now, the attacker's key gets pinned and every later connection is deceived.",
 			"After you confirm, credentials will be sent to the server presenting this key.",
-			oobHintEN,
+			oobEN,
 		},
 		Targets: []string{t.addr(), "类型 / type: " + hk.Type, "指纹 / fingerprint: " + hk.Fingerprint},
 		Digest:  hk.Fingerprint,

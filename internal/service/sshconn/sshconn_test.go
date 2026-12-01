@@ -88,10 +88,14 @@ func (*fakeShell) Wait(context.Context) (int, error) {
 type scriptedConfirm struct {
 	answer bool
 	reqs   []access.ConfirmRequest
+	onAsk  func() // 弹框期间执行（模拟确认期间别处改动了记录）
 }
 
 func (c *scriptedConfirm) Confirm(_ context.Context, r access.ConfirmRequest) (bool, error) {
 	c.reqs = append(c.reqs, r)
+	if c.onAsk != nil {
+		c.onAsk()
+	}
 	return c.answer, nil
 }
 
@@ -117,6 +121,7 @@ type env struct {
 	sess  *fakeSession
 	key   *sshx.HostKey // 服务器当前出示的主机密钥
 	dials int
+	eps   []sshx.Endpoint // 每次拨号收到的 Endpoint
 }
 
 func setup(t *testing.T, devices remote.DeviceAuthorizer, writable bool) *env {
@@ -138,6 +143,7 @@ func setup(t *testing.T, devices remote.DeviceAuthorizer, writable bool) *env {
 	e.svc = New(db, g, e.creds, devices)
 	e.svc.dial = func(ctx context.Context, ep sshx.Endpoint, auth sshx.Auth, verify sshx.HostKeyVerifier, _ diag.Reporter) (remote.Session, error) {
 		e.dials++
+		e.eps = append(e.eps, ep)
 		if err := verify(ctx, *e.key); err != nil {
 			return nil, err
 		}
@@ -480,4 +486,89 @@ func TestExecBlockedWhenReadOnlyAgain(t *testing.T) {
 func nowPlus(sec int) func() time.Time {
 	t := time.Now().Add(time.Duration(sec) * time.Minute)
 	return func() time.Time { return t }
+}
+
+// 已固定的主机密钥类型必须被锁进握手算法：否则服务器同时有多把密钥时会协商出另一类型，被误报为「已变更」。
+func TestPinnedKeyTypeRestrictsHandshakeAlgorithms(t *testing.T) {
+	e := setup(t, allowAll{}, true)
+	ctx := context.Background()
+	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.eps[0].HostKeyAlgorithms) != 0 {
+		t.Fatalf("首次连接不应限制算法：%v", e.eps[0].HostKeyAlgorithms)
+	}
+	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+		t.Fatal(err)
+	}
+	got := e.eps[1].HostKeyAlgorithms
+	if want := sshx.AlgorithmsFor(e.key.Type); len(got) == 0 || strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("再次连接应锁定已固定类型的算法 %v，实际 %v", want, got)
+	}
+}
+
+// 确认框期间记录被别处改动：Replace 与 Forget 都应以专用错误码失败，而不是静默覆盖或删除。
+func TestKnownHostChangedDuringConfirmation(t *testing.T) {
+	e := setup(t, allowAll{}, true)
+	ctx := context.Background()
+	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+		t.Fatal(err)
+	}
+	rewrite := func() {
+		hs, _ := e.st.KnownHosts().List(ctx, store.DefaultProjectID)
+		other := newHostKey(t, "h", 22)
+		next := hs[0]
+		next.KeyType, next.PublicKey, next.Fingerprint = other.Type, other.Blob, other.Fingerprint
+		if err := e.st.KnownHosts().Replace(ctx, next, hs[0].Fingerprint); err != nil {
+			t.Error(err)
+		}
+	}
+	nk := newHostKey(t, "h", 22)
+	e.key = &nk
+	e.conf.onAsk = rewrite
+	if _, err := e.svc.ReplaceHostKey(ctx, op, in("h")); codeOf(err) != CodeKnownHostChanged {
+		t.Fatalf("Replace 期间记录被改动应返回 %s：%v", CodeKnownHostChanged, err)
+	}
+	e.svc.guard.SetClock(nowPlus(10))
+	hs, _ := e.svc.ListKnownHosts(ctx, "")
+	e.conf.onAsk = func() {
+		cur, _ := e.st.KnownHosts().List(ctx, store.DefaultProjectID)
+		other := newHostKey(t, "h", 22)
+		next := cur[0]
+		next.KeyType, next.PublicKey, next.Fingerprint = other.Type, other.Blob, other.Fingerprint
+		_ = e.st.KnownHosts().Replace(ctx, next, cur[0].Fingerprint)
+	}
+	if err := e.svc.ForgetKnownHost(ctx, op, "", hs[0].ID); codeOf(err) != CodeKnownHostChanged {
+		t.Fatalf("Forget 期间记录被改动应返回 %s：%v", CodeKnownHostChanged, err)
+	}
+	if hs, _ := e.svc.ListKnownHosts(ctx, ""); len(hs) != 1 {
+		t.Fatal("冲突时不得删除记录")
+	}
+}
+
+func TestAddrBracketsIPv6(t *testing.T) {
+	if got := (Target{Host: "::1", Port: 22}).addr(); got != "[::1]:22" {
+		t.Fatalf("IPv6 应带方括号：%s", got)
+	}
+	if got := (Target{Host: "h.example", Port: 2222}).addr(); got != "h.example:2222" {
+		t.Fatal(got)
+	}
+}
+
+// 带外核对提示按实际算法给出路径，不能写死 ed25519（服务器可能只有 rsa 或 ecdsa）。
+func TestOOBHintFollowsKeyType(t *testing.T) {
+	for typ, want := range map[string]string{
+		"ssh-ed25519": "ssh_host_ed25519_key.pub", "ssh-rsa": "ssh_host_rsa_key.pub",
+		"ecdsa-sha2-nistp256": "ssh_host_ecdsa_key.pub", "weird": "ssh_host_*_key.pub",
+	} {
+		zh, en := oobHint(typ)
+		if !strings.Contains(zh, want) || !strings.Contains(en, want) {
+			t.Errorf("%s: 提示应含 %s：%s / %s", typ, want, zh, en)
+		}
+		for other := range map[string]bool{"ed25519": true, "rsa": true, "ecdsa": true} {
+			if !strings.Contains(want, other) && strings.Contains(zh, "ssh_host_"+other) {
+				t.Errorf("%s: 提示不应含 %s 路径：%s", typ, other, zh)
+			}
+		}
+	}
 }

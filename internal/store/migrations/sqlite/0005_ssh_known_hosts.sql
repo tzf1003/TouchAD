@@ -1,4 +1,4 @@
--- 0004：Phase 3 的 SSH 已知主机（TOFU 固定的主机公钥，ARCHITECTURE.md §5.2 / §6.3）。
+-- 0005：Phase 3 的 SSH 已知主机（TOFU 固定的主机公钥，ARCHITECTURE.md §5.2 / §6.3）。
 -- 已应用的迁移不得修改（schema_migrations 记录 checksum）；变更请新增迁移。
 -- 每个 (项目, 主机, 端口) 至多一把已固定的主机公钥；变更必须经显式替换（高风险+审计），不会被连接过程静默覆盖。
 
