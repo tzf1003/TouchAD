@@ -59,6 +59,7 @@ type fakeTransport struct {
 	ignoreSignal bool          // Signal 不能让命令结束
 	deleteErr    error         // 非空：Delete 失败
 	deletes      int           // 收到的 Delete 次数
+	requests     int           // 收到的请求总数
 }
 
 func (f *fakeTransport) Transport(*mwinrm.Endpoint) error { return nil }
@@ -69,6 +70,9 @@ func (f *fakeTransport) Post(_ *mwinrm.Client, msg *soap.SoapMessage) (string, e
 
 // respond 按请求报文模拟 WinRS 服务端；HTTPS 的假服务器（https_secret_test.go）复用它。
 func (f *fakeTransport) respond(s string) (string, error) {
+	f.mu.Lock()
+	f.requests++
+	f.mu.Unlock()
 	if strings.Contains(s, nsShell+"Receive") && f.holdReceive != nil {
 		<-f.holdReceive
 		f.mu.Lock()
