@@ -112,6 +112,31 @@ jobs:
           cat selfcheck.json
           grep -q '"dev":false' selfcheck.json || { echo "::error::发布产物是开发构建（IsDev() 为真）"; exit 1; }
 
+      # #71：真实发布产物的 WebView2 检测。windows-latest 自带运行时 → 退出码 0；
+      # 把 WEBVIEW2_BROWSER_EXECUTABLE_FOLDER 指到空目录模拟「没装运行时」→ 退出码 3（platform.ExitWebViewMissing）。
+      # 用 Start-Process -Wait -PassThru 取退出码（GUI 子系统的 exe 在 shell 里不等待，管道又会吞掉退出码）。
+      - name: WebView2 检测（Windows 发布产物，有/无运行时）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = (Resolve-Path build/windows-amd64/TouchAD.exe).Path
+          function Run-Check($out) {
+            $p = Start-Process -FilePath $bin -ArgumentList '--webview-check', $out -Wait -PassThru -NoNewWindow
+            return $p.ExitCode
+          }
+          Remove-Item Env:MYGO_ENV -ErrorAction SilentlyContinue
+          Remove-Item Env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER -ErrorAction SilentlyContinue
+          $code = Run-Check 'wv-present.json'
+          Get-Content wv-present.json
+          if ($code -ne 0 -or -not (Select-String -Path wv-present.json -Pattern '"webview":true' -Quiet)) { throw "有运行时的 runner 上检测应通过（退出码 0），实际 $code" }
+          $empty = Join-Path $env:RUNNER_TEMP 'no-webview2'
+          New-Item -ItemType Directory -Force $empty | Out-Null
+          $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = $empty
+          $code = Run-Check 'wv-missing.json'
+          Get-Content wv-missing.json
+          if ($code -ne 3 -or -not (Select-String -Path wv-missing.json -Pattern '"webview":false' -Quiet)) { throw "运行时目录为空时应退出码 3，实际 $code" }
+          Write-Host "WebView2 检测：有=0，无=3，符合预期"
+
       - name: 断言安装包已生成（Windows setup.exe / macOS dmg）
         shell: bash
         run: |
@@ -128,6 +153,23 @@ jobs:
           path: build/
           if-no-files-found: error
           retention-days: 7
+
+  # Windows 协议集成：windows-latest 本机起 WinRM（HTTP/HTTPS）与 OpenSSH，对 localhost 跑 -tags winhost 的真实协议测试。
+  # runner 不能重启、非域成员：Kerberos/GPO/域账号类用例放到本机域实验环境（-tags winlab，不进 CI）。
+  winhost:
+    name: Windows 协议集成（本机 WinRM / OpenSSH）
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: 启用本机 WinRM 与 OpenSSH、创建测试账号
+        shell: pwsh
+        run: ./deploy/windows-ci/setup-winhost.ps1
+      - name: winhost 集成测试
+        run: go test -tags winhost -count=1 -v -timeout 20m ./internal/protocol/...
 
   # 对隔离的 Samba AD 靶场做真实 LDAP/LDAPS/StartTLS/Kerberos 集成测试（Linux runner 上有 Docker）。
   integration:

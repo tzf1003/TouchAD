@@ -266,8 +266,9 @@ func splitAttrLine(l logical) (attrLine, error) {
 	if strings.HasPrefix(v, "<") {
 		return attrLine{}, &SyntaxError{Line: l.line, Msg: "不支持 URL 取值（「<:」）；值不能以「<」开头，请把内容改为 base64（「::」）"}
 	}
-	if r, bad := unsafeText(v); bad {
-		return attrLine{}, &SyntaxError{Line: l.line, Msg: fmt.Sprintf("值含有控制字符或不是合法 UTF-8（%s），须改用 base64（「::」）", r)}
+	if _, bad := unsafeText(v); bad {
+		// 不回显具体字符：值可能是口令（#87），错误信息不能带出它的任何内容。
+		return attrLine{}, &SyntaxError{Line: l.line, Msg: "值含有控制字符或不是合法 UTF-8，须改用 base64（「::」）"}
 	}
 	return attrLine{name: name, value: v, line: l.line}, nil
 }

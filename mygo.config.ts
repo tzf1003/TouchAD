@@ -11,4 +11,6 @@ export default defineConfig({
   frontendDist: "frontend/dist",
   bindings: "frontend/src/mygo.ts",
   out: "build",
+  // 安装结束时检测 WebView2 运行时并引导安装（#71；设计取舍见 ARCHITECTURE.md §12.4）。
+  windows: { installerInclude: "packaging/windows/installer.nsh" },
 });

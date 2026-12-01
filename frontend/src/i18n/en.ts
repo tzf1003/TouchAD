@@ -739,6 +739,7 @@ export const en: Record<MessageKey, string> = {
   "err.directory.password_wrong_old": "The current password is incorrect",
   "err.directory.password_required": "This account has no password yet and cannot be enabled",
   "err.directory.password_not_account": "Only user and computer accounts can have a password set",
+  "err.directory.password_derived_attribute": "These attributes are password material derived or held by the directory and cannot be written directly; write unicodePwd to set an account password",
   "err.directory.write_access_denied": "Write refused: the account lacks permission, or the object is protected (e.g. OU accidental-deletion protection)",
   "err.directory.write_entry_exists": "An entry with that name already exists",
 };

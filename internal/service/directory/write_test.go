@@ -21,7 +21,7 @@ func (e *env) writable(t *testing.T) {
 	if err := e.g.EnableWriteMode(context.Background(), local, 0); err != nil {
 		t.Fatal(err)
 	}
-	e.conf.n = 0
+	e.conf.n, e.conf.all = 0, nil
 }
 
 func (e *env) withAlice(uac string) {

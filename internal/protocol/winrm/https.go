@@ -1,0 +1,98 @@
+package winrm
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/Azure/go-ntlmssp"
+	mwinrm "github.com/masterzen/winrm"
+	"github.com/masterzen/winrm/soap"
+
+	"github.com/tzf1003/touchad/internal/protocol/certpin"
+)
+
+// httpsTransporter 是 HTTPS 上的 WinRM 传输：TLS 校验走 certpin（固定 → 仅比对 SPKI；否则 CA 链；显式跳过），
+// 认证为 Basic 或 NTLM（HTTPS 已提供机密性，无需消息级加密）。
+type httpsTransporter struct {
+	t      Target
+	client *http.Client
+	base   context.Context // Client.Close 时取消：winrm.Transporter.Post 没有 ctx 参数，在途请求靠它中止
+}
+
+// newHTTPSTransporter：base 取消后所有在途 Post 立刻返回（Transporter 接口不带 ctx，单次调用的取消走 WinRS Signal，见 Client.Run）。
+func newHTTPSTransporter(base context.Context, t Target) (*httpsTransporter, error) {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: t.Host}
+	if t.TLS.SkipVerify {
+		cfg.InsecureSkipVerify = true //nolint:gosec // 调用方显式选择且已过 Guard/原生确认；有 pin 时 certpin.Apply 会覆盖
+	}
+	if t.TLS.CAPEM != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM([]byte(t.TLS.CAPEM)) {
+			return nil, errors.New("winrm: no valid certificate in CA PEM")
+		}
+		cfg.RootCAs = pool
+	}
+	certpin.Apply(cfg, t.Host, t.TLS.Pins, t.TLS.Observer)
+	dialAddr := ""
+	if t.Addr != "" {
+		dialAddr = net.JoinHostPort(t.Addr, fmt.Sprint(t.port()))
+	}
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		TLSClientConfig: cfg,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if dialAddr != "" {
+				addr = dialAddr
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+		ResponseHeaderTimeout: t.opTimeout() + 30*time.Second,
+		TLSHandshakeTimeout:   30 * time.Second,
+		// NTLM 的三次握手必须在同一条 TCP 连接上完成。
+		MaxConnsPerHost: 1, MaxIdleConnsPerHost: 1,
+	}
+	var rt http.RoundTripper = tr
+	if t.Auth == AuthNTLM {
+		rt = ntlmssp.Negotiator{RoundTripper: tr}
+	}
+	return &httpsTransporter{t: t, client: &http.Client{Transport: rt}, base: base}, nil
+}
+
+// Transport 实现 winrm.Transporter：无需再配置（TLS 已在构造时定好）。
+func (h *httpsTransporter) Transport(*mwinrm.Endpoint) error { return nil }
+
+// Post 实现 winrm.Transporter。
+func (h *httpsTransporter) Post(c *mwinrm.Client, msg *soap.SoapMessage) (string, error) {
+	host := h.t.Host
+	url := "https://" + net.JoinHostPort(host, fmt.Sprint(h.t.port())) + "/wsman"
+	req, err := http.NewRequestWithContext(h.base, http.MethodPost, url, strings.NewReader(msg.String()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/soap+xml;charset=UTF-8")
+	req.SetBasicAuth(h.t.Username, string(h.t.Password.Reveal()))
+	resp, err := h.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("winrm: https post: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return "", fmt.Errorf("winrm: read response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("winrm: http %d: %s", resp.StatusCode, truncate(strings.TrimSpace(string(body)), 300))
+	}
+	return string(body), nil
+}

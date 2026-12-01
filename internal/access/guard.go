@@ -67,8 +67,20 @@ type Request struct {
 	// 并在判定记录里写明所属批次。只有 Go 侧业务代码能构造（Grant 不可由页面持有）；要求被覆盖的批次是
 	// ActDirectoryImport、已确认、尚未结束，且发起者与域相同——否则拒绝（fail closed）。
 	Covered *Grant
+	// Reconfirm 非空表示这个高风险动作须经「两级」原生确认：第一级是常规确认框（Summary/Risks/Targets），
+	// 第一级通过后再弹第二级（用 Reconfirm 里的文案），两级都通过才继续。#87：LDIF 导入写口令的批次用它，
+	// 第二级专门提示「不可撤销」。只对没有 Covered 的请求生效；任一级被取消即拒绝。
+	Reconfirm *Reconfirm
 	// Detail 写入审计（会脱敏）。
 	Detail any
+}
+
+// Reconfirm 是第二级确认框的内容（字段含义同 Request 的同名字段）。
+type Reconfirm struct {
+	Summary, SummaryEN string
+	Risks, RisksEN     []string
+	Targets            []string
+	TargetsTotal       int
 }
 
 // CodePlaintextRefused 是明文绑定被拒绝的错误码（与 ldapx 的诊断码一致，页面可用同一份文案）。
@@ -89,6 +101,8 @@ type ConfirmRequest struct {
 	// TargetsTotal 见 Request：0 表示等于 len(Targets)。
 	TargetsTotal int
 	Digest       string
+	// Stage / Stages 表示两级确认里的第几级（0/0 或 1/1 是普通的单级确认）。
+	Stage, Stages int
 }
 
 // Confirmer 在 Go 侧向操作员确认高风险动作（实现：原生对话框）。
@@ -387,6 +401,7 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 	}
 	// 4. 风险：高风险须 Go 侧确认；MCP 永不能确认（只能走提案/审批，P6）。
 	coveredBy := ""
+	confirmLevels := 0
 	if gr.risk == RiskHigh {
 		if req.Actor.Kind() == "mcp" {
 			return deny("access.confirm_required", "高风险操作不能由 MCP 直接发起，请提交提案由操作员审批")
@@ -410,13 +425,33 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 			if slot == nil {
 				return deny(code, reason)
 			}
-			ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, SummaryEN: req.SummaryEN, Risks: req.Risks, RisksEN: req.RisksEN, Targets: req.Targets, TargetsTotal: req.TargetsTotal, Digest: req.Digest})
+			stages := 1
+			if req.Reconfirm != nil {
+				stages = 2
+			}
+			ok, err := c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: req.Summary, SummaryEN: req.SummaryEN, Risks: req.Risks, RisksEN: req.RisksEN, Targets: req.Targets, TargetsTotal: req.TargetsTotal, Digest: req.Digest, Stage: 1, Stages: stages})
 			slot.release(ok, err)
 			if err != nil {
 				return deny("access.confirm_required", "无法获得操作员确认")
 			}
 			if !ok {
 				return deny("access.confirm_declined", "操作员取消了高风险操作")
+			}
+			if rc := req.Reconfirm; rc != nil {
+				// 第二级：同一个 Go 侧确认器再弹一次（第一级通过后清了冷却，名额可再占用）。
+				slot2, code2, reason2 := g.acquireConfirm(req.Action)
+				if slot2 == nil {
+					return deny(code2, reason2)
+				}
+				ok, err = c.Confirm(ctx, ConfirmRequest{Actor: req.Actor, Action: req.Action, Risk: gr.risk, Summary: rc.Summary, SummaryEN: rc.SummaryEN, Risks: rc.Risks, RisksEN: rc.RisksEN, Targets: rc.Targets, TargetsTotal: rc.TargetsTotal, Digest: req.Digest, Stage: 2, Stages: 2})
+				slot2.release(ok, err)
+				if err != nil {
+					return deny("access.confirm_required", "无法获得操作员确认")
+				}
+				if !ok {
+					return deny("access.confirm_declined", "操作员在第二级确认里取消了高风险操作")
+				}
+				confirmLevels = 2
 			}
 		}
 		// 确认之后、判定审计与实际执行之前再判一次只读：确认框期间写模式到期（或被手动切回只读）不得被绕过。
@@ -434,6 +469,9 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 		}
 		if gr.risk == RiskHigh {
 			d["confirmed"] = true
+			if confirmLevels > 1 {
+				d["confirm_levels"] = confirmLevels
+			}
 			if coveredBy != "" {
 				d["covered_by"] = coveredBy
 			}

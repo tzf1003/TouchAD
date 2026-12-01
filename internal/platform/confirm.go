@@ -43,7 +43,7 @@ func (c NativeConfirmer) Confirm(ctx context.Context, req access.ConfirmRequest)
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Parent:             parent,
 		Type:               mygo.MessageWarning,
-		Title:              t.title,
+		Title:              titleFor(t.title, req),
 		Message:            sanitize(summaryFor(lang, req), 200),
 		Detail:             confirmDetail(req, lang),
 		Buttons:            []string{t.cancel, t.confirm},
@@ -55,6 +55,14 @@ func (c NativeConfirmer) Confirm(ctx context.Context, req access.ConfirmRequest)
 		return false, err
 	}
 	return res.Button == 1, nil
+}
+
+// titleFor 在两级确认里给标题加上「（第 n/m 级）」，让操作员知道还有下一级。
+func titleFor(base string, req access.ConfirmRequest) string {
+	if req.Stages > 1 {
+		return fmt.Sprintf("%s (%d/%d)", base, req.Stage, req.Stages)
+	}
+	return base
 }
 
 const (

@@ -31,7 +31,7 @@ TouchAD 是一个开源、现代化、面向**授权网络安全演练及企业�
 | 数据库 | SQLite（`modernc.org/sqlite`，纯 Go） | BSD-3 | 仓储接口抽象，预留 PostgreSQL（`jackc/pgx`，P5） |
 | LDAP | `go-ldap/ldap/v3` | MIT | 含 GSSAPI 客户端接口；能力边界见 §6.2 |
 | Kerberos | `jcmturner/gokrb5/v8` | Apache-2.0 | 密码/keytab 路径，全平台，自带 GSSAPI 发起方（mutual-required、tls-server-end-point 通道绑定、AP-REP 校验）；Windows 加域机的 SSPI 路径（当前登录用户、带 channel binding）已有协议层实现、未接入界面，见 §6.2 |
-| WinRM/PSRP | `masterzen/winrm` 起步；PSRP 方案由 P3 spike（#23）决定 | Apache-2.0 | 见 §6.3 |
+| WinRM/PSRP | `masterzen/winrm` 仅作 WinRS 命令层与参考实现；WinRM 传输层（NTLM/Kerberos 消息封装、TLS 固定、并发/取消）自有（#23 spike 结论）；PSRP 不做（已由负责人确认，2026-12-01，#23），见 §6.3 | Apache-2.0 | `docs/spikes/winrm-psrp.md` |
 | SSH | `golang.org/x/crypto/ssh` | BSD-3 | |
 | SMB | `hirochachacha/go-smb2` | BSD-2 | |
 | MCP | 官方 `modelcontextprotocol/go-sdk`（P6 复评 `mark3labs/mcp-go`） | MIT | |
@@ -54,7 +54,7 @@ MyGo 每个窗口可以显示 **web 页面**或**原生 UI（Go 的 `ui` 包，G
 
 代价与风险：
 
-- 依赖系统 WebView：Windows 10 需要 WebView2 Runtime（Windows 11 自带）。安装包如何处理缺失运行时是 Phase 1 的验证项（#12）。
+- 依赖系统 WebView：Windows 10 需要 WebView2 Runtime（Windows 11 自带）。缺失时的处理见 §12.4（启动前检测并原生提示、安装包结束时引导，#71）。
 - web 页面是「应用自己的页面」，MyGo 允许其调用全部绑定方法，因此必须遵守 §2.2 的信任边界约束。
 - 原生 `ui` 包启动更快、内存更小；若后续出现性能瓶颈（超大目录树/日志），可对单个窗口或面板改用 `ui` 包（MyGo 支持混用），不需要推倒重来。
 
@@ -334,6 +334,7 @@ type Dialer interface {
 - 「目录结构」识别：P1 记录全部命名上下文，并对默认命名上下文做一层 `one-level` 搜索列出顶层容器/OU（需已认证；失败不影响连接结论）；NetBIOS 名通过 Configuration 分区的 `CN=Partitions` 查询。完整目录树在 P2。
 - 全局编录（GC）：端口 3268（LDAP）/3269（LDAPS），`use_gc=true` 时默认端口切换；GC 为只读的林级部分副本，界面上标明。
 - 修改密码（P2，#18）：AD 只接受在加密连接上写 `unicodePwd`（值是带双引号的口令的 UTF-16LE 编码），不支持 RFC 3062 `PasswordModify` 扩展操作。因此重置/修改密码**只在 LDAPS/StartTLS 连接上允许**：`ldapx` 在非 TLS 连接上拒绝任何涉及 `unicodePwd` 的修改，Guard 同样拒绝并提示改用 LDAPS/StartTLS；即使该域开启了「允许明文绑定」也不例外。管理员重置用 `Replace`；用户改自己的密码用同一请求内的 `Delete`（旧值）+ `Add`（新值）。口令只以 `secret.Bytes` 传递，不进审计与日志。当前只认 TLS（LDAPS/StartTLS）为「加密连接」，不认 SASL sign/seal 封装，比 AD 的要求更严。
+- LDIF 导入写口令类属性（P2，#87）：负责人决定允许，但每条含口令类属性的记录一律高风险，**不并入**整批的那一次确认，而是经 `Guard` 的 `Request.Reconfirm` 追加两级原生确认（与改密同级：第一级整批与对象、属性名，第二级再确认「不可撤销」，确认框标题带「(n/m)」；任一级取消即拒绝，审计判定记 `confirm_levels=2`；确认框只列对象 DN 与属性名）。账号原带 `PASSWD_NOTREQD` 时导入重置口令不隐式改 `userAccountControl`，但确认框逐个列出这些账号并提示「该账号允许空口令，重置后仍保留此标志」，同一条提示写入审计。注意 #18 的单账号改密仍是单级确认，两级机制现只用于 LDIF 口令批次，是否推广由负责人另行决定。口令约束与上面一致且共用同一批函数：仅 LDAPS/StartTLS；`unicodePwd` 的值必须是 `encodeUnicodePwd` 接受的集合（带引号 UTF-16LE、非空、≤256 字符、无 NUL）；只能写在用户/计算机账号上；同一条记录不能同时设 `PASSWD_NOTREQD`（#79 同款：设了口令就不留「允许空口令」）；清除 `userPassword`（delete/空值替换）同样按口令属性处理。`supplementalCredentials`、`dBCSPwd`、`ntPwdHistory`、`lmPwdHistory`、`pek*`、`msDS-ManagedPassword`、`initialAuth*`/`trustAuth*`、`currentValue`/`priorValue`、`msDS-KeyCredentialLink`、`msTPM-OwnerInformation`、`msFVE-KeyPackage`、`msDS-ManagedPasswordId`/`PreviousId`、`msPKI-CredentialRoamingTokens` 等由目录派生或保管的材料（先按 AttrBase 规范化再比对，`;binary`/OID 写法同样认）不能直接写，预览即判无效。放行只发生在带批次授权的导入 context 内，通用属性编辑仍一律拒绝口令类属性。口令值不进预览、确认框、审计、日志与错误；解析出的值与请求副本在用后尽力清零（`secret.WipeString`，Go 的字符串不可变，解析器行缓冲与 go-ldap 的报文缓冲里的残留副本无法保证清除）。
 - 启用账户与 `PASSWD_NOTREQD`（P2，#18）：目录默认给 LDAP 新建的用户 `userAccountControl=546`（`ACCOUNTDISABLE | PASSWD_NOTREQD | NORMAL_ACCOUNT`），只清 `ACCOUNTDISABLE` 会得到可用空口令登录的启用账户。因此类型化的 `SetEnabled(true)` 对用户与计算机：`pwdLastSet` 为 0/缺失且带 `PASSWD_NOTREQD` 时拒绝（`directory.password_required`，提示先重置口令）；有口令时在同一次写入里清除 `PASSWD_NOTREQD`。`CreateUser` 设置口令后在同一次 UAC 写入里清除该位（并按需启用）；不设口令则保持禁用。通用属性编辑器把仍带 `PASSWD_NOTREQD` 的账户从禁用改为启用时，确认框的风险说明里会点出这一点。
 
 **服务器证书校验与证书固定（pin）。** 负责人已决定支持按证书指纹固定域控证书。已在 #60 实现（`internal/protocol/certpin` 提供 SPKI 计算与校验，`ldapx` 在 LDAPS/StartTLS 上套用，`service/domain` 提供 `PinCertificate`/`UnpinCertificate`）；此前只有「导入 CA」与「跳过校验」。
@@ -426,7 +427,8 @@ go-ldap v3 的能力边界（对照 v3 源码）：
 
 - `remote.Session` 统一接口：`Exec`（一次性命令/脚本，结构化结果）、`Shell`（交互式，对接 xterm.js）、`Upload/Download`。
 - WinRM：HTTP 5985 / HTTPS 5986；认证 Negotiate/Kerberos/NTLM、Basic（仅 HTTPS），**使用该设备原有的认证与权限**；一律以口令原文或票据交换认证，不接受哈希。
-- PSRP：交互式 PowerShell 与结构化对象输出。Go 生态没有成熟完整的 PSRP 库，P3-1（#23）先做 spike，在三个方案中取舍：接入现有开源实现；自研最小 PSRP 子集；不实现 PSRP，以 WinRS + `powershell -EncodedCommand` 输出 JSON 满足「执行与结构化查询」，交互式终端用 WinRS shell。进程/服务/事件日志等一律取回 JSON，不解析文本。
+- PSRP（#23 spike 结论，**已由负责人确认（2026-12-01，#23）**，详见 `docs/spikes/winrm-psrp.md`）：Phase 3/4 **不实现 PSRP**，以 WinRS + `powershell -EncodedCommand` 输出 JSON（`ConvertTo-Json`）满足「执行与结构化查询」；进程/服务/事件日志等一律取回 JSON，不解析文本。交互式终端走 OpenSSH（ConPTY）；WinRS 只提供无 PTY 的行式 shell，界面需如实标注。备选（未选，留作将来需要「运行空间/对象流」时的路径）：自研最小子集，以 `go-psrpcore`（MIT、sans-IO）为协议核心、复用自有传输层，粗估 +3~4 人周、#27/#29 各 +1 周（估算依据见 spike §1）。现有的 `smnsjas/go-psrp` 不采用：开箱不能编译、5985 上 NTLM 不封装、无 TLS 固定与内存 krb5 钩子。
+- WinRM 传输层自有（#27）：自有传输的理由（**不是「Kerberos 对真实 AD 不可用」**——普通域账号经 masterzen Kerberos 认证/执行/流式均通过）：① Kerberos 路径不解密被封装的 `OperationTimeout` Fault（HTTP 500），正常的 Receive 超时会杀掉命令；② 同一客户端的请求被互斥锁串行化，取消/stdin 要等当前长轮询（取消延迟≈`OperationTimeout`；影响控制消息延迟，不影响吞吐）；③ krb5 配置只能是文件路径；④ 没有 TLS/通道绑定扩展点，不能接 `kerb.Initiator`。另有一类账号失败：写死的 `AssumePreAuthentication(true)` 对 AES 盐非默认的账号（如内置 `Administrator`，盐 `WLDC1Administrator`）报 `KDC_ERR_PREAUTH_FAILED`（根因已在 winlab 查清，见 spike §3.2）。NTLM 封装用 `go-ntlmssp`，Kerberos 封装用 `gokrb5` + `kerb.Initiator`（GSS Wrap/Unwrap），HTTPS 复用 §6.1 的 `TLSOptions`/`certpin`；创建 shell 用宽松超时、Receive 用短超时（冷启动首次 WinRS 实测 13–26s，连接超时按 ≥60s 设计）。取消必须实际杀掉远端进程（用独立会话核对）。
 - SSH：`x/crypto/ssh`；主机密钥 TOFU + 指纹固定（存 `ssh_known_hosts`），变更时阻断并告警。
 - SMB：`go-smb2`，用于文件浏览/传输（含只读浏览 SYSVOL 中的 GPO 内容）；传输需操作员确认并审计。
 
@@ -610,11 +612,12 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 环境 | 覆盖 | 运行方式 | 限制 |
 |---|---|---|---|
 | Samba AD 容器（`deploy/samba-ad`，#11 #22） | LDAP/LDAPS/StartTLS/GC、Kerberos 绑定、目录读写、LDIF、信任/ACL/GPO 的 LDAP 元数据 | ubuntu runner，每个 PR（`-tags integration`） | 不是 Windows：无 WinRM/PSRP/事件日志/Windows 服务 |
-| CI Windows 本机（`windows-latest`，#23 起） | 在 job 内启用 WinRM 与 OpenSSH Server，对 `localhost` 做 WinRM/PSRP/SMB/进程/服务/事件日志/网络/磁盘的真实集成测试 | windows runner，每个 PR（`-tags winhost`）；公开仓库免费 | runner 不能重启，故不在其上建域控；不是域成员，覆盖不到 Kerberos、GPO、域账号授权 |
+| CI Windows 本机（`windows-latest`，#23 起；`winhost` job，`deploy/windows-ci/setup-winhost.ps1`） | 在 job 内启用 WinRM（HTTP 5985 + HTTPS 5986）与 OpenSSH Server、创建测试专用本地管理员，对 `localhost` 做 WinRM/SSH/SMB/进程/服务/事件日志/网络/磁盘的真实集成测试（已落地：WinRM NTLM 加密、HTTPS 固定、OpenSSH 主机密钥固定） | windows runner，每个 PR（`-tags winhost`）；公开仓库免费 | runner 不能重启，故不在其上建域控；不是域成员，覆盖不到 Kerberos、GPO、域账号授权 |
 | 本机 Windows 域实验环境（`deploy/windows-lab`，#51） | Windows Server Core 域控 + 1 台成员机：加域、Kerberos（到 LDAP 与 WinRM）、LDAP channel binding（#21）、GPO/SYSVOL、ACL，以及发布前的端到端场景（#48） | 开发者本机脚本一键搭建/销毁（QEMU/KVM + libvirt，已落地：`deploy/windows-lab/README.md`；重建约 30 分钟、还原快照约 40 秒、两台共 3.5 GB 内存），按需启停；`-tags winlab`，结果贴在 PR | 不进 CI；宿主内存紧（8 核 / 13 GB），两台虚拟机不常驻；评估版有期限 |
 
 - 本机实验环境使用微软官方免费评估版 ISO（Windows Server 180 天、Windows 11 Enterprise 90 天），由使用者自行获取；ISO、磁盘镜像、产品密钥不入库，到期用脚本重建。
 - 虚拟机只接入仅宿主可达的隔离网络；测试账号口令是公开的测试口令，只用于该环境。
+- 必须放 `winlab` 的用例（#23 清单，`docs/spikes/winrm-psrp.md` §7）：Kerberos/Negotiate WinRM 与 `CbtHardeningLevel=Strict`、域账号/组授权差异、GPO 对 WinRM/PowerShell 的影响、DC 专属接口、需重启或破坏性的用例、SMB 的 Kerberos 认证。
 - 用例归属原则：能在 CI Windows 本机验证的一律放 `winhost`（每个 PR 自动跑）；只有依赖域的用例才放 `winlab`，并在 PR 中贴出运行输出。`winlab` 用例没有运行就合并的，必须在 PR 里明说。
 
 ## 12. 构建、打包与发布
@@ -624,9 +627,33 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 - 构建：`bun run build`（`mygo build`）：Windows NSIS 安装包 + exe；macOS `.app` + `.dmg`。
 - CI（#12，`.github/workflows/ci.yml`，全程 `CGO_ENABLED=0`）三个 job：
   - 一致性检查（ubuntu）：`gofmt`、`go mod tidy` 无差异、`internal/archtest`（§3 的导入规则、`mygo` 导入面、禁用 `NTLMBind*`、前端禁用写法、CSP 基线）、`bun run generate` 后 `frontend/src/mygo.ts` 无差异。
-  - 构建与测试（`windows-latest`、`macos-latest`）：`go vet`、`go test`、前端 lint/typecheck/单测、`mygo build`；对构建产物检查 CSP 基线、用 `--selfcheck` 断言不是开发构建、断言安装包已生成（Windows `*-setup-*.exe`，macOS `.dmg`），并上传产物。
+  - 构建与测试（`windows-latest`、`macos-latest`）：`go vet`、`go test`、前端 lint/typecheck/单测、`mygo build`；对构建产物检查 CSP 基线、用 `--selfcheck` 断言不是开发构建、（Windows）用 `--webview-check` 断言有/无 WebView2 运行时的检测结果与退出码（§12.4）、断言安装包已生成（Windows `*-setup-*.exe`，macOS `.dmg`），并上传产物。
   - 集成测试（ubuntu）：启动 Samba AD 靶场，运行 `go test -tags integration`（§11.1）。
 - 签名/公证与自动更新（MyGo 支持签名更新）在 P6-6（#49）处理；此前产物为未签名构建（macOS 需手动放行，Windows 有 SmartScreen 提示）。
+
+### 12.4 Windows：缺少 WebView2 运行时（#71）
+
+问题：Windows 10 不一定带 WebView2 运行时（Windows 11 自带）。MyGo 的安装包不装它，缺失时创建首个窗口会 panic：进程以退出码 2 结束，GUI 子系统下用户什么也看不到（#12 的 Win10 22H2 实机复现）。
+
+做法（两层，都不引入 cgo；应用层不自己读注册表，直接用 MyGo 的判定）：
+
+1. **启动前检测 + 原生提示（定论性的一层）**：`App.WhenReady` 里、打开数据库等有副作用的动作**之前**，由 `internal/platform.StartupGuard.Check` 调 `mygo.WebViewAvailable()`（MyGo 自己创建窗口时用的同一套查找：Evergreen 注册表、固定版本目录与 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`，只读、不依赖窗口）。缺失则弹出系统原生消息框（不需要 WebView），按系统界面语言显示中文或英文，说明原因，给出在线引导程序链接 `https://go.microsoft.com/fwlink/p/?LinkId=2124703` 与离线安装页；按钮「打开下载页面 / 退出」，Esc 即退出；随后以**退出码 3**（`platform.ExitWebViewMissing`）结束，同时向 stderr 写一行诊断。运行时存在时没有任何额外动作。运行时文件在、但 MyGo 同步创建窗口失败（`mygo: cannot create window: …` 的 panic，如客户端库加载失败）时，`OpenMainWindowOrExit` 弹原生错误框，先 `a.Close()`（`App.Exit` 不触发 `OnWillQuit`，需自己收尾数据库）再以**退出码 4**（`ExitWindowFailed`）结束；只接这一种 panic，其它 panic（编程错误）原样抛出，不被误报成 WebView2 故障。退出码 2 仍专指 Go 运行时崩溃。
+
+检测的边界（如实记录）：
+- **不比较最低版本**：MyGo 的查找只看运行时是否存在；Evergreen 会自动更新，实际风险低。运行时过旧而缺少新接口时不会被识别。
+- **异步失败不覆盖**：运行时文件在、DLL 也能加载，但之后异步创建浏览器环境失败（浏览器进程起不来、被策略拦截）时，MyGo 只在回调里写日志，用户看到空白窗口，**不会走退出码 4**。这是已知缺口，由 #92 跟踪（连同最低版本检查与 `a.Start` 失败的原生提示）。
+- **安装器与应用的判定标准不同**：安装器读 Stable 通道 `Clients\{F3017226-…}` 的 `pv`（微软文档的检测方法）；应用经 MyGo 读 4 个通道 `ClientState` 记录的安装目录，并检查磁盘上的 `msedgewebview2.exe` 与客户端库。注册表里有残留登记、文件已被删除时，安装器认为「有」、应用认为「无」。应用启动时的检测是定论，安装器只是尽早告知，所以这个差异可以接受；不在 NSIS 里复刻磁盘检查，以免两套逻辑漂移。
+2. **安装包结束时引导（尽早告知，不拦截）**：`packaging/windows/installer.nsh`（经 `mygo.config.ts` 的 `windows.installerInclude`）在 `customInstall` 里读 EdgeUpdate 客户端键 `{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` 的 `pv`（HKLM 32/64 位视图与 HKCU），缺失时弹中英提示并可打开下载页；**不中止安装**；静默安装（`/S`）不弹窗、退出码不变，只在安装日志里记一行。
+
+为什么不在安装包里捆绑 Evergreen 引导程序（评估过，暂不采用）：
+- 引导程序是微软持续更新的在线下载器，没有稳定的固定哈希可钉；把二进制提交进仓库或构建时下载，都会让本地/CI 构建依赖外网与上游内容，并引入需要验签的供应链环节（只能靠 Authenticode）。
+- 权限模型不是障碍：按微软文档，在**非提权**进程里运行引导程序或离线安装包会按用户安装、无需管理员权限，提权运行则按机器安装。所以安装包里静默运行 `MicrosoftEdgeWebview2Setup.exe /silent /install` 在技术上可行且不用提权；这是留给 #49 的可选方案（联网时静默安装），不是不选它的理由。
+- 静默安装需要联网；隔离网络（运维工具常见）里引导程序同样失败，所以无论如何都需要上面的应用内提示作为兜底。Windows 11 与更新后的 Windows 10 已自带运行时，缺失是少数情况。
+- 因此：检测 + 引导 + 干净退出 已覆盖用户可见的问题；是否随安装包捆绑（Evergreen Standalone 离线包，约 170 MB，适合不能联网的客户）留到发布阶段（#49）按分发渠道决定。
+
+CI 的局限：Windows CI 的「无运行时」用 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` 指向空目录模拟，走的是固定版本目录分支，没有覆盖「注册表里查无」的分支，后者只由实机（w10）覆盖。
+
+验证：`internal/platform` 的单测（假依赖，所有平台）与 Windows 专属测试（真实 `mygo.WebViewAvailable`，用 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` 指向空目录/最小目录结构）；`internal/archtest` 检查 NSIS 脚本接线；CI 的 Windows 构建用发布产物跑 `--webview-check`（有运行时 → 0，空目录 → 3）；实机：`deploy/windows-lab` 的 `winlab.sh w10 up`（无运行时的 Win10 22H2）的截图与退出码见该 README。
 
 ## 13. 需求追踪表
 
@@ -649,7 +676,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 用户/计算机/组/OU 管理 | `service/directory`（`objects*.go`、`password.go`）、`ipc.ObjectService`、`frontend/src/pages/objects/` | 2 | #18 |
 | 属性查看与编辑 | `service/directory` | 2 | #16 #17 |
 | LDAP Filter 查询 | `service/directory` | 2 | #16 |
-| LDIF 导入导出 | `protocol/ldif`（解析/写出）、`service/directory`（`PreviewLDIF`/`ImportLDIF`/`ExportLDIF`，复用 #17 写服务）、`ipc.LdifService` | 2 | #19（已实现：默认试运行、整批高风险确认 + 逐条审计、失败即停并报告已执行/未执行、导出排除敏感属性；导入一律拒绝口令类属性、确认框列出全部高风险记录） |
+| LDIF 导入导出 | `protocol/ldif`（解析/写出）、`service/directory`（`PreviewLDIF`/`ImportLDIF`/`ExportLDIF`，复用 #17 写服务）、`ipc.LdifService` | 2 | #19（已实现：默认试运行、整批高风险确认 + 逐条审计、失败即停并报告已执行/未执行、导出排除敏感属性；口令类属性（#87）按高风险追加两级原生确认、仅加密连接，派生口令材料仍拒绝；确认框列出全部高风险记录） |
 | 信任关系、ACL 查看、GPO 查看 | `service/directory`（LDAP 元数据，#20 已实现，只读）；`protocol/secdesc`（安全描述符解析）；GPO 的 SYSVOL 内容经 `smbx`（未做） | 2；4（SYSVOL 内容） | #20 #32 |
 | 写操作权限检查 + 审计 | `access`、`audit` | 1（骨架）；2 | #6 #17 |
 | **资产台账** | | | |
@@ -751,7 +778,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 项 | 说明 | 处理 / 需要的决定 |
 |---|---|---|
 | Windows 域用例不在 CI 里 | 方案已定（§11.2）：非域用例在 CI `windows-latest` 本机每个 PR 跑；域用例只能在本机实验环境（#51）手动跑，存在漏跑与评估版到期的风险 | PR 必须贴 `winlab` 输出或明说未跑；每个 Phase 收口（#35 #48）在本机实验环境全量跑一遍；到期用脚本重建 |
-| PSRP 方案 | Go 生态缺乏成熟完整的 PSRP 库 | #23 spike 后给出三选一建议（§6.3），**需负责人确认**是否必须实现完整 PSRP |
+| PSRP 方案 | Go 生态缺乏成熟完整的 PSRP 库（`go-psrp` 单维护者、无 tag、不满足传输安全约定） | **已由负责人确认（2026-12-01，#23）**方案③：WinRS + JSON，终端走 OpenSSH（§6.3），传输层自有、可后续接 `go-psrpcore` |
 | Kerberos 的 channel binding 与明文 389 | #21 已实现 gokrb5 路径的 tls-server-end-point 通道绑定与 AP-REP 校验、SSPI 协议层；明文 389 的 SASL 签名/封装**不做**（§6.2）；Windows 实机结果待验证 | Kerberos 限定 TLS，明文默认拒绝；通道绑定取不到即失败、不回退；待决项见下 |
 | 证书固定：首次信任与轮换 | 首次固定是 TOFU，取指纹的那次握手可能已被截获；域控换密钥后，已固定的连接全部失败，操作员可能不核对就直接替换 pin | 原生确认框要求把指纹与域控上看到的带外核对；诊断并排显示新旧指纹；设置与替换都是高风险动作并写审计（记录指纹，可事后复核）；同密钥换发不受影响；到期前 30 天提示；支持备用 pin（§6.1，#60） |
 | 没有证书的域控 | 不提供 LDAPS/StartTLS，只能走明文 389 | 默认拒绝；需显式开启「允许明文绑定」（高风险，§6.2）；#21 结论：不做签名/封装，诊断引导签发证书 |
@@ -765,5 +792,5 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 代码签名/公证证书 | 未签名产物在 macOS/Windows 有系统拦截提示，macOS 钥匙串会重复询问 | **需负责人提供**证书（Apple Developer ID、Windows 代码签名），#49 |
 | Windows/macOS 实机验证 | 开发环境是 Linux；窗口、钥匙串、安装包行为靠 CI 产物验证 | 需负责人在实机抽检各 Phase 产物 |
 | MyGo 版本年轻（v0.x） | API 可能变动 | 固定版本；升级单独 PR；`mygo` 导入面收敛在三个包（§3） |
-| WebView2 运行时（Win10） | 缺少运行时则无法显示页面。MyGo 的 NSIS 安装包不引导安装 WebView2，缺失时首个窗口启动报「Microsoft Edge WebView2 Runtime is not installed」；CI 的 `windows-latest` 预装了运行时，无法复现 | 需要在没有运行时的 Win10 实机上记录行为，再决定是否在安装包或首次启动时引导安装（#12，发布前在 #49 收口） |
+| WebView2 运行时（Win10） | 缺少运行时则无法显示页面。MyGo 的 NSIS 安装包不引导安装 WebView2，缺失时首个窗口启动报「Microsoft Edge WebView2 Runtime is not installed」；CI 的 `windows-latest` 预装了运行时，无法复现 | 已处理（#71，§12.4）：启动前检测并原生提示、退出码 3，安装包结束时引导；是否捆绑离线运行时留到 #49 |
 | 本机审计防篡改 | 本机管理员可改库 | 哈希链仅可检测；P5 支持外发（#42） |
