@@ -31,7 +31,7 @@ TouchAD 是一个开源、现代化、面向**授权网络安全演练及企业�
 | 数据库 | SQLite（`modernc.org/sqlite`，纯 Go） | BSD-3 | 仓储接口抽象，预留 PostgreSQL（`jackc/pgx`，P5） |
 | LDAP | `go-ldap/ldap/v3` | MIT | 含 GSSAPI 客户端接口；能力边界见 §6.2 |
 | Kerberos | `jcmturner/gokrb5/v8` | Apache-2.0 | 密码/keytab 路径，全平台，自带 GSSAPI 发起方（mutual-required、tls-server-end-point 通道绑定、AP-REP 校验）；Windows 加域机的 SSPI 路径（当前登录用户、带 channel binding）已有协议层实现、未接入界面，见 §6.2 |
-| WinRM/PSRP | `masterzen/winrm` 起步；PSRP 方案由 P3 spike（#23）决定 | Apache-2.0 | 见 §6.3 |
+| WinRM/PSRP | `masterzen/winrm` 仅作 WinRS 命令层与参考实现；WinRM 传输层（NTLM/Kerberos 消息封装、TLS 固定、并发/取消）自有（#23 spike 结论）；PSRP 不做（已由负责人确认，2026-12-01，#23），见 §6.3 | Apache-2.0 | `docs/spikes/winrm-psrp.md` |
 | SSH | `golang.org/x/crypto/ssh` | BSD-3 | |
 | SMB | `hirochachacha/go-smb2` | BSD-2 | |
 | MCP | 官方 `modelcontextprotocol/go-sdk`（P6 复评 `mark3labs/mcp-go`） | MIT | |
@@ -424,7 +424,8 @@ go-ldap v3 的能力边界（对照 v3 源码）：
 
 - `remote.Session` 统一接口：`Exec`（一次性命令/脚本，结构化结果）、`Shell`（交互式，对接 xterm.js）、`Upload/Download`。
 - WinRM：HTTP 5985 / HTTPS 5986；认证 Negotiate/Kerberos/NTLM、Basic（仅 HTTPS），**使用该设备原有的认证与权限**；一律以口令原文或票据交换认证，不接受哈希。
-- PSRP：交互式 PowerShell 与结构化对象输出。Go 生态没有成熟完整的 PSRP 库，P3-1（#23）先做 spike，在三个方案中取舍：接入现有开源实现；自研最小 PSRP 子集；不实现 PSRP，以 WinRS + `powershell -EncodedCommand` 输出 JSON 满足「执行与结构化查询」，交互式终端用 WinRS shell。进程/服务/事件日志等一律取回 JSON，不解析文本。
+- PSRP（#23 spike 结论，**已由负责人确认（2026-12-01，#23）**，详见 `docs/spikes/winrm-psrp.md`）：Phase 3/4 **不实现 PSRP**，以 WinRS + `powershell -EncodedCommand` 输出 JSON（`ConvertTo-Json`）满足「执行与结构化查询」；进程/服务/事件日志等一律取回 JSON，不解析文本。交互式终端走 OpenSSH（ConPTY）；WinRS 只提供无 PTY 的行式 shell，界面需如实标注。备选（未选，留作将来需要「运行空间/对象流」时的路径）：自研最小子集，以 `go-psrpcore`（MIT、sans-IO）为协议核心、复用自有传输层，粗估 +3~4 人周、#27/#29 各 +1 周（估算依据见 spike §1）。现有的 `smnsjas/go-psrp` 不采用：开箱不能编译、5985 上 NTLM 不封装、无 TLS 固定与内存 krb5 钩子。
+- WinRM 传输层自有（#27）：自有传输的理由（**不是「Kerberos 对真实 AD 不可用」**——普通域账号经 masterzen Kerberos 认证/执行/流式均通过）：① Kerberos 路径不解密被封装的 `OperationTimeout` Fault（HTTP 500），正常的 Receive 超时会杀掉命令；② 同一客户端的请求被互斥锁串行化，取消/stdin 要等当前长轮询（取消延迟≈`OperationTimeout`；影响控制消息延迟，不影响吞吐）；③ krb5 配置只能是文件路径；④ 没有 TLS/通道绑定扩展点，不能接 `kerb.Initiator`。另有一类账号失败：写死的 `AssumePreAuthentication(true)` 对 AES 盐非默认的账号（如内置 `Administrator`，盐 `WLDC1Administrator`）报 `KDC_ERR_PREAUTH_FAILED`（根因已在 winlab 查清，见 spike §3.2）。NTLM 封装用 `go-ntlmssp`，Kerberos 封装用 `gokrb5` + `kerb.Initiator`（GSS Wrap/Unwrap），HTTPS 复用 §6.1 的 `TLSOptions`/`certpin`；创建 shell 用宽松超时、Receive 用短超时（冷启动首次 WinRS 实测 13–26s，连接超时按 ≥60s 设计）。取消必须实际杀掉远端进程（用独立会话核对）。
 - SSH：`x/crypto/ssh`；主机密钥 TOFU + 指纹固定（存 `ssh_known_hosts`），变更时阻断并告警。
 - SMB：`go-smb2`，用于文件浏览/传输（含只读浏览 SYSVOL 中的 GPO 内容）；传输需操作员确认并审计。
 
@@ -608,11 +609,12 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 环境 | 覆盖 | 运行方式 | 限制 |
 |---|---|---|---|
 | Samba AD 容器（`deploy/samba-ad`，#11 #22） | LDAP/LDAPS/StartTLS/GC、Kerberos 绑定、目录读写、LDIF、信任/ACL/GPO 的 LDAP 元数据 | ubuntu runner，每个 PR（`-tags integration`） | 不是 Windows：无 WinRM/PSRP/事件日志/Windows 服务 |
-| CI Windows 本机（`windows-latest`，#23 起） | 在 job 内启用 WinRM 与 OpenSSH Server，对 `localhost` 做 WinRM/PSRP/SMB/进程/服务/事件日志/网络/磁盘的真实集成测试 | windows runner，每个 PR（`-tags winhost`）；公开仓库免费 | runner 不能重启，故不在其上建域控；不是域成员，覆盖不到 Kerberos、GPO、域账号授权 |
+| CI Windows 本机（`windows-latest`，#23 起；`winhost` job，`deploy/windows-ci/setup-winhost.ps1`） | 在 job 内启用 WinRM（HTTP 5985 + HTTPS 5986）与 OpenSSH Server、创建测试专用本地管理员，对 `localhost` 做 WinRM/SSH/SMB/进程/服务/事件日志/网络/磁盘的真实集成测试（已落地：WinRM NTLM 加密、HTTPS 固定、OpenSSH 主机密钥固定） | windows runner，每个 PR（`-tags winhost`）；公开仓库免费 | runner 不能重启，故不在其上建域控；不是域成员，覆盖不到 Kerberos、GPO、域账号授权 |
 | 本机 Windows 域实验环境（`deploy/windows-lab`，#51） | Windows Server Core 域控 + 1 台成员机：加域、Kerberos（到 LDAP 与 WinRM）、LDAP channel binding（#21）、GPO/SYSVOL、ACL，以及发布前的端到端场景（#48） | 开发者本机脚本一键搭建/销毁（QEMU/KVM + libvirt，已落地：`deploy/windows-lab/README.md`；重建约 30 分钟、还原快照约 40 秒、两台共 3.5 GB 内存），按需启停；`-tags winlab`，结果贴在 PR | 不进 CI；宿主内存紧（8 核 / 13 GB），两台虚拟机不常驻；评估版有期限 |
 
 - 本机实验环境使用微软官方免费评估版 ISO（Windows Server 180 天、Windows 11 Enterprise 90 天），由使用者自行获取；ISO、磁盘镜像、产品密钥不入库，到期用脚本重建。
 - 虚拟机只接入仅宿主可达的隔离网络；测试账号口令是公开的测试口令，只用于该环境。
+- 必须放 `winlab` 的用例（#23 清单，`docs/spikes/winrm-psrp.md` §7）：Kerberos/Negotiate WinRM 与 `CbtHardeningLevel=Strict`、域账号/组授权差异、GPO 对 WinRM/PowerShell 的影响、DC 专属接口、需重启或破坏性的用例、SMB 的 Kerberos 认证。
 - 用例归属原则：能在 CI Windows 本机验证的一律放 `winhost`（每个 PR 自动跑）；只有依赖域的用例才放 `winlab`，并在 PR 中贴出运行输出。`winlab` 用例没有运行就合并的，必须在 PR 里明说。
 
 ## 12. 构建、打包与发布
@@ -773,7 +775,7 @@ CI 的局限：Windows CI 的「无运行时」用 `WEBVIEW2_BROWSER_EXECUTABLE_
 | 项 | 说明 | 处理 / 需要的决定 |
 |---|---|---|
 | Windows 域用例不在 CI 里 | 方案已定（§11.2）：非域用例在 CI `windows-latest` 本机每个 PR 跑；域用例只能在本机实验环境（#51）手动跑，存在漏跑与评估版到期的风险 | PR 必须贴 `winlab` 输出或明说未跑；每个 Phase 收口（#35 #48）在本机实验环境全量跑一遍；到期用脚本重建 |
-| PSRP 方案 | Go 生态缺乏成熟完整的 PSRP 库 | #23 spike 后给出三选一建议（§6.3），**需负责人确认**是否必须实现完整 PSRP |
+| PSRP 方案 | Go 生态缺乏成熟完整的 PSRP 库（`go-psrp` 单维护者、无 tag、不满足传输安全约定） | **已由负责人确认（2026-12-01，#23）**方案③：WinRS + JSON，终端走 OpenSSH（§6.3），传输层自有、可后续接 `go-psrpcore` |
 | Kerberos 的 channel binding 与明文 389 | #21 已实现 gokrb5 路径的 tls-server-end-point 通道绑定与 AP-REP 校验、SSPI 协议层；明文 389 的 SASL 签名/封装**不做**（§6.2）；Windows 实机结果待验证 | Kerberos 限定 TLS，明文默认拒绝；通道绑定取不到即失败、不回退；待决项见下 |
 | 证书固定：首次信任与轮换 | 首次固定是 TOFU，取指纹的那次握手可能已被截获；域控换密钥后，已固定的连接全部失败，操作员可能不核对就直接替换 pin | 原生确认框要求把指纹与域控上看到的带外核对；诊断并排显示新旧指纹；设置与替换都是高风险动作并写审计（记录指纹，可事后复核）；同密钥换发不受影响；到期前 30 天提示；支持备用 pin（§6.1，#60） |
 | 没有证书的域控 | 不提供 LDAPS/StartTLS，只能走明文 389 | 默认拒绝；需显式开启「允许明文绑定」（高风险，§6.2）；#21 结论：不做签名/封装，诊断引导签发证书 |
