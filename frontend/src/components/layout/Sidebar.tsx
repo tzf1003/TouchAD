@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 export function Sidebar() {
   const { t } = useI18n();
   return (
-    <nav aria-label={t("nav.aria")} className="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-sidebar-border bg-sidebar p-2 text-sidebar-foreground">
+    <nav aria-label={t("nav.aria")} className="flex w-(--sidebar-width) shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-sidebar-border bg-sidebar p-2 text-sidebar-foreground">
       <div className="px-2 py-2 text-base font-semibold tracking-tight">{t("app.name")}</div>
       {NAV_ITEMS.map(({ path, labelKey, icon: Icon }) => (
         <NavLink
