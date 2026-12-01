@@ -54,7 +54,7 @@ MyGo 每个窗口可以显示 **web 页面**或**原生 UI（Go 的 `ui` 包，G
 
 代价与风险：
 
-- 依赖系统 WebView：Windows 10 需要 WebView2 Runtime（Windows 11 自带）。安装包如何处理缺失运行时是 Phase 1 的验证项（#12）。
+- 依赖系统 WebView：Windows 10 需要 WebView2 Runtime（Windows 11 自带）。缺失时的处理见 §12.4（启动前检测并原生提示、安装包结束时引导，#71）。
 - web 页面是「应用自己的页面」，MyGo 允许其调用全部绑定方法，因此必须遵守 §2.2 的信任边界约束。
 - 原生 `ui` 包启动更快、内存更小；若后续出现性能瓶颈（超大目录树/日志），可对单个窗口或面板改用 `ui` 包（MyGo 支持混用），不需要推倒重来。
 
@@ -621,9 +621,33 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 - 构建：`bun run build`（`mygo build`）：Windows NSIS 安装包 + exe；macOS `.app` + `.dmg`。
 - CI（#12，`.github/workflows/ci.yml`，全程 `CGO_ENABLED=0`）三个 job：
   - 一致性检查（ubuntu）：`gofmt`、`go mod tidy` 无差异、`internal/archtest`（§3 的导入规则、`mygo` 导入面、禁用 `NTLMBind*`、前端禁用写法、CSP 基线）、`bun run generate` 后 `frontend/src/mygo.ts` 无差异。
-  - 构建与测试（`windows-latest`、`macos-latest`）：`go vet`、`go test`、前端 lint/typecheck/单测、`mygo build`；对构建产物检查 CSP 基线、用 `--selfcheck` 断言不是开发构建、断言安装包已生成（Windows `*-setup-*.exe`，macOS `.dmg`），并上传产物。
+  - 构建与测试（`windows-latest`、`macos-latest`）：`go vet`、`go test`、前端 lint/typecheck/单测、`mygo build`；对构建产物检查 CSP 基线、用 `--selfcheck` 断言不是开发构建、（Windows）用 `--webview-check` 断言有/无 WebView2 运行时的检测结果与退出码（§12.4）、断言安装包已生成（Windows `*-setup-*.exe`，macOS `.dmg`），并上传产物。
   - 集成测试（ubuntu）：启动 Samba AD 靶场，运行 `go test -tags integration`（§11.1）。
 - 签名/公证与自动更新（MyGo 支持签名更新）在 P6-6（#49）处理；此前产物为未签名构建（macOS 需手动放行，Windows 有 SmartScreen 提示）。
+
+### 12.4 Windows：缺少 WebView2 运行时（#71）
+
+问题：Windows 10 不一定带 WebView2 运行时（Windows 11 自带）。MyGo 的安装包不装它，缺失时创建首个窗口会 panic：进程以退出码 2 结束，GUI 子系统下用户什么也看不到（#12 的 Win10 22H2 实机复现）。
+
+做法（两层，都不引入 cgo；应用层不自己读注册表，直接用 MyGo 的判定）：
+
+1. **启动前检测 + 原生提示（定论性的一层）**：`App.WhenReady` 里、打开数据库等有副作用的动作**之前**，由 `internal/platform.StartupGuard.Check` 调 `mygo.WebViewAvailable()`（MyGo 自己创建窗口时用的同一套查找：Evergreen 注册表、固定版本目录与 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`，只读、不依赖窗口）。缺失则弹出系统原生消息框（不需要 WebView），按系统界面语言显示中文或英文，说明原因，给出在线引导程序链接 `https://go.microsoft.com/fwlink/p/?LinkId=2124703` 与离线安装页；按钮「打开下载页面 / 退出」，Esc 即退出；随后以**退出码 3**（`platform.ExitWebViewMissing`）结束，同时向 stderr 写一行诊断。运行时存在时没有任何额外动作。运行时文件在、但 MyGo 同步创建窗口失败（`mygo: cannot create window: …` 的 panic，如客户端库加载失败）时，`OpenMainWindowOrExit` 弹原生错误框，先 `a.Close()`（`App.Exit` 不触发 `OnWillQuit`，需自己收尾数据库）再以**退出码 4**（`ExitWindowFailed`）结束；只接这一种 panic，其它 panic（编程错误）原样抛出，不被误报成 WebView2 故障。退出码 2 仍专指 Go 运行时崩溃。
+
+检测的边界（如实记录）：
+- **不比较最低版本**：MyGo 的查找只看运行时是否存在；Evergreen 会自动更新，实际风险低。运行时过旧而缺少新接口时不会被识别。
+- **异步失败不覆盖**：运行时文件在、DLL 也能加载，但之后异步创建浏览器环境失败（浏览器进程起不来、被策略拦截）时，MyGo 只在回调里写日志，用户看到空白窗口，**不会走退出码 4**。这是已知缺口，由 #92 跟踪（连同最低版本检查与 `a.Start` 失败的原生提示）。
+- **安装器与应用的判定标准不同**：安装器读 Stable 通道 `Clients\{F3017226-…}` 的 `pv`（微软文档的检测方法）；应用经 MyGo 读 4 个通道 `ClientState` 记录的安装目录，并检查磁盘上的 `msedgewebview2.exe` 与客户端库。注册表里有残留登记、文件已被删除时，安装器认为「有」、应用认为「无」。应用启动时的检测是定论，安装器只是尽早告知，所以这个差异可以接受；不在 NSIS 里复刻磁盘检查，以免两套逻辑漂移。
+2. **安装包结束时引导（尽早告知，不拦截）**：`packaging/windows/installer.nsh`（经 `mygo.config.ts` 的 `windows.installerInclude`）在 `customInstall` 里读 EdgeUpdate 客户端键 `{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` 的 `pv`（HKLM 32/64 位视图与 HKCU），缺失时弹中英提示并可打开下载页；**不中止安装**；静默安装（`/S`）不弹窗、退出码不变，只在安装日志里记一行。
+
+为什么不在安装包里捆绑 Evergreen 引导程序（评估过，暂不采用）：
+- 引导程序是微软持续更新的在线下载器，没有稳定的固定哈希可钉；把二进制提交进仓库或构建时下载，都会让本地/CI 构建依赖外网与上游内容，并引入需要验签的供应链环节（只能靠 Authenticode）。
+- 权限模型不是障碍：按微软文档，在**非提权**进程里运行引导程序或离线安装包会按用户安装、无需管理员权限，提权运行则按机器安装。所以安装包里静默运行 `MicrosoftEdgeWebview2Setup.exe /silent /install` 在技术上可行且不用提权；这是留给 #49 的可选方案（联网时静默安装），不是不选它的理由。
+- 静默安装需要联网；隔离网络（运维工具常见）里引导程序同样失败，所以无论如何都需要上面的应用内提示作为兜底。Windows 11 与更新后的 Windows 10 已自带运行时，缺失是少数情况。
+- 因此：检测 + 引导 + 干净退出 已覆盖用户可见的问题；是否随安装包捆绑（Evergreen Standalone 离线包，约 170 MB，适合不能联网的客户）留到发布阶段（#49）按分发渠道决定。
+
+CI 的局限：Windows CI 的「无运行时」用 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` 指向空目录模拟，走的是固定版本目录分支，没有覆盖「注册表里查无」的分支，后者只由实机（w10）覆盖。
+
+验证：`internal/platform` 的单测（假依赖，所有平台）与 Windows 专属测试（真实 `mygo.WebViewAvailable`，用 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` 指向空目录/最小目录结构）；`internal/archtest` 检查 NSIS 脚本接线；CI 的 Windows 构建用发布产物跑 `--webview-check`（有运行时 → 0，空目录 → 3）；实机：`deploy/windows-lab` 的 `winlab.sh w10 up`（无运行时的 Win10 22H2）的截图与退出码见该 README。
 
 ## 13. 需求追踪表
 
@@ -762,5 +786,5 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 代码签名/公证证书 | 未签名产物在 macOS/Windows 有系统拦截提示，macOS 钥匙串会重复询问 | **需负责人提供**证书（Apple Developer ID、Windows 代码签名），#49 |
 | Windows/macOS 实机验证 | 开发环境是 Linux；窗口、钥匙串、安装包行为靠 CI 产物验证 | 需负责人在实机抽检各 Phase 产物 |
 | MyGo 版本年轻（v0.x） | API 可能变动 | 固定版本；升级单独 PR；`mygo` 导入面收敛在三个包（§3） |
-| WebView2 运行时（Win10） | 缺少运行时则无法显示页面。MyGo 的 NSIS 安装包不引导安装 WebView2，缺失时首个窗口启动报「Microsoft Edge WebView2 Runtime is not installed」；CI 的 `windows-latest` 预装了运行时，无法复现 | 需要在没有运行时的 Win10 实机上记录行为，再决定是否在安装包或首次启动时引导安装（#12，发布前在 #49 收口） |
+| WebView2 运行时（Win10） | 缺少运行时则无法显示页面。MyGo 的 NSIS 安装包不引导安装 WebView2，缺失时首个窗口启动报「Microsoft Edge WebView2 Runtime is not installed」；CI 的 `windows-latest` 预装了运行时，无法复现 | 已处理（#71，§12.4）：启动前检测并原生提示、退出码 3，安装包结束时引导；是否捆绑离线运行时留到 #49 |
 | 本机审计防篡改 | 本机管理员可改库 | 哈希链仅可检测；P5 支持外发（#42） |
