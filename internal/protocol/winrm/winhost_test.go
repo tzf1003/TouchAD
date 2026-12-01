@@ -134,10 +134,11 @@ func TestWinHostOpenSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &ssh.ClientConfig{
-		User:            e.user,
-		Auth:            []ssh.AuthMethod{ssh.Password(e.pass)},
-		HostKeyCallback: ssh.FixedHostKey(hostKey),
-		Timeout:         30 * time.Second,
+		User:              e.user,
+		Auth:              []ssh.AuthMethod{ssh.Password(e.pass)},
+		HostKeyCallback:   ssh.FixedHostKey(hostKey),
+		HostKeyAlgorithms: []string{hostKey.Type()}, // 钉住哪把主机密钥就只协商这把的算法（否则服务器可能回 RSA 而校验不上）
+		Timeout:           30 * time.Second,
 	}
 	cl, err := ssh.Dial("tcp", "127.0.0.1:22", cfg)
 	if err != nil {

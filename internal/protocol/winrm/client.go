@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -115,6 +116,12 @@ func cleanErr(err error) error {
 		return nil
 	}
 	msg := err.Error()
+	var ece *mwinrm.ExecuteCommandError
+	if errors.As(err, &ece) {
+		if f := faultText(ece.Body); f != "" {
+			msg += ": " + f
+		}
+	}
 	var b strings.Builder
 	for _, r := range msg {
 		if b.Len() >= 300 {
@@ -197,4 +204,14 @@ func writeKrb5Conf(realm string, kdcs []string) (string, error) {
 		return "", err
 	}
 	return f.Name(), nil
+}
+
+var faultRE = regexp.MustCompile(`<(?:[A-Za-z0-9]+:)?(?:Text|Message|WSManFault)\b[^>]*>([^<]{1,400})<`)
+
+// faultText 从 WS-Man SOAP Fault 里取出人能读的原因（Text/Message 节点），取不到返回空。
+func faultText(body string) string {
+	if m := faultRE.FindStringSubmatch(body); m != nil {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
 }
