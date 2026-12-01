@@ -7,12 +7,15 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Azure/go-ntlmssp"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
@@ -143,9 +146,62 @@ func TestWinHostWinRMHTTPSUntrustedRejected(t *testing.T) {
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err = c.Run(ctx, "whoami", nil, nil); err == nil {
+	_, err = c.Run(ctx, "whoami", nil, nil)
+	if err == nil {
 		t.Fatal("未信任的自签证书应被拒绝")
 	}
+	// 必须是证书链校验失败，而不是别的错误（超时、认证失败……）碰巧也让用例通过。
+	var ua x509.UnknownAuthorityError
+	if !errors.As(err, &ua) && !strings.Contains(err.Error(), "unknown authority") {
+		t.Fatalf("应因未知签发机构被拒绝，实际: %v", err)
+	}
+}
+
+// 明文通道上的凭据与消息必须被拒：服务端 AllowUnencrypted=false 时，HTTP 5985 上不加密的 Basic 请求拿不到 200，
+// 同时客户端 Validate 也拒绝 HTTP 上的 Basic（target_test.go）。两层都在，才算"不会把口令明文发出去"。
+func TestWinHostWinRMRejectsUnencryptedBasicOverHTTP(t *testing.T) {
+	e := winhostEnv(t)
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:5985/wsman", strings.NewReader("<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\"/>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SetBasicAuth(e.user, e.pass)
+	req.Header.Set("Content-Type", "application/soap+xml;charset=UTF-8")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	resp, err := http.DefaultClient.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("服务端接受了 HTTP 上不加密的 Basic 请求（AllowUnencrypted 应为 false）: %s", resp.Status)
+	}
+	t.Logf("HTTP 明文 Basic 被拒: %s", resp.Status)
+}
+
+// NTLM 但不做消息级加密（AllowUnencrypted=false）→ 服务端拒绝；我们的 Client 始终开加密，所以这里用裸 http。
+func TestWinHostWinRMRejectsUnencryptedNTLMOverHTTP(t *testing.T) {
+	e := winhostEnv(t)
+	hc := &http.Client{Transport: ntlmssp.Negotiator{RoundTripper: &http.Transport{}}}
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:5985/wsman", strings.NewReader("<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\"/>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SetBasicAuth(`.\`+e.user, e.pass) // Negotiator 取 Basic 凭据做 NTLM
+	req.Header.Set("Content-Type", "application/soap+xml;charset=UTF-8")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	resp, err := hc.Do(req.WithContext(ctx))
+	if err != nil {
+		t.Logf("明文 NTLM 请求在传输层被拒: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("服务端接受了未加密的 NTLM 消息: %s", resp.Status)
+	}
+	t.Logf("明文 NTLM 被拒: %s", resp.Status)
 }
 
 // OpenSSH：口令认证 + 主机密钥固定（sshd 的 ed25519 公钥），执行命令并取到输出与退出码。

@@ -79,3 +79,15 @@ type errString string
 func (e errString) Error() string { return string(e) }
 
 func isWindows() bool { return os.PathSeparator == '\\' }
+
+// 明文通道上不允许 Basic（口令会以明文发出）；Kerberos 目标要求 FQDN 与 KDC。
+func TestValidateRejectsBasicOverHTTP(t *testing.T) {
+	tg := Target{Host: "h.example.test", Auth: AuthBasic, Username: "u", Password: secret.FromString("p")}
+	if err := tg.Validate(); err == nil || !strings.Contains(err.Error(), "only allowed over HTTPS") {
+		t.Fatalf("HTTP 上的 Basic 应被拒绝: %v", err)
+	}
+	tg.HTTPS = true
+	if err := tg.Validate(); err != nil {
+		t.Fatalf("HTTPS 上的 Basic 应允许: %v", err)
+	}
+}

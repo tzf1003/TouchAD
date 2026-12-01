@@ -212,5 +212,14 @@ func suiteConcurrent(t *testing.T, tg Target) {
 		}()
 	}
 	wg.Wait()
-	t.Logf("2 concurrent 3s commands on ONE client took %s", time.Since(start).Round(time.Millisecond))
+	total := time.Since(start)
+	t.Logf("2 concurrent 3s commands on ONE client took %s", total.Round(time.Millisecond))
+	// 两条各 3s 的命令：串行 ≥6s，并行（重叠）远小于 6s。底层传输串行化的是单次 HTTP 往返，不是整条命令，
+	// 所以应当重叠；阈值留余量给 shell 创建抖动（首次 18–26s 的冷启动由 warmUp 吸收）。
+	if total < 3*time.Second {
+		t.Fatalf("两条 3s 命令只用了 %s，命令没真正执行", total)
+	}
+	if total > 5500*time.Millisecond {
+		t.Fatalf("两条 3s 命令用了 %s，没有重叠（疑似被整体串行化）", total)
+	}
 }

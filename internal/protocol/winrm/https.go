@@ -24,9 +24,11 @@ import (
 type httpsTransporter struct {
 	t      Target
 	client *http.Client
+	base   context.Context // Client.Close 时取消：winrm.Transporter.Post 没有 ctx 参数，在途请求靠它中止
 }
 
-func newHTTPSTransporter(t Target) (*httpsTransporter, error) {
+// newHTTPSTransporter：base 取消后所有在途 Post 立刻返回（Transporter 接口不带 ctx，单次调用的取消走 WinRS Signal，见 Client.Run）。
+func newHTTPSTransporter(base context.Context, t Target) (*httpsTransporter, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: t.Host}
 	if t.TLS.SkipVerify {
 		cfg.InsecureSkipVerify = true //nolint:gosec // 调用方显式选择且已过 Guard/原生确认；有 pin 时 certpin.Apply 会覆盖
@@ -64,7 +66,7 @@ func newHTTPSTransporter(t Target) (*httpsTransporter, error) {
 	if t.Auth == AuthNTLM {
 		rt = ntlmssp.Negotiator{RoundTripper: tr}
 	}
-	return &httpsTransporter{t: t, client: &http.Client{Transport: rt}}, nil
+	return &httpsTransporter{t: t, client: &http.Client{Transport: rt}, base: base}, nil
 }
 
 // Transport 实现 winrm.Transporter：无需再配置（TLS 已在构造时定好）。
@@ -74,7 +76,7 @@ func (h *httpsTransporter) Transport(*mwinrm.Endpoint) error { return nil }
 func (h *httpsTransporter) Post(c *mwinrm.Client, msg *soap.SoapMessage) (string, error) {
 	host := h.t.Host
 	url := "https://" + net.JoinHostPort(host, fmt.Sprint(h.t.port())) + "/wsman"
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, url, strings.NewReader(msg.String()))
+	req, err := http.NewRequestWithContext(h.base, http.MethodPost, url, strings.NewReader(msg.String()))
 	if err != nil {
 		return "", err
 	}

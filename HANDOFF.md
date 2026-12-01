@@ -45,7 +45,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 
 ## 需要负责人决定（详见 ARCHITECTURE §14、ROADMAP 末尾）
 
-- PSRP 是否必须完整实现——#23 spike 已给出推荐（方案③：Phase 3/4 不做 PSRP，WinRS + JSON，终端走 OpenSSH；见 `docs/spikes/winrm-psrp.md`），待确认。
+- PSRP：**已由负责人确认（2026-12-01，#23）**方案③——Phase 3/4 不做 PSRP，WinRS + JSON，终端走 OpenSSH；见 `docs/spikes/winrm-psrp.md`。（本条合并后可清理。）
 - 是否需要本地多操作者与双人审批——Phase 5 开始前（#39）。
 - PostgreSQL 是否实际实现——Phase 5（#43）。
 - 代码签名/公证证书——Phase 6（#49）。
