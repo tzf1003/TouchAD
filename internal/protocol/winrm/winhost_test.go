@@ -93,6 +93,8 @@ func TestWinHostWinRMNTLMHTTP(t *testing.T) {
 	t.Run("streaming", func(t *testing.T) { suiteStreaming(t, tg) })
 	t.Run("cancel", func(t *testing.T) { suiteCancel(t, tg) })
 	t.Run("concurrent", func(t *testing.T) { suiteConcurrent(t, tg) })
+	t.Run("psquote", func(t *testing.T) { suiteQuote(t, tg) })
+	t.Run("overlimit", func(t *testing.T) { suiteOverLimit(t, tg) })
 }
 
 // HTTPS 5986 + Basic，以 CA（自签证书本身）校验。
@@ -174,8 +176,9 @@ func TestWinHostWinRMRejectsUnencryptedBasicOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		t.Fatalf("服务端接受了 HTTP 上不加密的 Basic 请求（AllowUnencrypted 应为 false）: %s", resp.Status)
+	// 具体断言 401（CI 实测值）：5xx/超时/其他码都不能算"被安全策略拒绝"。
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("HTTP 上不加密的 Basic 请求应被 401 拒绝（AllowUnencrypted=false），实际: %s", resp.Status)
 	}
 	t.Logf("HTTP 明文 Basic 被拒: %s", resp.Status)
 }
@@ -194,12 +197,11 @@ func TestWinHostWinRMRejectsUnencryptedNTLMOverHTTP(t *testing.T) {
 	defer cancel()
 	resp, err := hc.Do(req.WithContext(ctx))
 	if err != nil {
-		t.Logf("明文 NTLM 请求在传输层被拒: %v", err)
-		return
+		t.Fatalf("明文 NTLM 请求应得到服务端 401，而不是传输层错误: %v", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		t.Fatalf("服务端接受了未加密的 NTLM 消息: %s", resp.Status)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("未加密的 NTLM 消息应被 401 拒绝，实际: %s", resp.Status)
 	}
 	t.Logf("明文 NTLM 被拒: %s", resp.Status)
 }

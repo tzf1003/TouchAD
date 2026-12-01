@@ -28,7 +28,7 @@
 | 文件 | 作用 |
 |---|---|
 | `target.go` | `Target`（Host/Addr/Port/HTTPS/Auth/凭据/Realm/KDCs/TLS/OperationTimeout）与 `Validate`：**Basic 只允许 HTTPS**；Kerberos 需要 FQDN、realm、KDC（SPN `HTTP/<FQDN>`，不能用 IP）；不接受哈希 |
-| `client.go` | `New(Target)`、`Run`（cmd.exe）、`RunPowerShell`/`EncodePowerShell`（`powershell.exe -NoProfile -NonInteractive -EncodedCommand`；NTLM 要求消息加密且 `MinimumKeyBits=128`）、`QueryJSON`/`QueryJSONArray`（输出上限 8 MiB、去 BOM/CLIXML）、`PSQuote`（脚本字面量转义）；ctx 取消 → WS-Man Signal(terminate)；错误只做"去二进制体、保留 SOAP Fault 文本"的清理，**产品化时必须再过 `internal/redact`** |
+| `client.go` | `New(Target)`、`Run`（cmd.exe）、`RunPowerShell`/`EncodePowerShell`（`powershell.exe -NoProfile -NonInteractive -EncodedCommand`；NTLM 要求消息加密且 `MinimumKeyBits=128`）、`QueryJSON`/`QueryJSONArray`（输出上限 8 MiB、去 BOM/CLIXML）、`PSQuote`（脚本字面量转义；含 NUL 返回 `ErrInvalidPSString`；`script` 参数须是可信代码，外部值只能经 `PSQuote` 嵌入）；输出超限时**继续读取并丢弃**、取消命令并返回 `ErrOutputTooLarge`（masterzen 经 `io.Pipe` 写 writer，writer 报错或不读会让其永久阻塞，必须始终排空），`Run` 的 writer 错误同理只记录不回传；ctx 取消 → WS-Man Signal(terminate)；错误只做"去二进制体、保留 SOAP Fault 文本"的清理，**产品化时必须再过 `internal/redact`** |
 | `https.go` | 5986 传输：复用 `certpin`（pin → 仅 SPKI；`SkipVerify`；否则 CA 链）；NTLM 用 `go-ntlmssp` 协商器，Basic 用头；`Addr` 覆盖拨号地址，`Host` 作 TLS ServerName；`Post` 的请求绑定到 `Client.Close` 取消的 context（`winrm.Transporter` 接口没有 ctx 参数，单次命令的取消走 WinRS Signal） |
 | `*_test.go` | 单测（`target_test.go`、`client_test.go`）；`livesuite_test.go` 共用用例（认证/退出码/stdout-stderr 分流/PowerShell 结构化输出/流式/取消并核对远端进程消失/并发）；`winhost_test.go`（CI 本机）；`winlab_test.go`（域） |
 
@@ -55,7 +55,7 @@ HTTP 5985 的 NTLM 与 Kerberos 直接使用 `masterzen/winrm` 的消息级加�
 |---|---|
 | 5985 + NTLM（域管理员 `WINLAB\Administrator`），DC | 通过；取消后远端进程消失（延迟≈13–15s，受 §4.3 影响） |
 | 5985 + **Kerberos**（域账号 `spk23`，IT-Admins ⇒ 成员机本地管理员），成员机 `wlws1.win.touchad.test` | **部分通过**：认证、执行、流式通过（`whoami = winlab\spk23`）；取消能杀掉远端进程（≈11–13s 后消失）但 `Run` 返回的是 HTTP 500 错误；`OperationTimeout=3s` 时取消/并发用例因 §4.4 失败 |
-| 域管理员 `Administrator` 经 masterzen Kerberos | **失败**：`KDC_ERR_PREAUTH_FAILED`。**根因已查清（本 PR 复测）**：该账号的 AES 盐不是默认的 `REALM+用户名`，而是 `WLDC1Administrator`（KDC 在 ETYPE-INFO2 里返回；账号在升级为域控前设的密码，KVNO=1）。`masterzen/winrm` 写死 `client.AssumePreAuthentication(true)`，跳过 ETYPE-INFO2 发现、直接用默认盐推密钥，所以对**盐非默认的账号**失败；普通账号（`spk23`/`alice`，盐 `WIN.TOUCHAD.TESTalice`）正常。直接用 gokrb5：不设 assume → 成功；设 assume + AES256/AES128 → `PREAUTH_FAILED`；设 assume + 仅 RC4 → 成功（RC4 无盐，**不采用**）。同一账号用本仓库 `kerb.Login`（不假设预认证）成功。gokrb5 在 assume 模式下**不会**按 KDC 返回的 e-data 重试，所以不是"gokrb5 自动重试就好"。 |
+| 域管理员 `Administrator` 经 masterzen Kerberos | **失败**：`KDC_ERR_PREAUTH_FAILED`。**根因已查清（本 PR 复测）**：该账号的 AES 盐不是默认的 `REALM+用户名`，而是 `WLDC1Administrator`（KDC 在 ETYPE-INFO2 里返回；账号在升级为域控前设的密码，KVNO=1）。`masterzen/winrm` 写死 `client.AssumePreAuthentication(true)`，跳过 ETYPE-INFO2 发现、直接用默认盐推密钥，所以对**盐非默认的账号**失败；普通账号（`spk23`/`alice`，盐 `WIN.TOUCHAD.TESTalice`）正常。直接用 gokrb5：不设 assume → 成功；设 assume + AES256/AES128 → `PREAUTH_FAILED`；设 assume + 仅 RC4 → 成功（RC4 无盐，**不采用**）。同一账号用本仓库 `kerb.Login`（不假设预认证）成功。**机制（gokrb5 v8.4.4 源码核对）**：`client/ASExchange.go` 在 `KDC_ERR_PREAUTH_REQUIRED` 与 `KDC_ERR_PREAUTH_FAILED` 时都会带 e-data 重试一次；但 `client/client.go` 的 `Key()` 只在错误码为 `KDC_ERR_PREAUTH_REQUIRED` 时才用 e-data（ETYPE-INFO2）里的盐推密钥，`PREAUTH_FAILED` 则退回默认盐。assume 模式首次请求直接带预认证数据，盐非默认时 KDC 返回的总是 `PREAUTH_FAILED`，所以重试仍用默认盐，永远失败。 |
 | 普通域用户 `alice`（非管理员） | Kerberos 取票据成功；WinRM 返回 HTTP 401（无远程管理权限，符合预期） |
 | 域环境 WinRM 服务认证面 | 成员机：Negotiate/Kerberos 开，Basic 关，`CbtHardeningLevel=Relaxed` |
 

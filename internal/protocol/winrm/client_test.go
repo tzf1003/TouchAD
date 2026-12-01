@@ -53,36 +53,6 @@ func TestEncodePowerShellLimit(t *testing.T) {
 	}
 }
 
-func TestPSQuote(t *testing.T) {
-	cases := map[string]string{
-		`abc`:         `'abc'`,
-		`it's`:        `'it''s'`,
-		`'; calc; '`:  `'''; calc; '''`,
-		"$(whoami)`n": "'$(whoami)`n'",
-		"a’b":         "'a’’b'",
-		"‘x‛":         "'‘‘x‛‛'",
-		"":            `''`,
-	}
-	for in, want := range cases {
-		if got := PSQuote(in); got != want {
-			t.Errorf("PSQuote(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
-func TestLimitedBuffer(t *testing.T) {
-	l := &limitedBuffer{max: 8}
-	if _, err := l.Write([]byte("12345")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := l.Write([]byte("6789")); !errors.Is(err, ErrOutputTooLarge) {
-		t.Fatalf("应拒绝超限写入: %v", err)
-	}
-	if l.buf.String() != "12345" {
-		t.Fatalf("超限的块不应被写入: %q", l.buf.String())
-	}
-}
-
 func TestDecodeJSON(t *testing.T) {
 	var m map[string]int
 	if err := decodeJSON([]byte("\xEF\xBB\xBF {\"a\":1}\r\n"), &m); err != nil || m["a"] != 1 {

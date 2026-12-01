@@ -45,6 +45,8 @@ func TestWinlabKerberos(t *testing.T) {
 	t.Run("streaming", func(t *testing.T) { suiteStreaming(t, tg) })
 	t.Run("cancel", func(t *testing.T) { suiteCancel(t, tg) })
 	t.Run("concurrent", func(t *testing.T) { suiteConcurrent(t, tg) })
+	t.Run("psquote", func(t *testing.T) { suiteQuote(t, tg) })
+	t.Run("overlimit", func(t *testing.T) { suiteOverLimit(t, tg) })
 }
 
 func TestWinlabKerberosMember(t *testing.T) {
@@ -63,4 +65,6 @@ func TestWinlabNTLM(t *testing.T) {
 	tg := winlabTarget(t, AuthNTLM, dcHost(), dcAddr())
 	t.Run("basic", func(t *testing.T) { suiteBasic(t, tg) })
 	t.Run("cancel", func(t *testing.T) { suiteCancel(t, tg) })
+	t.Run("psquote", func(t *testing.T) { suiteQuote(t, tg) })
+	t.Run("overlimit", func(t *testing.T) { suiteOverLimit(t, tg) })
 }

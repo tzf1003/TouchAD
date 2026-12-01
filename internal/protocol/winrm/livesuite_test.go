@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -124,10 +125,6 @@ func suiteStreaming(t *testing.T, tg Target) {
 	}
 }
 
-type writerFunc func([]byte) (int, error)
-
-func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
-
 // suiteCancel：取消必须真的杀掉远端进程（ROADMAP Phase 5 验收 2 的前置），并记录取消延迟。
 func suiteCancel(t *testing.T, tg Target) {
 	t.Helper()
@@ -222,4 +219,80 @@ func suiteConcurrent(t *testing.T, tg Target) {
 	if total > 5500*time.Millisecond {
 		t.Fatalf("两条 3s 命令用了 %s，没有重叠（疑似被整体串行化）", total)
 	}
+}
+
+// suiteQuote：PSQuote 在真实 PowerShell 里逐字回显（引号、弯引号、$()、反引号、换行、CJK），没有被解释执行。
+func suiteQuote(t *testing.T, tg Target) {
+	t.Helper()
+	c, err := New(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	marker := "pwned-" + nonce(t)
+	inputs := []string{
+		`plain`,
+		`it's`,
+		`'; Write-Output ` + marker + `; '`,
+		"弯‘引’号‚和‛",
+		`$(Write-Output ` + marker + `) $env:COMPUTERNAME`,
+		"反引号`n`r`0 和 \\ \" ",
+		"多行\r\n第二行\n第三行",
+		"中文 - ünïcödé",
+		``,
+	}
+	var lits []string
+	for _, in := range inputs {
+		q, err := PSQuote(in)
+		if err != nil {
+			t.Fatalf("PSQuote(%q): %v", in, err)
+		}
+		lits = append(lits, q)
+	}
+	var got []string
+	if err := c.QueryJSONArray(ctx, strings.Join(lits, ",\n"), 3, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(inputs) {
+		t.Fatalf("回显条数 %d != %d: %q", len(got), len(inputs), got)
+	}
+	for i := range inputs {
+		if got[i] != inputs[i] {
+			t.Errorf("第 %d 项回显不一致:\n  in : %q\n  out: %q", i, inputs[i], got[i])
+		}
+	}
+	// 含 NUL 的值必须在客户端就被拒（不会发出去）。
+	if _, err := PSQuote("a\x00b"); err == nil {
+		t.Error("NUL 应被拒")
+	}
+}
+
+// suiteOverLimit：输出超过上限时 QueryJSON 必须尽快返回 ErrOutputTooLarge，并终止远端命令（B3：不能挂起、不能等脚本跑完）。
+func suiteOverLimit(t *testing.T, tg Target) {
+	t.Helper()
+	tg.OperationTimeout = 30 * time.Second
+	c, err := New(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	// 先持续吐出远超上限的数据，之后睡很久：若没有终止命令，会一直等到 ctx 到期。
+	script := `$s='x'*65536; for($i=0;$i -lt 40;$i++){[Console]::Out.Write($s)}; Start-Sleep -Seconds 120`
+	var out any
+	start := time.Now()
+	err = c.queryJSON(ctx, script, &out, 256<<10)
+	took := time.Since(start)
+	if !errors.Is(err, ErrOutputTooLarge) {
+		t.Fatalf("应返回 ErrOutputTooLarge，实际 %v（%s）", err, took)
+	}
+	if took > 30*time.Second {
+		t.Fatalf("超限后应尽快返回，用了 %s", took)
+	}
+	t.Logf("输出超限后 %s 返回 ErrOutputTooLarge", took.Round(time.Millisecond))
 }

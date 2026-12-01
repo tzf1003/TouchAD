@@ -55,7 +55,7 @@ func New(t Target) (*Client, error) {
 		// HTTP：必须做 NTLM 消息级加密（Windows 默认 AllowUnencrypted=false，也不能把业务数据明文发出去）。
 		params.TransportDecorator = func() mwinrm.Transporter {
 			// 要求 128 位密钥交换（零值会接受服务端协商出的任何强度，含 40/56 位）；封装本身不可关闭。
-			e, err := mwinrm.NewEncryptionWithSettings("ntlm", &mwinrm.Settings{NTLMKeyExchangeOptions: mwinrm.NTLMKeyExchangeOptions{MinimumKeyBits: ntlmMinKeyBits}})
+			e, err := mwinrm.NewEncryptionWithSettings("ntlm", ntlmSettings())
 			if err != nil {
 				return failedTransport{err}
 			}
@@ -99,6 +99,11 @@ func New(t Target) (*Client, error) {
 // ntlmMinKeyBits：NTLM 会话密钥的最低强度（SEAL/SIGN 必须协商出 128 位）。
 const ntlmMinKeyBits = 128
 
+// ntlmSettings 是 HTTP 上 NTLM 消息级加密的底层配置；单独成函数，便于单测断言「弱密钥会被拒」的配置确实被传下去。
+func ntlmSettings() *mwinrm.Settings {
+	return &mwinrm.Settings{NTLMKeyExchangeOptions: mwinrm.NTLMKeyExchangeOptions{MinimumKeyBits: ntlmMinKeyBits}}
+}
+
 // Close 释放临时文件（Kerberos 配置），并取消 HTTPS 传输上仍在途的请求。
 func (c *Client) Close() {
 	if c.stop != nil {
@@ -112,15 +117,36 @@ func (c *Client) Close() {
 
 // Run 在远端用 cmd.exe 执行 command，stdout/stderr 流式写入；返回退出码。
 // ctx 取消 → 发送 WS-Man Signal(terminate) 终止远端命令；取消延迟见 Target.OperationTimeout。
+//
+// stdout/stderr 的 Write 即使返回错误也不会让 Run 卡住：底层库用 io.Pipe 转交输出，读端一旦因写出错而停止读取，
+// 轮询协程写管道就会永久阻塞（且不看 ctx）。所以这里把调用方的 Writer 包一层——第一次出错后只丢弃后续数据、继续排空，
+// 命令正常结束后把这个写错误作为 Run 的错误返回。
 func (c *Client) Run(ctx context.Context, command string, stdout, stderr io.Writer) (int, error) {
-	if stdout == nil {
-		stdout = io.Discard
+	so, se := &drainWriter{w: stdout}, &drainWriter{w: stderr}
+	code, err := c.inner.RunWithContext(ctx, command, so, se)
+	if err == nil {
+		if werr := so.err; werr != nil {
+			err = fmt.Errorf("stdout writer: %w", werr)
+		} else if werr := se.err; werr != nil {
+			err = fmt.Errorf("stderr writer: %w", werr)
+		}
 	}
-	if stderr == nil {
-		stderr = io.Discard
-	}
-	code, err := c.inner.RunWithContext(ctx, command, stdout, stderr)
 	return code, cleanErr(err)
+}
+
+// drainWriter 永远报告写成功：w 为 nil 时丢弃；w 出错后记下第一个错误并丢弃其后的数据。
+type drainWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (d *drainWriter) Write(p []byte) (int, error) {
+	if d.w != nil && d.err == nil {
+		if _, err := d.w.Write(p); err != nil {
+			d.err = err
+		}
+	}
+	return len(p), nil
 }
 
 // cleanErr 把底层库的错误压成一行可读文本：底层在认证/加密失败时会把整个（可能是二进制的）响应体塞进错误里。
@@ -177,6 +203,8 @@ const preamble = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncodi
 // EncodePowerShell 返回 `powershell.exe -NoProfile -NonInteractive -EncodedCommand <base64 UTF-16LE>`。
 // -NoProfile：不执行目标机上的 profile（会污染输出、执行任意代码）；-NonInteractive：交互提示直接失败而不是挂住。
 // 编码本身不会造成命令注入；风险在调用方把参数拼进脚本：必须用 PSQuote 转义，或把参数整体 JSON/base64 后在脚本里解码。
+// script 参数必须是「代码作者写的常量」（可信代码）：任何来自目标环境或用户的值都只能经 PSQuote（或 JSON/base64）进入脚本，
+// 绝不能直接字符串拼接——这个包不会、也无法替调用方检查。
 func EncodePowerShell(script string) (string, error) {
 	u := utf16.Encode([]rune(preamble + script))
 	buf := make([]byte, 2*len(u))
@@ -190,9 +218,16 @@ func EncodePowerShell(script string) (string, error) {
 	return cmd, nil
 }
 
+// ErrInvalidPSString：字符串含 NUL，无法安全放进 PowerShell 字面量。
+var ErrInvalidPSString = errors.New("winrm: string contains NUL and cannot be quoted for PowerShell")
+
 // PSQuote 把任意字符串变成 PowerShell 的单引号字符串字面量（'→”；单引号字符串不展开 $ 和反引号）。
 // 同时把 PowerShell 视为引号的弯引号（‘ ’ ‚ ‛）一并加倍，否则它们能提前结束字面量。
-func PSQuote(s string) string {
+// 含 NUL 的输入直接拒绝（PowerShell 分词器把 NUL 当作输入结束，不是合法参数）。非法 UTF-8 会被 range 换成 U+FFFD，不产生引号。
+func PSQuote(s string) (string, error) {
+	if strings.ContainsRune(s, 0) {
+		return "", ErrInvalidPSString
+	}
 	var b strings.Builder
 	b.WriteByte('\'')
 	for _, r := range s {
@@ -203,10 +238,11 @@ func PSQuote(s string) string {
 		b.WriteRune(r)
 	}
 	b.WriteByte('\'')
-	return b.String()
+	return b.String(), nil
 }
 
 // RunPowerShell 把脚本以 -EncodedCommand（UTF-16LE base64，-NoProfile -NonInteractive）交给 powershell.exe 执行。
+// script 必须是可信代码（见 EncodePowerShell）；外部值只能经 PSQuote 进入。
 func (c *Client) RunPowerShell(ctx context.Context, script string, stdout, stderr io.Writer) (int, error) {
 	cmd, err := EncodePowerShell(script)
 	if err != nil {
@@ -221,15 +257,26 @@ const MaxJSONBytes = 8 << 20
 // ErrOutputTooLarge：远端输出超过上限。
 var ErrOutputTooLarge = errors.New("winrm: remote output exceeds the size limit")
 
-// limitedBuffer 写满上限后返回 ErrOutputTooLarge（让底层中止读取）。
+// limitedBuffer 写满上限后丢弃后续数据，但仍报告写成功，并调用一次 onOver。
+// 不能返回错误：底层库经 io.Pipe 转交输出，读端（io.Copy）见到写错误就停止读取，轮询协程随后写管道会永久阻塞且不看 ctx，
+// 整个 Run 越过 ctx 截止时间仍不返回。正确做法是继续排空、同时取消命令（onOver 一般是派生 ctx 的 cancel，让底层发 Signal 终止远端进程）。
 type limitedBuffer struct {
-	buf bytes.Buffer
-	max int
+	buf    bytes.Buffer
+	max    int
+	over   bool
+	onOver func()
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.over {
+		return len(p), nil
+	}
 	if l.buf.Len()+len(p) > l.max {
-		return 0, ErrOutputTooLarge
+		l.over = true
+		if l.onOver != nil {
+			l.onOver()
+		}
+		return len(p), nil
 	}
 	return l.buf.Write(p)
 }
@@ -271,9 +318,18 @@ func stripCLIXML(s string) string {
 // 注意 ConvertTo-Json 会把只有一个元素的集合展开成对象：需要数组语义时用 QueryJSONArray。
 // stdout 上限 MaxJSONBytes；非零退出码时返回带 stderr 摘要（已还原 CLIXML）的错误。
 func (c *Client) QueryJSON(ctx context.Context, script string, out any) error {
-	so := &limitedBuffer{max: MaxJSONBytes}
-	se := &limitedBuffer{max: 64 << 10}
+	return c.queryJSON(ctx, script, out, MaxJSONBytes)
+}
+
+func (c *Client) queryJSON(ctx context.Context, script string, out any, maxBytes int) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	so := &limitedBuffer{max: maxBytes, onOver: cancel} // 超限：取消命令（底层发 Signal），数据继续排空丢弃
+	se := &limitedBuffer{max: 64 << 10}                 // stderr 超限只截断，不终止命令
 	code, err := c.RunPowerShell(ctx, script, so, se)
+	if so.over {
+		return ErrOutputTooLarge // 先于 err 判断：超限触发的取消会让 err 变成 context canceled
+	}
 	if err != nil {
 		return err
 	}
