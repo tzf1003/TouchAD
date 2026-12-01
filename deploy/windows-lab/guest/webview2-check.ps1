@@ -35,6 +35,7 @@ Say "webview-check exitCode=$($c.ExitCode) json=$((Get-Content 'C:\w10\webview-c
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep -Seconds 2
 $p = Start-Process 'C:\w10\TouchAD.exe' -PassThru -RedirectStandardOutput 'C:\w10\out.txt' -RedirectStandardError 'C:\w10\err.txt'
+$null = $p.Handle   # 先拿句柄：Start-Process -PassThru 不缓存句柄，否则退出后 ExitCode 为空
 Start-Sleep -Seconds 12
 $p.Refresh()
 Say "scenario1 TouchAD.exe pid=$($p.Id) hasExited=$($p.HasExited) (对话框应在屏幕上)"

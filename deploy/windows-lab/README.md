@@ -76,14 +76,20 @@ go test -count=1 -tags winlab -v ./internal/protocol/ldapx/ -run Winlab
 
 快照在 `default` 下制作；`reset` 之后回到 `default`。测试用 `TOUCHAD_WINLAB_POLICY=default|sign|strict` 告诉用例当前策略，用例据此断言。
 
-## Windows 10 缺少 WebView2 的复现（#12）
+## Windows 10 缺少 WebView2 的复现（#12、#71）
 
-`./winlab.sh w10 up`：另起一台 `winlab-w10`（3 GB 内存、不加域、不进快照），无人值守装 Windows 10 企业评估版，只接隔离网络（无外网，所以 WebView2 不会被自动装上）。自动登录后脚本从 CI 产物（`gh run download`，或 `WINLAB_TOUCHAD_DIR` 指向已下载目录）取 `TouchAD.exe` 与 NSIS 安装包，运行并把结果经串口写进 `logs/winlab-w10.serial.log`，宿主自动截图到 `out/w10-*.png`（`w10 shot|log|down`）。约 8 分钟。**实测（master 的 CI 产物，MyGo v0.10.0）：**
+`./winlab.sh w10 up`：另起一台 `winlab-w10`（默认 3 GB 内存，`WINLAB_W10_MEM_MB` 可调；不加域、不进快照），无人值守装 Windows 10 企业评估版，只接隔离网络（无外网，所以 WebView2 不会被自动装上）。自动登录后脚本从 CI 产物（`gh run download`，默认取 master 最近一次成功的 CI，`WINLAB_TOUCHAD_BRANCH=<分支>` 改取该分支；或 `WINLAB_TOUCHAD_DIR` 指向已下载目录）取 `TouchAD.exe` 与 NSIS 安装包，依次跑三个场景并把结果经串口写进 `logs/winlab-w10.serial.log`，宿主在对话框出现时截图到 `out/w10-*.png`、再发按键让它退出（`w10 shot|log|down`）。约 15 分钟。
 
-- 干净的 Win10 22H2 没有 WebView2（注册表 `EdgeUpdate\Clients\{F3017226-…}`、`EdgeWebView` 目录均不存在，也没有新版 Edge）。
-- 直接运行 `TouchAD.exe`：进程立即退出，退出码 2，**屏幕上没有任何窗口或对话框**（应用是 GUI 子系统，stderr 用户看不到）；stderr 为 `panic: mygo: cannot create window: mygo: the Microsoft Edge WebView2 Runtime is not installed; get it from https://go.microsoft.com/fwlink/p/?LinkId=2124703`，调用栈在 `mygo/window.go:689`。
-- NSIS 安装包 `/S` 静默安装退出码 0，装完 WebView2 注册表项仍不存在：**安装包没有装运行时**（隔离网络下无法验证联网时安装包会不会下载引导；HANDOFF 的既有判断是「不引导」，本次只证实了离线静默安装不装）。
-- 结论：缺运行时的 Win10 用户会遇到「双击没有任何反应」。建议（另开 issue）：启动前自己检测运行时，缺失时用原生消息框提示并给出下载链接，或在安装包里打包 Evergreen 引导程序。
+**修复前（#12，master 的 CI 产物）：** 直接运行 `TouchAD.exe`，进程立即退出，退出码 2，**屏幕上没有任何窗口或对话框**（GUI 子系统，stderr 用户看不到），stderr 是 `panic: mygo: cannot create window: mygo: the Microsoft Edge WebView2 Runtime is not installed; ...`（`mygo/window.go:689`）；NSIS `/S` 静默安装退出码 0 且不装运行时。
+
+**修复后（#71，本分支的 CI 产物，Win10 Enterprise Evaluation 22H2 build 19045）：**
+
+- 干净的 Win10 22H2 没有 WebView2（`EdgeUpdate\Clients\{F3017226-…}` 三处注册表、`EdgeWebView` 目录均不存在，也没有新版 Edge）。
+- `TouchAD.exe --webview-check out.json`：写 `{"arch":"amd64","os":"windows","webview":false}`，退出码 3，不弹窗。
+- 直接运行 `TouchAD.exe`：弹出原生对话框「TouchAD cannot start / The Microsoft Edge WebView2 Runtime is missing」（系统为英文界面，所以是英文；中文界面显示中文），含在线引导程序与离线安装页链接，按钮「Open download page / Exit」（`evidence/w10-startup-dialog.png`）。选 Exit 或 Esc 后进程以**退出码 3** 结束（`evidence/w10-exit-code-3.png`，PowerShell `$p.ExitCode`），stderr 只有一行 `TouchAD: the Microsoft Edge WebView2 Runtime is missing; install it from https://go.microsoft.com/fwlink/p/?LinkId=2124703 and try again`，**没有 panic**。
+- NSIS 安装包 `/S` 静默安装：退出码 0，不弹窗，运行时仍不存在（静默安装只在安装日志里记一行，行为不变）。
+- NSIS 安装包交互安装：安装步骤结束处弹出警告框说明缺少 WebView2，选「是」会打开下载页（隔离网络里 Edge 显示「无法访问此页面」，`evidence/w10-installer-open-download.png`），选「否」直接继续；两种选择之后安装都完成到「Completing TouchAD Setup」页（`evidence/w10-installer-prompt.png`）。
+- 复现脚本的局限：宿主用 `virsh send-key` 盲发按键，对话框偶尔拿不到键盘焦点（被控制台窗口挡住），上面的截图与退出码是在虚拟机里手工 Alt+Tab 到对话框后补拍的；`guest/webview2-check.ps1` 会在 25 秒内没退出时用 SendKeys 兜底并如实记录。`cmd` 里用 `%errorlevel%` 取退出码不可靠（`cmd /c` 在解析时展开），请用 PowerShell 的 `$p.ExitCode`。
 
 ## 集成测试（不进 CI）
 
