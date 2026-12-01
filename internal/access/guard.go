@@ -114,7 +114,7 @@ type Confirmer interface {
 // DeniedError 是拒绝错误：Reason 可直接展示给用户。
 type DeniedError struct {
 	Action string
-	Code   string // access.read_only | access.domain_read_only | access.unknown_action | access.confirm_required | access.confirm_declined | access.confirm_busy | access.confirm_rate_limited | access.actor | access.policy
+	Code   string // access.read_only | access.write_expired | access.domain_read_only | access.unknown_action | access.confirm_required | access.confirm_declined | access.confirm_busy | access.confirm_rate_limited | access.actor | access.policy
 	Reason string
 }
 
@@ -493,7 +493,7 @@ func (g *Guard) readOnlyDenial(ctx context.Context, spec ActionSpec, domainID st
 		}
 		if expired {
 			// 写模式曾开启但已到期：自动回只读，文案不能说成「全局只读已开启」（#93）。
-			return "access.read_only", "写模式已到期，已自动回到只读，写类操作被拒绝", nil
+			return "access.write_expired", "写模式已到期，已自动回到只读，写类操作被拒绝", nil
 		}
 		if ro {
 			return "access.read_only", "当前为只读模式（未开启写模式），写类操作被拒绝", nil

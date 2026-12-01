@@ -645,6 +645,13 @@ func changeDigest(changes []ldapx.Change, sens map[string]bool) []string {
 
 // AddEntry 新建条目。
 func (s *Service) AddEntry(ctx context.Context, actor access.Actor, in AddRequest) (WriteResult, error) {
+	return s.addEntry(ctx, actor, in, false)
+}
+
+// addEntry 是 AddEntry 的实现。initialPw 仅由 CreateUser 在带初始口令时置位（#94 评审）：
+// 新建对象与 unicodePwd、最终 userAccountControl 在同一次 LDAP Add 里写入，两级原生确认都通过之前目录里不会出现该账号；
+// 此时跳过「通用写入拒绝口令类属性」这一道（这条路径不对外暴露，调用方 CreateUser 自己构造属性），其余加密通道、值校验、高风险判定照常。
+func (s *Service) addEntry(ctx context.Context, actor access.Actor, in AddRequest, initialPw bool) (WriteResult, error) {
 	if in.DomainID == "" || strings.TrimSpace(in.ParentDN) == "" || strings.TrimSpace(in.RDN) == "" {
 		return WriteResult{}, errs.New(errs.CodeInvalidArgument, "缺少域、父容器或名称（RDN）")
 	}
@@ -669,12 +676,14 @@ func (s *Service) AddEntry(ctx context.Context, actor access.Actor, in AddReques
 		return WriteResult{}, err
 	}
 	names := attrNames(changes)
-	if importCover(ctx) != nil {
+	if importCover(ctx) != nil || initialPw {
 		defer wipeChanges(changes)
 		defer wipeAttrChanges(attrs)
 	}
-	if err := s.rejectOrAllowPasswordAttrs(ctx, actor, access.ActDirectoryAdd, in.DomainID, dn, names); err != nil {
-		return WriteResult{}, err
+	if !initialPw {
+		if err := s.rejectOrAllowPasswordAttrs(ctx, actor, access.ActDirectoryAdd, in.DomainID, dn, names); err != nil {
+			return WriteResult{}, err
+		}
 	}
 	if err := s.readOnlyGate(ctx, actor, access.ActDirectoryAdd, in.DomainID, dn, "新建目录条目", "Create a directory entry"); err != nil {
 		return WriteResult{}, err
@@ -721,10 +730,17 @@ func (s *Service) AddEntry(ctx context.Context, actor access.Actor, in AddReques
 			touched = append(touched, n)
 		}
 	}
+	var reconfirm *access.Reconfirm
+	summary, summaryEN := "新建目录条目 "+dn, "Create directory entry "+dn
+	if initialPw {
+		reconfirm = accountPasswordReconfirm(dn, pwInitial, false)
+		summary, summaryEN = "新建账号 "+dn+" 并设置初始口令", "Create account "+dn+" with an initial password"
+	}
 	return s.run(ctx, actor, &plan{
 		action: access.ActDirectoryAdd, domainID: in.DomainID, dn: dn, risk: risk, touched: touched,
-		summary:   "新建目录条目 " + dn,
-		summaryEN: "Create directory entry " + dn,
+		reconfirm: reconfirm,
+		summary:   summary,
+		summaryEN: summaryEN,
 		changes:   changeAudit(ldapx.Entry{}, changes, sens),
 		extra:     passwordExtra(pwNames, false),
 		digest:    digestOf(append([]string{dn}, changeDigest(changes, sens)...)...),

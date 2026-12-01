@@ -1384,7 +1384,10 @@ export const ObjectService = {
   createGroup: bind<[CreateGroupRequest], WriteResultDTO>("ObjectService.CreateGroup", (in_: CreateGroupRequest) => [in_]),
   /** CreateOU 新建 OU。 */
   createOU: bind<[CreateOURequest], WriteResultDTO>("ObjectService.CreateOU", (in_: CreateOURequest) => [in_]),
-  /** CreateUser 新建用户（可同时设置口令并启用）。 */
+  /**
+   * CreateUser 新建用户（可同时设置口令并启用）：带口令时新建、unicodePwd 与最终 UAC 在同一次 Add 里写入，
+   * 经两级原生确认（#94），任一级取消都不会建出账号。
+   */
   createUser: bind<[UserCreateDTO], WriteResultDTO>("ObjectService.CreateUser", (in_: UserCreateDTO) => [in_]),
   /** Delete 删除对象（高风险：原生确认）。 */
   delete: bind<[ObjectDeleteDTO], WriteResultDTO>("ObjectService.Delete", (in_: ObjectDeleteDTO) => [in_]),

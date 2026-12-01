@@ -85,7 +85,7 @@ func TestWriteDeniedAfterWriteModeExpires(t *testing.T) {
 	e.writable(t)
 	e.adv(access.DefaultWriteWindow + time.Minute)
 	_, err := e.svc.ModifyEntry(context.Background(), local, ModifyRequest{DomainID: "d1", DN: aliceDN, Changes: setDesc("x")})
-	wantCode(t, err, "access.read_only")
+	wantCode(t, err, "access.write_expired")
 	if len(e.writes()) != 0 {
 		t.Fatalf("写模式到期后不得写入: %v", e.writes())
 	}
@@ -98,7 +98,7 @@ func TestWriteModeExpiresWhileConfirmDialogOpenWritesNothing(t *testing.T) {
 	e.writable(t)
 	e.conf.during = func() { e.adv(access.DefaultWriteWindow + time.Hour) }
 	_, err := e.svc.ModifyEntry(context.Background(), local, ModifyRequest{DomainID: "d1", DN: aliceDN, Changes: []AttrChange{{Op: OpReplace, Attr: "userAccountControl", Values: []string{"514"}}}})
-	wantCode(t, err, "access.read_only")
+	wantCode(t, err, "access.write_expired")
 	if e.conf.n != 1 {
 		t.Fatalf("应弹出一次确认框: %d", e.conf.n)
 	}

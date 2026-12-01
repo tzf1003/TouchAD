@@ -48,6 +48,7 @@ func TestSinglePasswordSecondLevelDeclinedWritesNothing(t *testing.T) {
 			return err
 		},
 	}
+	actions := map[string]string{"reset": access.ActDirectoryResetPassword, "change": access.ActDirectoryChangePassword}
 	for name, call := range calls {
 		for _, declineAt := range []int{1, 2} {
 			e := setup(t, 0)
@@ -59,7 +60,7 @@ func TestSinglePasswordSecondLevelDeclinedWritesNothing(t *testing.T) {
 			if e.conf.n != declineAt || len(e.writes()) != 0 || len(e.conn.changes) != 0 {
 				t.Fatalf("%s 第 %d 级取消：confirms=%d writes=%v changes=%v", name, declineAt, e.conf.n, e.writes(), e.conn.changes)
 			}
-			for _, r := range e.auditFor(t, access.ActDirectoryResetPassword) {
+			for _, r := range e.auditFor(t, actions[name]) {
 				if r.Result == store.ResultAllowed || r.Result == store.ResultOK {
 					t.Fatalf("%s 取消后不应有放行/成功记录: %+v", name, r)
 				}
@@ -85,7 +86,7 @@ func TestSinglePasswordModeChangesBetweenLevelsWritesNothing(t *testing.T) {
 			}
 		}
 		_, err := e.svc.ResetPassword(context.Background(), local, PasswordRequest{DomainID: "d1", DN: aliceDN, Password: secret.FromString(testPwd)})
-		wantCode(t, err, "access.read_only")
+		wantCode(t, err, map[string]string{"expire": "access.write_expired", "readonly": "access.read_only"}[mode])
 		if len(e.writes()) != 0 || len(e.conn.changes) != 0 {
 			t.Fatalf("%s：两级之间模式变化后不得写入: %v %v", mode, e.writes(), e.conn.changes)
 		}
@@ -102,7 +103,7 @@ func TestWriteExpiryDenialTextSaysExpired(t *testing.T) {
 	e.writable(t)
 	e.adv(access.DefaultWriteWindow + time.Minute)
 	_, err := e.svc.ResetPassword(context.Background(), local, PasswordRequest{DomainID: "d1", DN: aliceDN, Password: secret.FromString(testPwd)})
-	wantCode(t, err, "access.read_only")
+	wantCode(t, err, "access.write_expired")
 	if !strings.Contains(err.Error(), "到期") || strings.Contains(err.Error(), "全局只读") {
 		t.Fatalf("到期拒绝文案不对: %v", err)
 	}
@@ -133,43 +134,65 @@ func TestSinglePasswordNotReqdWarnsInBothLevels(t *testing.T) {
 	}
 }
 
-// 新建用户带初始口令：创建本身低风险；写口令这一步同样两级（第二级文案写明「初始口令」）。
-func TestCreateUserInitialPasswordIsTwoLevelAndDeclineWritesNoPassword(t *testing.T) {
-	for _, declineAt := range []int{0, 2} {
+// 新建用户带初始口令：两级确认都通过后才一次 Add；任一级取消、或两级之间模式变化，目录里没有任何写入（不留账号）。
+func TestCreateUserInitialPasswordIsTwoLevelAndDeclineWritesNothing(t *testing.T) {
+	parent := "OU=Corp," + baseDN
+	newDN := "CN=newbie," + parent
+	create := func(e *env) error {
+		_, err := e.svc.CreateUser(context.Background(), local, CreateUserRequest{DomainID: "d1", ParentDN: parent, Name: "newbie", SAM: "newbie", Password: secret.FromString(testPwd), Enabled: true})
+		return err
+	}
+	mk := func() *env {
 		e := setup(t, 0)
 		e.writable(t)
-		parent := "OU=Corp," + baseDN
 		e.put(parent, map[string][]string{"ou": {"Corp"}, "objectClass": {"top", "organizationalUnit"}})
-		newDN := "CN=newbie," + parent
-		e.putUser(newDN, "546", "")
-		if declineAt > 0 {
-			e.conf.during = func() { e.conf.answer = e.conf.n < declineAt }
+		return e
+	}
+	// 通过：恰好两级、一次 Add；第二级写明初始口令；审计 confirm_levels=2。
+	e := mk()
+	if err := create(e); err != nil {
+		t.Fatal(err)
+	}
+	assertTwoLevelPasswordConfirm(t, e, newDN)
+	if !strings.Contains(e.conf.all[1].Summary, "初始口令") || !strings.Contains(e.conf.all[1].SummaryEN, "initial") {
+		t.Fatalf("第二级应写明初始口令: %+v", e.conf.all[1])
+	}
+	if w := e.writes(); len(w) != 1 || !strings.HasPrefix(w[0], "add|") {
+		t.Fatalf("应只有一次 Add: %v", w)
+	}
+	if !strings.Contains(e.auditText(t), `"confirm_levels":2`) {
+		t.Fatalf("审计判定应记 confirm_levels=2:\n%s", e.auditText(t))
+	}
+	// 任一级取消：零写入，也没有放行/成功的 add 记录。
+	for _, declineAt := range []int{1, 2} {
+		e := mk()
+		e.conf.during = func() { e.conf.answer = e.conf.n < declineAt }
+		wantCode(t, create(e), "access.confirm_declined")
+		if e.conf.n != declineAt || len(e.writes()) != 0 || len(e.conn.sent) != 0 {
+			t.Fatalf("第 %d 级取消应零写入: confirms=%d writes=%v", declineAt, e.conf.n, e.writes())
 		}
-		_, err := e.svc.CreateUser(context.Background(), local, CreateUserRequest{DomainID: "d1", ParentDN: parent, Name: "newbie", SAM: "newbie", Password: secret.FromString(testPwd), Enabled: true})
-		if declineAt == 0 {
-			if err != nil {
-				t.Fatal(err)
+		for _, r := range e.auditFor(t, access.ActDirectoryAdd) {
+			if r.Result == store.ResultAllowed || r.Result == store.ResultOK {
+				t.Fatalf("取消后不应有放行/成功记录: %+v", r)
 			}
-			// 随后启用账号（改 UAC）是另一个高风险动作，自己弹一次框；这里只看口令那两级。
-			if len(e.conf.all) < 2 || e.conf.all[0].Stages != 2 || e.conf.all[1].Stage != 2 {
-				t.Fatalf("初始口令应两级确认: %+v", e.conf.all)
-			}
-			saved := e.conf.all
-			e.conf.all = saved[:2]
-			assertTwoLevelPasswordConfirm(t, e, newDN)
-			e.conf.all = saved
-			if !strings.Contains(e.conf.all[1].Summary, "初始口令") || !strings.Contains(e.conf.all[1].SummaryEN, "initial") {
-				t.Fatalf("第二级应写明初始口令: %+v", e.conf.all[1])
-			}
-			continue
 		}
-		wantCode(t, err, "access.confirm_declined")
-		for _, c := range e.conn.changes {
-			for _, ch := range c {
-				if IsPasswordAttribute(ch.Attr) {
-					t.Fatalf("第二级取消后不得写口令: %+v", ch)
-				}
+	}
+	// 两级之间写模式到期或被切回只读：拒绝，零写入。
+	for _, mode := range []string{"expire", "readonly"} {
+		e := mk()
+		e.conf.during = func() {
+			if e.conf.n != 2 {
+				return
 			}
+			if mode == "expire" {
+				e.adv(access.DefaultWriteWindow + time.Hour)
+			} else if err := e.g.SetReadOnly(context.Background(), local, true); err != nil {
+				t.Error(err)
+			}
+		}
+		wantCode(t, create(e), map[string]string{"expire": "access.write_expired", "readonly": "access.read_only"}[mode])
+		if len(e.writes()) != 0 || len(e.conn.sent) != 0 {
+			t.Fatalf("%s：两级之间模式变化后不得建账号: %v", mode, e.writes())
 		}
 	}
 }

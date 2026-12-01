@@ -173,7 +173,7 @@ func TestImportLDIFWriteModeExpiresMidBatch(t *testing.T) {
 	if res.Succeeded != 1 || res.Failed != 1 || res.NotExecuted != 1 || !res.Stopped {
 		t.Fatalf("res = %+v", res)
 	}
-	if len(res.Failures) != 1 || res.Failures[0].Code != "access.read_only" {
+	if len(res.Failures) != 1 || res.Failures[0].Code != "access.write_expired" {
 		t.Fatalf("失败明细应是只读拒绝: %+v", res.Failures)
 	}
 	if w := e.writes(); len(w) != 1 {

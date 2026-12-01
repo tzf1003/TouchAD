@@ -322,6 +322,7 @@ export const zhCN = {
   "settings.saved": "已保存",
 
   "err.access.read_only": "当前为只读模式，写操作被拒绝",
+  "err.access.write_expired": "写模式已到期，已自动回到只读，写操作被拒绝；需要时请重新开启写模式",
   "err.access.domain_read_only": "此域设为只读，写操作被拒绝",
   "err.access.confirm_declined": "已取消（未在系统确认框中确认）",
   "err.access.confirm_busy": "已有一个确认框在等待处理",

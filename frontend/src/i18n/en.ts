@@ -321,6 +321,7 @@ export const en: Record<MessageKey, string> = {
   "settings.saved": "Saved",
 
   "err.access.read_only": "Read-only mode: the write was rejected",
+  "err.access.write_expired": "Write mode has expired and the app is back in read-only mode: the write was rejected; re-enable write mode if you need it",
   "err.access.domain_read_only": "This domain is read-only: the write was rejected",
   "err.access.confirm_declined": "Cancelled (not confirmed in the system dialog)",
   "err.access.confirm_busy": "A confirmation dialog is already waiting",

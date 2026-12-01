@@ -31,7 +31,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | 前缀 | 码 | 含义 |
 |---|---|---|
 | 通用 | `internal` `cancelled` `timeout` `invalid_argument` `not_found` `conflict` `app.not_ready` | `app.not_ready` 与 `timeout` 可重试 |
-| access（Guard 拒绝） | `access.read_only` `access.domain_read_only` `access.confirm_required` `access.confirm_declined` `access.confirm_busy` `access.confirm_rate_limited` `access.approver_required` `access.policy` `access.unknown_action` `access.actor` `access.audit_outcome_failed`（动作已执行但结果审计没写进去） | 用户取消原生确认 = `access.confirm_declined`，页面须把相关开关恢复原状并显示「已取消」 |
+| access（Guard 拒绝） | `access.read_only` `access.write_expired`（写模式已到期自动回只读） `access.domain_read_only` `access.confirm_required` `access.confirm_declined` `access.confirm_busy` `access.confirm_rate_limited` `access.approver_required` `access.policy` `access.unknown_action` `access.actor` `access.audit_outcome_failed`（动作已执行但结果审计没写进去） | 用户取消原生确认 = `access.confirm_declined`，页面须把相关开关恢复原状并显示「已取消」 |
 | credential | `credential.keystore_unavailable` `credential.in_use` `credential.decrypt_failed` | 钥匙串不可用时拒绝保存凭据 |
 | domain | `domain.name_taken` `domain.pin_needs_tls` `domain.pin_no_such_host` `domain.pin_unchanged` `domain.pin_full` `domain.pin_changed` | pin 相关：明文域不能固定；主机不在服务器列表；公钥已固定；该主机已有 2 个 pin；确认框等待期间该主机的 pin 被别处改动（重新操作即可） |
 | directory（#15；IPC 服务随 #16 绑定） | `directory.invalid_filter` `directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired` `directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter` | `cursor_expired`：连接已重建或游标空闲过期，重新发起查询；结果数恰好是页大小整数倍时，最后会多出一页空页（`done=true`，服务器协议如此）；游标被淘汰/出错/超过总量上限时服务端会收到放弃分页请求；`sensitive_filter`：MCP 来源的过滤器引用了敏感属性，被 Guard 拒绝并审计 |
@@ -145,7 +145,7 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.sync`、`asset.
 | `ChangePassword(PasswordChangeDTO)` | 用户自改口令（同一请求里 Delete 旧口令 + Add 新口令）。动作 `directory.change_password`；同样两级原生确认，只走加密连接 |
 | `AddMembers/RemoveMembers(MembersDTO)` | 组成员增删（一次 ≤500）；特权组变更自动判定为高风险。重复/不存在 → `directory.member_exists/member_missing` |
 | `Move/Rename/Delete` | 类型化移动（一律高风险：会改变适用的组策略与委派）/ 改名 / 删除（一律高风险；系统对象 `directory.object_protected`；非空 OU 需 `recursive`） |
-| `CreateUser/CreateGroup/CreateOU/CreateComputer` | 新建。用户可带口令与启用：依次 `AddEntry → ResetPassword → 启用`，每步各自过 Guard 与审计（设初始口令这一步同样是两级原生确认，第二级文案写明「初始口令」；第二级取消则不写口令，账号已创建且保持禁用，错误里会说明），后一步失败的错误里会写明已创建、卡在哪步（不回滚） |
+| `CreateUser/CreateGroup/CreateOU/CreateComputer` | 新建。用户可带初始口令与启用：不带口令则一次低风险 Add（保持禁用）；带口令则**新建、`unicodePwd`、最终 `userAccountControl`（512/514）在同一次 Add 里写入**，一次 Guard 判定、两级原生确认（第二级文案写明「初始口令」），两级都通过并写前重判 Guard 之后才发出——任一级取消或两级之间模式变化都零写入、不会留下账号 |
 
 新增错误码：`directory.kind_mismatch` `directory.member_exists` `directory.member_missing` `directory.object_protected` `directory.password_insecure_channel`（Guard 拒绝）`directory.password_policy`（长度/复杂度/历史/最短使用期限）`directory.password_invalid` `directory.password_wrong_old` `directory.password_not_account` `directory.password_required`（启用没有口令且带 PASSWD_NOTREQD 的用户时拒绝，须先重置口令）。
 

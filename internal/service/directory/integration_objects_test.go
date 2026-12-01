@@ -195,8 +195,8 @@ func TestLabObjectsLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateUser: %v", err)
 	}
-	if lb.conf.count() < before+2 { // 重置口令 + 启用（改 userAccountControl）各一次
-		t.Errorf("新建并启用用户应至少确认两次: %d→%d", before, lb.conf.count())
+	if lb.conf.count() != before+2 { // 带初始口令的新建是一次 Add，两级原生确认（#94）
+		t.Errorf("新建并启用用户应恰好两级确认: %d→%d", before, lb.conf.count())
 	}
 	u, err := lb.svc.GetObject(ctx, op, lb.domID, res.DN, KindUser)
 	if err != nil || !u.Enabled || u.DisplayName != "T Eighteen" {
@@ -302,10 +302,17 @@ func TestLabObjectsLifecycle(t *testing.T) {
 		t.Fatal("用户应已删除")
 	}
 
-	// 审计：重置口令成对记录且不含口令。
-	rs := lb.auditRecs(t, access.ActDirectoryResetPassword)
+	// 审计：带初始口令的新建是一次 Add（两级确认，判定记 confirm_levels=2），成对记录且不含口令。
+	rs := lb.auditRecs(t, access.ActDirectoryAdd)
 	if len(rs) < 2 {
-		t.Fatalf("应有重置口令的判定+结果记录: %d", len(rs))
+		t.Fatalf("应有新建（含初始口令）的判定+结果记录: %d", len(rs))
+	}
+	two := false
+	for _, r := range rs {
+		two = two || strings.Contains(string(r.Detail), `"confirm_levels":2`)
+	}
+	if !two {
+		t.Fatal("新建带初始口令的判定审计应记 confirm_levels=2")
 	}
 	all, _, _ := lb.rec.List(ctx, store.AuditFilter{}, store.Page{Limit: 1000})
 	for _, r := range all {
@@ -420,6 +427,94 @@ func newLabAsUser(t *testing.T, admin *lab, upn, pw string) *lab {
 	self := newLab(t, upn, pw, 10636, "")
 	self.setDomainReadOnly(t, false)
 	return self
+}
+
+// 评审阻塞项（#94）：带初始口令的 CreateUser 是一次 Add，两级确认都通过才发出；任一级取消目录里没有这个账号；
+// 通过后 unicodePwd 与最终 UAC 同次写入，口令能直接绑定，UAC 正确（启用 512 / 禁用 514，无 PASSWD_NOTREQD）。
+func TestLabCreateUserWithPasswordIsSingleAddAndCancelLeavesNothing(t *testing.T) {
+	lb, ou := newWriteLab(t)
+	ctx := context.Background()
+	op := access.Local("lab")
+	pw := "TouchAD-Lab-First1!"
+	uacOf := func(dn string) uint32 {
+		t.Helper()
+		v, ok := lb.entryAttr(t, dn, "userAccountControl")
+		if !ok || len(v) != 1 {
+			t.Fatalf("读不到 userAccountControl: %v", v)
+		}
+		n, err := strconv.ParseUint(v[0], 10, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return uint32(n)
+	}
+	mk := func(name, sam string, enabled, must bool) (WriteResult, error) {
+		return lb.svc.CreateUser(ctx, op, CreateUserRequest{DomainID: lb.domID, ParentDN: ou, Name: name, SAM: sam, UPN: sam + "@lab.touchad.test",
+			Password: secret.FromString(pw), Enabled: enabled, MustChange: must})
+	}
+	suffix := time.Now().UnixNano() % 1e9
+
+	// 任一级取消：账号不存在（零写入），错误码 confirm_declined。
+	for _, declineAt := range []int{1, 2} {
+		name := fmt.Sprintf("t94c%d_%d", declineAt, suffix)
+		dn := "CN=" + name + "," + ou
+		lb.conf.mu.Lock()
+		n0 := len(lb.conf.reqs)
+		lb.conf.mu.Unlock()
+		if declineAt == 1 {
+			lb.conf.set(false)
+		} else {
+			lb.conf.mu.Lock()
+			lb.conf.during = func() {
+				lb.conf.mu.Lock()
+				lb.conf.during = func() { lb.conf.set(false) }
+				lb.conf.mu.Unlock()
+			}
+			lb.conf.mu.Unlock()
+		}
+		_, err := mk(name, name, true, false)
+		lb.conf.set(true)
+		time.Sleep(access.DeclineCooldown + 500*time.Millisecond)
+		if codeOf(err) != "access.confirm_declined" {
+			t.Fatalf("第 %d 级取消应 confirm_declined: %v", declineAt, err)
+		}
+		if got := lb.conf.count() - n0; got != declineAt {
+			t.Fatalf("第 %d 级取消：弹框数 %d", declineAt, got)
+		}
+		if _, exists := lb.entryAttr(t, dn, "cn"); exists {
+			t.Fatalf("第 %d 级取消后目录里不应有账号 %s", declineAt, dn)
+		}
+	}
+
+	// 通过：启用 → 512、能绑定；不启用 → 514；要求改密 + 启用 → 512 且 pwdLastSet=0；都不带 PASSWD_NOTREQD。
+	for _, tc := range []struct {
+		tag           string
+		enabled, must bool
+		wantUAC       uint32
+	}{{"en", true, false, 512}, {"dis", false, false, 514}, {"must", true, true, 512}} {
+		sam := fmt.Sprintf("t94%s%d", tc.tag, suffix)
+		n0 := lb.conf.count()
+		res, err := mk(sam, sam, tc.enabled, tc.must)
+		if err != nil {
+			t.Fatalf("%s: CreateUser: %v", tc.tag, err)
+		}
+		if got := lb.conf.count() - n0; got != 2 {
+			t.Fatalf("%s: 应恰好两级确认: %d", tc.tag, got)
+		}
+		if got := uacOf(res.DN); got != tc.wantUAC {
+			t.Fatalf("%s: UAC 期望 %d，实际 %d", tc.tag, tc.wantUAC, got)
+		}
+		if tc.must {
+			if v, _ := lb.entryAttr(t, res.DN, "pwdLastSet"); len(v) != 1 || v[0] != "0" {
+				t.Fatalf("%s: pwdLastSet 应为 0: %v", tc.tag, v)
+			}
+		}
+		if tc.enabled && !tc.must {
+			if err := bindAs(t, lb.ca, sam+"@lab.touchad.test", pw); err != nil {
+				t.Fatalf("%s: 初始口令应能直接绑定: %v", tc.tag, err)
+			}
+		}
+	}
 }
 
 // 明文 389 连接上：即使域放开了明文简单绑定，重置口令也必须被拒绝，口令不上线。

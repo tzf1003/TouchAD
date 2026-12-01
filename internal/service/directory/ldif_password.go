@@ -163,11 +163,7 @@ func (s *Service) rejectOrAllowPasswordAttrs(ctx context.Context, actor access.A
 		return s.rejectPasswordAttrs(ctx, actor, action, domainID, dn, names)
 	}
 	if d := derivedNames(names); len(d) > 0 {
-		code, _, _ := derivedRejection(d)
-		reason := "这些属性是目录依据口令派生或保管的口令/凭据材料，不能直接写入"
-		if code == CodeLapsEncrypted {
-			reason = "msLAPS-Encrypted* 是 Windows LAPS 加密生成的口令密文，不能直接写入（会让 LAPS 恢复失效）"
-		}
+		code, reason, _ := derivedRejection(d)
 		return s.guard.Reject(ctx, s.req(actor, action, domainID, "写入口令派生属性被拒绝", "Writing a derived password attribute was rejected", dn, map[string]any{"attributes": d}),
 			code, reason)
 	}

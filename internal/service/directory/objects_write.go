@@ -2,6 +2,7 @@ package directory
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"strconv"
@@ -411,8 +412,11 @@ type CreateUserRequest struct {
 	Enabled     bool         `json:"enabled"`
 }
 
-// CreateUser 新建用户：先 AddEntry（目录默认建成禁用账户），再按需重置口令、启用。三步各走各自的 Guard 与审计；
-// 后一步失败时返回的错误里写明用户已创建、卡在哪一步（不回滚：删除是另一个高风险动作，应由使用者决定）。
+// CreateUser 新建用户。
+//   - 无口令：一次 Add（低风险），目录默认建成禁用且带 PASSWD_NOTREQD 的账户；启用须先重置口令。
+//   - 带初始口令（#94）：凡写口令类属性一律两级原生确认，且「任一级取消即零写入」——所以不先建后改：
+//     unicodePwd、最终 userAccountControl（512 启用 / 514 禁用，不带 PASSWD_NOTREQD）与可选的 pwdLastSet=0
+//     在同一次 LDAP Add 里写入，且只在两级确认都通过、写前重判 Guard 之后才发出；任一级取消目录里不会出现该账号。
 func (s *Service) CreateUser(ctx context.Context, actor access.Actor, in CreateUserRequest) (WriteResult, error) {
 	defer in.Password.Zero()
 	if err := validSAM(strings.TrimSpace(in.SAM), false); err != nil {
@@ -425,11 +429,6 @@ func (s *Service) CreateUser(ctx context.Context, actor access.Actor, in CreateU
 	if in.Enabled && in.Password.IsEmpty() {
 		return WriteResult{}, errs.New(CodeWriteInvalid, "启用账户需要同时设置口令")
 	}
-	if !in.Password.IsEmpty() {
-		if _, err := encodeUnicodePwd(in.Password); err != nil {
-			return WriteResult{}, err // 先校验口令本身，避免创建了账户才发现口令不合法
-		}
-	}
 	attrs := []AttrChange{}
 	addAttr(&attrs, "sAMAccountName", in.SAM)
 	addAttr(&attrs, "userPrincipalName", in.UPN)
@@ -438,49 +437,28 @@ func (s *Service) CreateUser(ctx context.Context, actor access.Actor, in CreateU
 	addAttr(&attrs, "displayName", in.DisplayName)
 	addAttr(&attrs, "description", in.Description)
 	addAttr(&attrs, "mail", in.Mail)
-	res, err := s.AddEntry(ctx, actor, AddRequest{DomainID: in.DomainID, ParentDN: in.ParentDN, RDN: rdn,
-		ObjectClasses: []string{"top", "person", "organizationalPerson", "user"}, Attributes: attrs})
-	if err != nil {
-		return res, err
-	}
+	req := AddRequest{DomainID: in.DomainID, ParentDN: in.ParentDN, RDN: rdn,
+		ObjectClasses: []string{"top", "person", "organizationalPerson", "user"}}
 	if in.Password.IsEmpty() {
-		return res, nil // 无口令：账户保持禁用；目录默认带 PASSWD_NOTREQD，启用会被拒绝，直到先重置口令
+		req.Attributes = attrs
+		return s.AddEntry(ctx, actor, req)
 	}
-	// 直接传同一份 secret.Bytes（共享底层数组），由 ResetPassword 用完清零，不产生 string 副本。
-	if _, err := s.ResetPassword(ctx, actor, PasswordRequest{DomainID: in.DomainID, DN: res.DN, Password: in.Password, MustChange: in.MustChange, initial: true}); err != nil {
-		return res, withHint(err, "用户已创建但口令未设置，账户保持禁用：请在用户详情里重置口令")
-	}
-	// 口令已设置：同一次写入里清除 PASSWD_NOTREQD（并按需启用），不留下「允许空口令」的账户。
-	if _, err := s.finishNewUser(ctx, actor, in.DomainID, res.DN, in.Enabled); err != nil {
-		hint := "用户已创建且口令已设置，但未能清除「允许空口令」标志：请在用户详情里启用或禁用一次账户"
-		if in.Enabled {
-			hint = "用户已创建且口令已设置，但未能启用：请在用户详情里启用账户"
-		}
-		return res, withHint(err, hint)
-	}
-	return res, nil
-}
-
-// finishNewUser 在口令设置之后清除 PASSWD_NOTREQD；enable 为 true 时同时清除 ACCOUNTDISABLE。
-func (s *Service) finishNewUser(ctx context.Context, actor access.Actor, domainID, dn string, enable bool) (WriteResult, error) {
-	pre, _, err := s.typedTarget(ctx, actor, domainID, dn, nil, KindUser)
+	pwd, err := encodeUnicodePwd(in.Password)
 	if err != nil {
-		return WriteResult{}, err
+		return WriteResult{}, err // 先校验口令本身，不进入确认流程
 	}
-	uac, ok := uacOf(pre.Get("userAccountControl"))
-	if !ok {
-		return WriteResult{}, errs.New(CodeWriteInvalid, "读不到该账户的 userAccountControl")
+	uac := uint32(512)
+	if !in.Enabled {
+		uac |= uacDisabled
 	}
-	nu := uac &^ uacPasswdNotReq
-	if enable {
-		nu &^= uacDisabled
+	attrs = append(attrs,
+		AttrChange{Attr: "userAccountControl", Values: []string{strconv.FormatUint(uint64(uac), 10)}},
+		AttrChange{Attr: "unicodePwd", Values: []string{base64.StdEncoding.EncodeToString([]byte(pwd))}, Base64: true})
+	if in.MustChange {
+		attrs = append(attrs, AttrChange{Attr: "pwdLastSet", Values: []string{"0"}})
 	}
-	if nu == uac {
-		return WriteResult{DN: dn, Risk: "low"}, nil
-	}
-	return s.ModifyEntry(ctx, actor, ModifyRequest{DomainID: domainID, DN: dn,
-		Changes: []AttrChange{{Op: OpReplace, Attr: "userAccountControl", Values: []string{strconv.FormatUint(uint64(nu), 10)}}},
-		Expect:  Expect{USNChanged: first(pre, "uSNChanged"), WhenChanged: first(pre, "whenChanged")}})
+	req.Attributes = attrs
+	return s.addEntry(ctx, actor, req, true)
 }
 
 // CreateGroupRequest 新建组。

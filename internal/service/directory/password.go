@@ -34,9 +34,6 @@ type PasswordRequest struct {
 	MustChange bool         `json:"mustChange"` // 下次登录必须改密（pwdLastSet=0）
 	Unlock     bool         `json:"unlock"`     // 同时解锁（lockoutTime=0）
 	Expect     Expect       `json:"expect"`
-	// initial 表示这是 CreateUser 刚建好的账号的初始口令：第二级确认文案按「设置初始口令」写，
-	// 且不提示 PASSWD_NOTREQD 会保留（CreateUser 紧接着会在同一次 UAC 写入里清掉它）。只由服务层内部设置，不进 IPC。
-	initial bool
 }
 
 // ChangePasswordRequest 修改口令（已知旧口令：同一请求里 Delete 旧值 + Add 新值）。两个口令在返回前被清零。
@@ -232,10 +229,8 @@ func (s *Service) ResetPassword(ctx context.Context, actor access.Actor, in Pass
 		touched = append(touched, "lockoutTime")
 	}
 	risk := passwordRisk(pre)
-	kind, keepsNotReq := pwReset, false
-	if in.initial {
-		kind = pwInitial
-	} else if hasNotReq(pre) {
+	keepsNotReq := false
+	if hasNotReq(pre) {
 		// 重置不隐式改 userAccountControl：原带 PASSWD_NOTREQD 的账号重置后仍可空口令，第一级与第二级确认都点明。
 		keepsNotReq = true
 		risk.add(notReqWarnZH, notReqWarnEN)
@@ -243,7 +238,7 @@ func (s *Service) ResetPassword(ctx context.Context, actor access.Actor, in Pass
 	risk.merge(s.location(in.DomainID, dn))
 	return s.run(ctx, actor, &plan{
 		action: act, domainID: in.DomainID, dn: dn, pre: pre, exists: true, risk: risk, expect: in.Expect, touched: touched,
-		reconfirm: accountPasswordReconfirm(dn, kind, keepsNotReq),
+		reconfirm: accountPasswordReconfirm(dn, pwReset, keepsNotReq),
 		summary:   "重置 " + dn + " 的口令",
 		summaryEN: "Reset the password of " + dn,
 		changes:   audit,

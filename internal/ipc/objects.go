@@ -248,7 +248,8 @@ func (s *ObjectService) Delete(ctx context.Context, in ObjectDeleteDTO) (WriteRe
 	return s.done(svc.DeleteObject(ctx, a, in.DomainID, in.DN, directory.Kind(in.Kind), in.Recursive, toExpect(in.Expect)))
 }
 
-// CreateUser 新建用户（可同时设置口令并启用）。
+// CreateUser 新建用户（可同时设置口令并启用）：带口令时新建、unicodePwd 与最终 UAC 在同一次 Add 里写入，
+// 经两级原生确认（#94），任一级取消都不会建出账号。
 func (s *ObjectService) CreateUser(ctx context.Context, in UserCreateDTO) (WriteResultDTO, error) {
 	svc, a, err := s.ready()
 	if err != nil {
