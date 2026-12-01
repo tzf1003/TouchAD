@@ -246,7 +246,7 @@ func TestProjectsAreIsolatedInService(t *testing.T) {
 }
 
 func TestCSVEscapeCoversWhitespaceAndFullWidth(t *testing.T) {
-	risky := []string{"=1+1", "+1", "-1", "@SUM(A1)", "  =cmd", "\t=cmd", "\r=cmd", "\nx", " \t@x", "＝cmd", "＋1", "－1", "＠x", "  ＝x", " =x"}
+	risky := []string{"=1+1", "+1", "-1", "@SUM(A1)", "  =cmd", "\t=cmd", "\r=cmd", "\nx", " \t@x", "＝cmd", "＋1", "－1", "＠x", "  ＝x", " =x", "'-x", "''=cmd"}
 	for _, v := range risky {
 		e := csvEscape(v)
 		if e != "'"+v {

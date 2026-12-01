@@ -392,6 +392,7 @@ export const zhCN = {
   "err.asset.import_has_errors": "文件里有错误行：请修正后重试，或选择「跳过错误行」",
   "err.asset.bad_format": "不支持的导出格式",
   "err.asset.no_directory": "目录服务不可用，无法同步",
+  "err.asset.sync_dc_changed": "同步期间目录连接被重建（可能换了域控），本次结果未写入，请重新同步",
   "ldap.title": "LDAP 浏览器",
   "ldap.domain": "域",
   "ldap.noDomain": "还没有域。先到「域」页面添加并测试连接。",

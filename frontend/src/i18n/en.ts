@@ -391,6 +391,7 @@ export const en: Record<MessageKey, string> = {
   "err.asset.import_has_errors": "The file has invalid rows: fix them, or choose to skip invalid rows",
   "err.asset.bad_format": "Unsupported export format",
   "err.asset.no_directory": "The directory service is unavailable, cannot sync",
+  "err.asset.sync_dc_changed": "The directory connection was rebuilt during sync (possibly to another domain controller); nothing was written, please sync again",
   "ldap.title": "LDAP Explorer",
   "ldap.domain": "Domain",
   "ldap.noDomain": "No domains yet. Add one on the Domains page first.",

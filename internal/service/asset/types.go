@@ -36,6 +36,7 @@ const (
 	CodeImportHasErrors = "asset.import_has_errors"
 	CodeBadFormat       = "asset.bad_format"
 	CodeNoDirectory     = "asset.no_directory"
+	CodeSyncDCChanged   = "asset.sync_dc_changed"
 )
 
 // 上限。

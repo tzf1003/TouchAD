@@ -44,12 +44,14 @@ type fakeDir struct {
 	usn       int64
 	usnBase   int64
 	identity  string // 域控的复制身份（invocationId）
+	domainSID string // 域 SID（孤儿认领时核对）
+	gen       uint64 // 连接代次：换域控（switchDC）或重连时加一
 	// afterFetchPage 在读取变更的第一页返回之后调用（锁已释放）：用来模拟「分页期间目录又被修改」。
 	afterFetchPage func()
 }
 
 func newFakeDir() *fakeDir {
-	return &fakeDir{objs: map[string]*fakeComputer{}, server: "dc1.corp.example", pageSize: 2, usnBase: 1000, identity: "invocation:dc1"}
+	return &fakeDir{objs: map[string]*fakeComputer{}, server: "dc1.corp.example", pageSize: 2, usnBase: 1000, identity: "invocation:dc1", domainSID: "S-1-5-21-1-2-3"}
 }
 
 func (f *fakeDir) put(c fakeComputer) {
@@ -70,6 +72,7 @@ func (f *fakeDir) switchDC(identity, dnsHost string, base int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.identity, f.server, f.usnBase, f.usn = identity, dnsHost, base, 0
+	f.gen++
 	var all []*fakeComputer
 	for _, c := range f.objs {
 		all = append(all, c)
@@ -84,7 +87,7 @@ func (f *fakeDir) switchDC(identity, dnsHost string, base int64) {
 func (f *fakeDir) SyncPoint(_ context.Context, _ access.Actor, _ string) (directory.SyncPoint, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return directory.SyncPoint{Identity: f.identity, DSServiceName: "CN=NTDS Settings," + f.server, Server: f.server, HighestCommittedUSN: f.usnBase + f.usn}, nil
+	return directory.SyncPoint{Identity: f.identity, DSServiceName: "CN=NTDS Settings," + f.server, Server: f.server, HighestCommittedUSN: f.usnBase + f.usn, Generation: f.gen, DomainSID: f.domainSID}, nil
 }
 
 func (f *fakeDir) del(guid string) {
@@ -173,7 +176,7 @@ func (f *fakeDir) search(req directory.SearchRequest) (directory.Page, error) {
 		if len(req.Attributes) != 1 {
 			e.Attributes = append(e.Attributes, attr("objectClass", "top", "computer"), attr("name", c.name), attr("dNSHostName", c.dns),
 				attr("operatingSystem", c.os), attr("operatingSystemVersion", c.osVer), attr("userAccountControl", strconv.Itoa(int(c.uac))),
-				attr("uSNChanged", strconv.FormatInt(c.usn, 10)), attr("whenChanged", c.when.UTC().Format("20060102150405.0Z")))
+				attr("objectSid", f.domainSID+"-"+strconv.Itoa(1000+int(c.usn%900))), attr("uSNChanged", strconv.FormatInt(c.usn, 10)), attr("whenChanged", c.when.UTC().Format("20060102150405.0Z")))
 			if c.logon != nil {
 				e.Attributes = append(e.Attributes, attr("lastLogonTimestamp", c.logon.UTC().Format(time.RFC3339)))
 			}
@@ -747,6 +750,11 @@ func TestSyncReaddedDomainAdoptsOrphans(t *testing.T) {
 	if _, err := e.svc.SetNote(ctx(), local, a.ID, "保留我"); err != nil {
 		t.Fatal(err)
 	}
+	au := a2s(t, e, a.ID)
+	au.Authorization = store.AuthAuthorized
+	if err := e.db.Assets().Update(ctx(), au); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.db.Domains().Delete(ctx(), e.dom.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -763,10 +771,88 @@ func TestSyncReaddedDomainAdoptsOrphans(t *testing.T) {
 	if r.Mode != "full" || r.Added != 0 || r.Total != 3 {
 		t.Fatalf("重新添加域后应认领孤儿而不是新建: %+v", r)
 	}
-	if got := byHost(t, e, "WS01"); got.ID != a.ID || got.DomainID != dom.ID || got.Note != "保留我" {
+	if got := byHost(t, e, "WS01"); got.ID != a.ID || got.DomainID != dom.ID || got.Note != "保留我" || got.Authorization != string(store.AuthUnauthorized) {
 		t.Fatalf("孤儿改挂到新域并保留台账字段: %+v", got)
 	}
 	if n := len(mustList(t, e, Filter{})); n != 3 {
 		t.Fatalf("不应重复: %d", n)
+	}
+}
+
+// B3：同步中途连接被重建（换了域控或同一台但换了代次）→ 本轮放弃，什么都不写、水位不动；
+// 否则会把 A 的身份/水位和 B 的数据一起提交，A 上的变更永久漏掉。
+func TestSyncAbortsWhenConnectionChangesMidRound(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		switch_ func(e *env)
+	}{
+		{"换了域控", func(e *env) { e.dir.switchDC("invocation:dc2", "dc2.corp.example", 10) }},
+		{"同一台域控重连换代次", func(e *env) { e.dir.mu.Lock(); e.dir.gen++; e.dir.mu.Unlock() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			seedThree(t, e)
+			mustSync(t, e, false)
+			before, _ := e.db.Assets().GetSyncState(ctx(), store.DefaultProjectID, e.dom.ID)
+			e.modify("cccccccc-0000-0000-0000-000000000001", "Windows 11 Enterprise") // A 上的变更
+			e.dir.afterFetchPage = func() { tc.switch_(e) }
+			_, err := e.svc.Sync(ctx(), local, e.dom.ID, SyncOptions{}, nil)
+			if errs.Code(err) != CodeSyncDCChanged {
+				t.Fatalf("应放弃本轮: %v", err)
+			}
+			after, _ := e.db.Assets().GetSyncState(ctx(), store.DefaultProjectID, e.dom.ID)
+			if after.InvocationID != before.InvocationID || after.MaxUSN != before.MaxUSN {
+				t.Fatalf("放弃的一轮不得推进水位/身份: %+v -> %+v", before, after)
+			}
+			if byHost(t, e, "WS01").OS == "Windows 11 Enterprise" {
+				t.Fatal("放弃的一轮不得写入任何资产变更")
+			}
+			// 下一轮：身份变了就全量，变更被读到；同一身份就增量，从旧水位继续，变更同样不丢。
+			mustSync(t, e, false)
+			if byHost(t, e, "WS01").OS != "Windows 11 Enterprise" {
+				t.Fatal("下一轮必须读到被放弃那轮漏掉的变更")
+			}
+		})
+	}
+}
+
+func a2s(t *testing.T, e *env, id string) store.Asset {
+	t.Helper()
+	a, err := e.db.Assets().Get(ctx(), store.DefaultProjectID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// 同名域但域 SID 不同（重建的林）：不认领孤儿，旧资产原样留着，新域的设备另建。
+func TestSyncDoesNotAdoptOrphansOfAnotherDomainSID(t *testing.T) {
+	e := newEnv(t)
+	seedThree(t, e)
+	mustSync(t, e, false)
+	if err := e.db.Domains().Delete(ctx(), e.dom.ID); err != nil {
+		t.Fatal(err)
+	}
+	dom := e.dom
+	dom.ID, dom.Name = store.NewID(), "corp2"
+	if err := e.db.Domains().Create(ctx(), dom); err != nil {
+		t.Fatal(err)
+	}
+	e.dom = dom
+	e.dir.mu.Lock()
+	e.dir.domainSID = "S-1-5-21-9-9-9"
+	e.dir.mu.Unlock()
+	r := mustSync(t, e, false)
+	if r.Added != 3 || len(r.Warnings) == 0 {
+		t.Fatalf("SID 不同不应认领孤儿: %+v", r)
+	}
+	orph := 0
+	for _, a := range mustList(t, e, Filter{}) {
+		if a.DomainID == "" {
+			orph++
+		}
+	}
+	if orph != 3 {
+		t.Fatalf("旧孤儿应原样保留: %d", orph)
 	}
 }

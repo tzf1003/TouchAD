@@ -287,6 +287,16 @@ func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Doma
 	if err != nil {
 		return res, err
 	}
+	// 收尾再读一次同步点：开头读的基准与中间的搜索各自租连接，连接中途断开、重连到另一台域控时，
+	// 会把 A 的身份/水位和 B 的数据一起提交，A 上落在「旧水位～新水位」之间而本轮没读到的变更就永久漏掉。
+	// 代次或身份与开头不一致就放弃本轮（什么都不写，水位保持不动），下一轮从旧水位重新来。
+	end, err := s.dir.SyncPoint(ctx, actor, domainID)
+	if err != nil {
+		return res, err
+	}
+	if end.Generation != sp.Generation || end.Identity != sp.Identity {
+		return res, errs.New(CodeSyncDCChanged, "同步期间目录连接被重建（可能换了域控），本次结果不可信，未写入任何变更").WithHint("请重新同步")
+	}
 	res.Fetched = len(fetched)
 	for _, f := range fetched {
 		present[f.guid] = true // 枚举与读取之间新建的对象
@@ -302,14 +312,24 @@ func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Doma
 		return res, err
 	}
 	// 域被删除后重新添加（新 ID、同域名）：之前留下的孤儿资产（domain_id 为空）改挂到新域，按 GUID 对账，不重复新建。
-	for i := range known {
-		if known[i].DomainID != domainID {
-			known[i].DomainID, known[i].UpdatedAt = domainID, s.now()
-			if err := s.st.Assets().Update(ctx, known[i]); err != nil {
+	// 认领前核对域 SID：只靠「项目 + 域名」不够（同名但不是同一个域，例如重建的林/实验域），
+	// 不一致或无法核对（读不到域 SID、孤儿没有 SID）的一律不认领、也不参与本轮对账。认领时授权状态重置为未授权：
+	// 授权是对「这个域里的这台设备」的决定（#26），域换了，旧的授权不能自动继承。
+	kept := known[:0]
+	for _, a := range known {
+		if a.DomainID != domainID {
+			if !sameDomainSID(a.SID, end.DomainSID) {
+				res.Warnings = append(res.Warnings, "孤儿资产 "+a.Hostname+" 的域 SID 与当前域不一致或无法核对，未认领")
+				continue
+			}
+			a.DomainID, a.Authorization, a.UpdatedAt = domainID, store.AuthUnauthorized, s.now()
+			if err := s.st.Assets().Update(ctx, a); err != nil {
 				return res, err
 			}
 		}
+		kept = append(kept, a)
 	}
+	known = kept
 	byGUID := make(map[string]store.Asset, len(known))
 	for _, a := range known {
 		byGUID[a.ObjectGUID] = a
@@ -426,4 +446,10 @@ func (s *Service) upsert(ctx context.Context, f dirFields, byGUID map[string]sto
 	byGUID[f.guid] = a
 	res.Added++
 	return nil
+}
+
+// sameDomainSID 判断对象 SID（域 SID + RID）是否属于给定的域 SID；任一为空都视为无法确认。
+func sameDomainSID(objectSID, domainSID string) bool {
+	i := strings.LastIndex(objectSID, "-")
+	return domainSID != "" && i > 0 && strings.EqualFold(objectSID[:i], domainSID)
 }

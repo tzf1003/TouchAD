@@ -109,7 +109,7 @@ func formulaRisky(v string) bool {
 
 // stripFormulaEscape 还原导出时为防公式注入加的前导单引号。
 func stripFormulaEscape(v string) string {
-	if len(v) >= 2 && v[0] == '\'' && formulaRisky(v[1:]) {
+	if len(v) >= 2 && v[0] == '\'' && formulaRisky(strings.TrimLeft(v[1:], "'")) {
 		return v[1:]
 	}
 	return v
@@ -119,7 +119,8 @@ func stripFormulaEscape(v string) string {
 // 或以制表符、回车、换行开头的单元格前面加一个单引号，
 // 这样 Excel/Sheets/LibreOffice 把它当文本而不是公式。
 func csvEscape(v string) string {
-	if formulaRisky(v) {
+	// 原值本身以 ' 开头、去掉前导 ' 后又像公式（如 "'-x"）：同样多加一个 '，导入时只去掉一个，往返不丢信息。
+	if formulaRisky(v) || (v != "" && v[0] == '\'' && formulaRisky(strings.TrimLeft(v, "'"))) {
 		return "'" + v
 	}
 	return v

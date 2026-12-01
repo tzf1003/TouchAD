@@ -323,6 +323,10 @@ func TestLabSyncAddModifyDelete(t *testing.T) {
 	if err != nil || !st.Synced || st.Server == "" {
 		t.Fatalf("SyncStatus: %+v %v", st, err)
 	}
+	// 真实 Samba 域控必须给出 invocationId 身份，而不是退回 ds: 前缀（那样检测不到备份还原）。
+	if state, err := lb.db.Assets().GetSyncState(ctx, store.DefaultProjectID, lb.domID); err != nil || !strings.HasPrefix(state.InvocationID, "invocation:") || state.MaxUSN <= 0 {
+		t.Fatalf("同步状态应记 invocationId 身份与 highestCommittedUSN: %+v %v", state, err)
+	}
 }
 
 func labAsset(t *testing.T, lb *lab, host string) Asset {

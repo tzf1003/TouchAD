@@ -24,9 +24,16 @@ type SyncPoint struct {
 	// HighestCommittedUSN 是这一刻 RootDSE 里的 highestCommittedUSN：之后提交的变更其 uSNChanged 一定更大。
 	// 做增量的调用方必须在**搜索之前**取它并作为下一轮水位；不能用已读对象的最大 uSNChanged（分页不是快照）。
 	HighestCommittedUSN int64
+	// Generation 是读取这个同步点时所用连接的代次。连接中途断开重连会换代次（可能连到另一台域控）；
+	// 调用方在收尾时再读一次同步点，代次或身份与开头不一致就必须放弃本轮，不能把前后两台域控的数据混在一起提交。
+	Generation uint64
+	// DomainSID 是本域的域 SID（默认命名上下文对象的 objectSid），读不到为空串。资产同步用它核对「孤儿资产」是否属于同一个域。
+	DomainSID string
 }
 
 // SyncPoint 现读一次 RootDSE（不用连接时缓存的那份：highestCommittedUSN 每次都变）与 NTDS Settings 的 invocationId。
+// 注意：读不到 invocationId 时退回 `ds:` + dsServiceName，这个身份在域控从备份还原后不变，因此检测不到「还原」，
+// 只能检测到换了一台域控；还原后 USN 回退的场景要求 invocationId 可读（AD 默认允许已认证用户读取）。
 // 动作 directory.read。
 func (s *Service) SyncPoint(ctx context.Context, actor access.Actor, domainID string) (SyncPoint, error) {
 	if domainID == "" {
@@ -37,13 +44,14 @@ func (s *Service) SyncPoint(ctx context.Context, actor access.Actor, domainID st
 		return SyncPoint{}, err
 	}
 	var sp SyncPoint
-	err = s.do(ctx, actor, domainID, 0, func(c ldapx.Conn, _ uint64) error {
+	err = s.do(ctx, actor, domainID, 0, func(c ldapx.Conn, gen uint64) error {
 		rd, e := c.RootDSE(ctx)
 		if e != nil {
 			return e
 		}
-		sp = SyncPoint{DSServiceName: rd.DSServiceName, Server: rd.DNSHostName}
+		sp = SyncPoint{DSServiceName: rd.DSServiceName, Server: rd.DNSHostName, Generation: gen}
 		sp.HighestCommittedUSN, _ = strconv.ParseInt(strings.TrimSpace(rd.HighestCommittedUSN), 10, 64)
+		sp.DomainSID = s.domainSID(ctx, c, domainID)
 		if rd.DSServiceName == "" {
 			return nil
 		}
