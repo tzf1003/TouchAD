@@ -163,6 +163,27 @@ func TestIdleSweep(t *testing.T) {
 	}
 }
 
+// Touch 刷新空闲计时：长时间运行的操作期间连接不应被空闲回收误杀。
+func TestTouchDefersIdleSweep(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	m := newMgr(&recorder{}, clock)
+	l, _ := m.Get(context.Background(), "k", "fp", func(context.Context) (*fakeConn, error) { return &fakeConn{}, nil })
+	advance(50 * time.Second)
+	m.Touch("k")
+	m.Touch("nope") // 未知 key 无副作用
+	advance(50 * time.Second)
+	if m.Sweep() != 0 || l.Conn.closed.Load() {
+		t.Fatal("Touch 后未满空闲期不应回收")
+	}
+	advance(20 * time.Second)
+	if m.Sweep() != 1 {
+		t.Fatal("Touch 之后空闲满期应回收")
+	}
+}
+
 func TestClose(t *testing.T) {
 	m := newMgr(&recorder{}, nil)
 	l, _ := m.Get(context.Background(), "k", "fp", func(context.Context) (*fakeConn, error) { return &fakeConn{}, nil })

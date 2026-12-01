@@ -16,6 +16,8 @@ const (
 	StageTCP      Stage = "tcp"
 	StageTLS      Stage = "tls"
 	StageKerberos Stage = "kerberos"
+	StageAuth     Stage = "auth"  // 远程管理协议（WinRM/SSH）的认证阶段
+	StageShell    Stage = "shell" // 远程管理协议创建 shell/会话并执行的阶段
 	StageBind     Stage = "bind"
 	StageRootDSE  Stage = "rootdse"
 )

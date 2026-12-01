@@ -145,6 +145,14 @@ const (
 	ActRemoteShell = "remote.shell"
 )
 
+// 远程管理（#27，WinRM）。连接/只读查询专用；命令执行复用上面的 ActRemoteExec，由服务层把请求风险提到高风险。
+const (
+	// ActRemoteConnect 建立（或重建）到设备的远程会话：拨号并认证，不执行命令，记审计。
+	ActRemoteConnect = "remote.connect"
+	// ActRemoteQuery 由 Go 侧内置功能发起的只读远程查询（如读取进程/服务列表）：低风险，每次都写审计（远程操作不省略）。
+	ActRemoteQuery = "remote.query"
+)
+
 // DefaultActions 是 P1 的动作注册表。
 func DefaultActions() map[string]ActionSpec {
 	return map[string]ActionSpec{
@@ -201,6 +209,9 @@ func DefaultActions() map[string]ActionSpec {
 		ActDirectoryRename: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryImport: {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActDirectoryExport: {MinRisk: RiskLow, AuditAllowed: true},
+		// 远程管理（WinRM）：连接与只读查询不受只读模式约束；remote.exec 的注册在上面（与 SSH 共用，MinRisk 低），WinRM 服务层对每条命令把请求风险提到高风险。
+		ActRemoteConnect: {MinRisk: RiskLow, AuditAllowed: true},
+		ActRemoteQuery:   {MinRisk: RiskLow, AuditAllowed: true},
 		// 口令：写类 + 改变目标 + 恒为高风险。
 		ActDirectoryResetPassword:  {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActDirectoryChangePassword: {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},

@@ -42,6 +42,8 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | directory | `directory.invalid_filter`（带位置与原因，不发请求）`directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired`（连接重建后旧分页游标失效，重新查询）`directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter`（MCP 来源按敏感属性过滤）`directory.query_name_taken` `directory.query_bad_name` `directory.query_filter_too_long` `directory.query_base_too_long` `directory.query_too_many_attrs` `directory.query_bad_attr`（保存查询的字段校验） | 目录读取与保存查询 |
 | ssh / remote（#28，服务层；IPC 随 #29/#30 绑定） | `ssh.handshake.failed` `ssh.hostkey.changed`（主机密钥与已记录的不一致、或服务器不再提供已固定类型的密钥，**阻断**，未发送凭据；须经「替换主机密钥」显式处置）`ssh.hostkey.rejected` `ssh.hostkey.unsupported` `ssh.hostkey.failed` `ssh.auth.failed` `ssh.key.invalid` `ssh.key.passphrase_required` `ssh.config.invalid` `ssh.session.failed` `ssh.exec.exit_missing` `ssh.connection.lost` `ssh.known_host.not_found` `ssh.known_host.changed`（确认期间已固定的记录被改动，需重新操作）`ssh.known_host.unchanged` `remote.device_not_authorized`（设备授权 #26 未接入前一律拒绝）`remote.invalid_target` `remote.credential_kind` | 阶段 `dns`/`tcp`/`handshake`/`hostkey`/`auth`；首次连接的主机密钥经原生确认框（SHA256 指纹）固定到 `ssh_known_hosts` |
 | 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |
+| remote（#27） | `remote.device_unauthorized`（设备不在授权清单；#26 未实现前一律如此，fail closed）`remote.authorizer_failed` `remote.device_not_found` `remote.unsupported_protocol` `remote.invalid_request` `remote.failed` `remote.audit_incomplete` | 远程会话服务；Guard 拒绝沿用 `access.*` |
+| winrm（#27） | `winrm.dns.*` `winrm.tcp.*` `winrm.tls.*`（含 `winrm.tls.pin_mismatch`、`unknown_authority`、`hostname_mismatch`、`cert_expired`）`winrm.auth.rejected` `winrm.auth.failed` `winrm.kerberos.salt_unsupported` `winrm.shell.*` `winrm.exec_timeout` `winrm.stdin_unsupported` `winrm.output_write_failed` `winrm.output_too_large` `winrm.cancelled` `winrm.cancel_unverified`（已要求终止但没能确认远端进程退出，按「可能仍在运行」处理） | 随 `stage`（dns/tcp/tls/auth/shell）给出；Kerberos 取票据失败沿用 `ldap.kerberos.*` |
 
 ## 3. 服务
 
@@ -175,6 +177,15 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.sync`、`asset.
 `Get(key)` / `List()` / `Set(key, jsonText)`：值是 **JSON 文本**。键白名单只含界面偏好：`ui.theme`、`ui.language`、`ui.table_density`、`ui.session_timeout`、`operator.name`。
 **安全相关开关（读写模式、审批人约束、风险阈值）不在这里**，只能走 `AccessService` 的专用方法。
 
+### RemoteService（#27）
+远程会话的**只读状态与断开**。刻意不提供 `Connect`/`Exec`：连接与命令执行目前只有 Go 侧内置功能能发起（设备授权清单 #26、终端 #28 落地后再按需开放），页面没有直接下发远程命令的入口。
+| 方法 | 说明 |
+|---|---|
+| `Sessions()` → `RemoteStatusDTO[]` | 当前会话（设备 × 凭据）及状态 |
+| `Disconnect(deviceId, credentialId)` → 断开数 | `credentialId` 为空则断开该设备全部会话。断开是收紧动作，不需要确认 |
+
+`RemoteStatusDTO{deviceId,credentialId,protocol,state,reason?,code?,generation,at}`，`state` ∈ `idle|connecting|connected|degraded|disconnected|auth_failed|unreachable|tls_error`。事件 `remote:status`（`RemoteStatusDTO`）：状态变化时广播。连接前必须通过「设备在授权清单内」检查与 Guard，并写两段式审计；设备台账（#24）与授权清单（#26）合并前没有设备来源，授权器默认一律拒绝。
+
 ## 4. 审计的两阶段
 
 每次受 Guard 管控的操作写两条记录，共享 `requestId`：
@@ -203,6 +214,7 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.sync`、`asset.
 | `access:changed` | `AccessStateDTO` | 读写状态变化或写模式到期 |
 | `audit:appended` | `AuditRecordDTO` | 新增审计记录 |
 | `asset:sync` | `AssetProgressDTO` | 资产目录同步进度 |
+| `remote:status` | `RemoteStatusDTO` | 远程会话状态变化（连接中/已连接/重连/断开/认证失败…） |
 
 ## 7. 新增接口的检查清单
 

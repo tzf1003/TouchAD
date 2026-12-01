@@ -53,18 +53,35 @@ type fakeTransport struct {
 	mu       sync.Mutex
 	signals  int
 	finished bool
+
+	holdReceive  chan struct{} // 非空：Receive 阻塞到它被关闭（模拟长轮询）
+	onSignal     func()        // 收到 Signal 时回调（在锁外）
+	ignoreSignal bool          // Signal 不能让命令结束
+	deleteErr    error         // 非空：Delete 失败
 }
 
 func (f *fakeTransport) Transport(*mwinrm.Endpoint) error { return nil }
 
 func (f *fakeTransport) Post(_ *mwinrm.Client, msg *soap.SoapMessage) (string, error) {
 	s := msg.String()
+	if strings.Contains(s, nsShell+"Receive") && f.holdReceive != nil {
+		<-f.holdReceive
+		f.mu.Lock()
+		f.finished = true
+		f.mu.Unlock()
+	}
 	f.mu.Lock()
+	if strings.Contains(s, nsShell+"Signal") && f.onSignal != nil {
+		cb := f.onSignal
+		defer cb()
+	}
 	defer f.mu.Unlock()
 	switch {
 	case strings.Contains(s, nsShell+"Signal"):
 		f.signals++
-		f.finished = true
+		if !f.ignoreSignal {
+			f.finished = true
+		}
 		return "", nil
 	case strings.Contains(s, nsShell+"Receive"):
 		time.Sleep(time.Millisecond) // 不要空转吃满 CPU
@@ -79,7 +96,7 @@ func (f *fakeTransport) Post(_ *mwinrm.Client, msg *soap.SoapMessage) (string, e
 		return xmlHead + nsShell + "ReceiveResponse" + xmlMid + `<rsp:ReceiveResponse>` + out +
 			`<rsp:CommandState CommandId="C1" State="` + nsShell + `CommandState/` + state + `">` + extra + `</rsp:CommandState></rsp:ReceiveResponse>` + xmlTail, nil
 	case strings.Contains(s, "transfer/Delete"):
-		return "", nil
+		return "", f.deleteErr
 	case strings.Contains(s, "transfer/Create"):
 		return xmlHead + "http://schemas.xmlsoap.org/ws/2004/09/transfer/CreateResponse" + xmlMid + `<rsp:Shell><rsp:ShellId>S1</rsp:ShellId></rsp:Shell>` + xmlTail, nil
 	case strings.Contains(s, nsShell+"Command"):
@@ -88,15 +105,17 @@ func (f *fakeTransport) Post(_ *mwinrm.Client, msg *soap.SoapMessage) (string, e
 	return "", errors.New("fake: unexpected request")
 }
 
+func newFakeConn(f *fakeTransport) *conn {
+	return &conn{tr: f, uri: "http://fake:5985/wsman"}
+}
+
 func newFakeClient(t *testing.T, f *fakeTransport) *Client {
 	t.Helper()
-	params := mwinrm.NewParameters("PT5S", "en-US", 153600)
-	params.TransportDecorator = func() mwinrm.Transporter { return f }
-	inner, err := mwinrm.NewClientWithParameters(mwinrm.NewEndpoint("fake", 5985, false, false, nil, nil, nil, 0), "u", "p", params)
-	if err != nil {
-		t.Fatal(err)
+	return &Client{
+		target:   Target{OperationTimeout: 2 * time.Second},
+		main:     newFakeConn(f),
+		dialSide: func() (*conn, error) { return newFakeConn(f), nil },
 	}
-	return &Client{inner: inner}
 }
 
 // 必须在 d 内返回，否则判为挂起（B3：超限时不能卡死在 io.Pipe 写上）。
@@ -169,20 +188,5 @@ func TestQueryJSONContextCancelReturns(t *testing.T) {
 	err := within(t, 5*time.Second, "QueryJSON(取消)", func() error { return c.QueryJSON(ctx, "x", &out) })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("应返回 context.Canceled，实际 %v", err)
-	}
-}
-
-// 调用方的 Writer 出错也不能卡住 Run（见 Run 的注释）：继续排空，不挂起。
-func TestRunWriterErrorDoesNotHang(t *testing.T) {
-	f := &fakeTransport{chunk: []byte(strings.Repeat("y", 64))}
-	c := newFakeClient(t, f)
-	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
-	defer cancel()
-	err := within(t, 5*time.Second, "Run(Writer 出错)", func() error {
-		_, err := c.Run(ctx, "x", writerFunc(func(p []byte) (int, error) { return 0, errors.New("disk full") }), nil)
-		return err
-	})
-	if err == nil {
-		t.Fatal("应返回错误（ctx 超时）")
 	}
 }

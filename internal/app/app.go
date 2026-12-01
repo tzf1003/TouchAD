@@ -24,6 +24,7 @@ import (
 	"github.com/tzf1003/touchad/internal/service/credential"
 	"github.com/tzf1003/touchad/internal/service/directory"
 	"github.com/tzf1003/touchad/internal/service/domain"
+	remotesvc "github.com/tzf1003/touchad/internal/service/remote"
 	"github.com/tzf1003/touchad/internal/service/security"
 	"github.com/tzf1003/touchad/internal/service/settings"
 	"github.com/tzf1003/touchad/internal/service/system"
@@ -62,6 +63,7 @@ type App struct {
 	Credential  *ipc.CredentialService
 	AuditSvc    *ipc.AuditService
 	SettingsIP  *ipc.SettingsService
+	RemoteIP    *ipc.RemoteService
 
 	// Start 之后可用：
 	Store       store.Store
@@ -73,6 +75,7 @@ type App struct {
 	Security    *security.Service
 	Domain      *domain.Service
 	Directory   *directory.Service
+	Remote      *remotesvc.Service
 	AuditLog    *auditlog.Service
 	Operator    access.Actor
 
@@ -91,12 +94,12 @@ func New(env system.Env, deps Deps, log *slog.Logger) *App {
 	m := ipc.NewMapper(log, redact.String)
 	return &App{log: log, env: env, deps: deps,
 		System: ipc.NewSystemService(m), Domains: ipc.NewDomainService(m), DirectoryIP: ipc.NewDirectoryService(m), Objects: ipc.NewObjectService(m), LdifIP: ipc.NewLdifService(m), Assets: ipc.NewAssetService(m), Access: ipc.NewAccessService(m),
-		Credential: ipc.NewCredentialService(m), AuditSvc: ipc.NewAuditService(m), SettingsIP: ipc.NewSettingsService(m)}
+		Credential: ipc.NewCredentialService(m), AuditSvc: ipc.NewAuditService(m), SettingsIP: ipc.NewSettingsService(m), RemoteIP: ipc.NewRemoteService(m)}
 }
 
 // Bindings 返回要交给 mygo.Bind 的服务。
 func (a *App) Bindings() []any {
-	return []any{a.System, a.Domains, a.DirectoryIP, a.Objects, a.LdifIP, a.Assets, a.Access, a.Credential, a.AuditSvc, a.SettingsIP}
+	return []any{a.System, a.Domains, a.DirectoryIP, a.Objects, a.LdifIP, a.Assets, a.Access, a.Credential, a.AuditSvc, a.SettingsIP, a.RemoteIP}
 }
 
 // Start 在 App.WhenReady 之后调用：打开数据库（含迁移）、装配 Guard 与业务服务。
@@ -147,6 +150,10 @@ func (a *App) Start(ctx context.Context) error {
 	a.Directory.SetNotify(ipc.BroadcastDirectory)
 	queries := directory.NewQueries(db, a.Guard)
 	a.Domain.OnChange(a.Directory.Forget) // 域配置变更/删除时回收对应的目录连接
+	// 远程会话（#27）：设备台账（#24）与设备授权清单（#26）还没有实现——默认没有设备来源、授权器一律拒绝（fail closed），
+	// 所以此时任何连接与命令都会被拒绝并留审计；#24/#26 合并后在这里注入 Devices 与 Authorizer。
+	a.Remote = remotesvc.New(a.Guard, remotesvc.Deps{Credentials: a.Credentials, Dialer: remoteDialer{}}, 0)
+	a.Remote.SetNotify(ipc.BroadcastRemote)
 	a.AuditLog = auditlog.New(a.Guard, a.Audit)
 	actor := func() access.Actor { return a.Operator }
 
@@ -163,11 +170,13 @@ func (a *App) Start(ctx context.Context) error {
 	ipc.AttachCredential(a.Credential, a.Credentials, actor)
 	ipc.AttachAudit(a.AuditSvc, a.AuditLog, actor)
 	ipc.AttachSettings(a.SettingsIP, a.Settings, actor)
+	ipc.AttachRemote(a.RemoteIP, a.Remote)
 
 	sweepCtx, cancel := context.WithCancel(context.Background())
 	a.stop = cancel
 	go a.sweepWriteMode(sweepCtx)
 	go a.Directory.Run(sweepCtx)
+	go a.Remote.Run(sweepCtx)
 	return nil
 }
 
@@ -197,6 +206,9 @@ func (a *App) RecycleConnections(reason string) {
 	if a.Directory != nil {
 		a.Directory.RecycleAll(reason)
 	}
+	if a.Remote != nil {
+		a.Remote.RecycleAll(reason) // 远程会话同样：锁屏/休眠/写模式回只读后须重新经授权与 Guard 建立
+	}
 }
 
 // Close 释放资源（退出时调用）。
@@ -206,6 +218,9 @@ func (a *App) Close() error {
 	}
 	if a.Directory != nil {
 		a.Directory.Close()
+	}
+	if a.Remote != nil {
+		a.Remote.Close()
 	}
 	if a.Store != nil {
 		return a.Store.Close()

@@ -1038,6 +1038,19 @@ export interface ProbeState {
   probedAt: string;
 }
 
+/** RemoteStatusDTO 是一条远程会话的状态。 */
+export interface RemoteStatusDTO {
+  deviceId: string;
+  credentialId: string;
+  protocol: string;
+  /** idle|connecting|connected|degraded|disconnected|auth_failed|unreachable|tls_error */
+  state: string;
+  reason?: string;
+  code?: string;
+  generation: number;
+  at: string;
+}
+
 /** RightBit 是访问掩码里置位的一项。 */
 export interface RightBit {
   /** DS_READ_PROP 等 */
@@ -1519,6 +1532,19 @@ export const SettingsService = {
   set: bind<[string, string], void>("SettingsService.Set", (key: string, value: string) => [key, value]),
 } as const;
 
+/**
+ * RemoteService 暴露远程会话的只读状态与「断开」。
+ *
+ * 刻意不提供 Connect / Exec：连接与命令执行目前只有 Go 侧内置功能可以发起（设备授权清单 #26 与终端 #28 落地后再按需开放），
+ * 页面没有任何能直接下发远程命令的入口；断开是收紧动作，不需要确认。
+ */
+export const RemoteService = {
+  /** Disconnect 断开设备上的远程会话；credentialId 为空则断开该设备的全部会话。返回断开的会话数。 */
+  disconnect: bind<[string, string], number>("RemoteService.Disconnect", (deviceID: string, credentialID: string) => [deviceID, credentialID]),
+  /** Sessions 返回当前已知的远程会话（不含空闲/已回收的）。 */
+  sessions: bind<[], RemoteStatusDTO[]>("RemoteService.Sessions", () => []),
+} as const;
+
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
@@ -1535,4 +1561,6 @@ export const events = {
   domainStatus: event<DomainDTO>("domain:status"),
   /** LdifProgressEvent 在 LDIF 导入过程中广播进度。 */
   ldifProgress: event<LdifProgressDTO>("ldif:progress"),
+  /** RemoteStatusEvent 在远程会话状态变化（连接中、已连接、降级重连、断开、认证失败……）时广播。 */
+  remoteStatus: event<RemoteStatusDTO>("remote:status"),
 } as const;

@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
+	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/secret"
 )
 
@@ -256,4 +257,54 @@ func TestWinHostOpenSSH(t *testing.T) {
 		c2.Close()
 		t.Fatal("主机密钥不符却连上了")
 	}
+}
+
+// 分阶段诊断在真实 WinRM 上的落点：成功时各阶段依次通过；口令错落在 auth；端口关闭落在 tcp；HTTPS 自签证书未信任落在 tls。
+func TestWinHostProbe(t *testing.T) {
+	e := winhostEnv(t)
+	probe := func(tg Target) (map[diag.Stage]diag.Status, *diag.Error) {
+		got := map[diag.Stage]diag.Status{}
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		err := Probe(ctx, tg, func(r diag.StageResult) { got[r.Stage] = r.Status })
+		if err == nil {
+			return got, nil
+		}
+		de, ok := diag.As(err)
+		if !ok {
+			t.Fatalf("Probe 应返回 *diag.Error: %T %v", err, err)
+		}
+		return got, de
+	}
+	t.Run("ok", func(t *testing.T) {
+		st, de := probe(e.target(AuthNTLM, false))
+		if de != nil {
+			t.Fatalf("Probe: %+v", de)
+		}
+		if st[diag.StageAuth] != diag.StatusOK || st[diag.StageShell] != diag.StatusOK {
+			t.Fatalf("auth/shell 应通过: %v", st)
+		}
+	})
+	t.Run("wrong password → auth", func(t *testing.T) {
+		tg := e.target(AuthNTLM, false)
+		tg.Password = secret.FromString(e.pass + "-wrong")
+		_, de := probe(tg)
+		if de == nil || de.Stage != diag.StageAuth {
+			t.Fatalf("应落在 auth 阶段: %+v", de)
+		}
+	})
+	t.Run("closed port → tcp", func(t *testing.T) {
+		tg := e.target(AuthNTLM, false)
+		tg.Port = 5999
+		_, de := probe(tg)
+		if de == nil || de.Stage != diag.StageTCP {
+			t.Fatalf("应落在 tcp 阶段: %+v", de)
+		}
+	})
+	t.Run("untrusted https certificate → tls", func(t *testing.T) {
+		_, de := probe(e.target(AuthBasic, true))
+		if de == nil || de.Stage != diag.StageTLS || de.Code != CodeTLSUnknownCA {
+			t.Fatalf("应落在 tls 阶段（未知签发机构）: %+v", de)
+		}
+	})
 }

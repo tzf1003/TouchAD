@@ -29,21 +29,10 @@ type httpsTransporter struct {
 
 // newHTTPSTransporter：base 取消后所有在途 Post 立刻返回（Transporter 接口不带 ctx，单次调用的取消走 WinRS Signal，见 Client.Run）。
 func newHTTPSTransporter(base context.Context, t Target) (*httpsTransporter, error) {
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: t.Host}
-	if t.TLS.SkipVerify {
-		cfg.InsecureSkipVerify = true //nolint:gosec // 调用方显式选择且已过 Guard/原生确认；有 pin 时 certpin.Apply 会覆盖
+	cfg, err := tlsConfig(t)
+	if err != nil {
+		return nil, err
 	}
-	if t.TLS.CAPEM != "" {
-		pool, err := x509.SystemCertPool()
-		if err != nil || pool == nil {
-			pool = x509.NewCertPool()
-		}
-		if !pool.AppendCertsFromPEM([]byte(t.TLS.CAPEM)) {
-			return nil, errors.New("winrm: no valid certificate in CA PEM")
-		}
-		cfg.RootCAs = pool
-	}
-	certpin.Apply(cfg, t.Host, t.TLS.Pins, t.TLS.Observer)
 	dialAddr := ""
 	if t.Addr != "" {
 		dialAddr = net.JoinHostPort(t.Addr, fmt.Sprint(t.port()))
@@ -92,7 +81,29 @@ func (h *httpsTransporter) Post(c *mwinrm.Client, msg *soap.SoapMessage) (string
 		return "", fmt.Errorf("winrm: read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("winrm: http %d: %s", resp.StatusCode, truncate(strings.TrimSpace(string(body)), 300))
+		return "", &HTTPError{Status: resp.StatusCode, Body: truncate(strings.TrimSpace(string(body)), 300)}
 	}
 	return string(body), nil
+}
+
+// tlsConfig 构造 HTTPS 的 TLS 配置。校验顺序与 LDAP 一致（ARCHITECTURE.md §6.1）：
+// 有 pin → 只认叶证书 SPKI（certpin.Apply 覆盖其余校验，不符即中止，不回退 CA 链、不跳过）；
+// 否则 CA 链（系统根 + 额外 CA）；仅在调用方显式选择（已过 Guard/原生确认）时才跳过校验。
+func tlsConfig(t Target) (*tls.Config, error) {
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: t.Host}
+	if t.TLS.SkipVerify {
+		cfg.InsecureSkipVerify = true //nolint:gosec // 调用方显式选择且已过 Guard/原生确认；有 pin 时 certpin.Apply 会覆盖
+	}
+	if t.TLS.CAPEM != "" {
+		pool, err := x509.SystemCertPool()
+		if err != nil || pool == nil {
+			pool = x509.NewCertPool()
+		}
+		if !pool.AppendCertsFromPEM([]byte(t.TLS.CAPEM)) {
+			return nil, errors.New("winrm: no valid certificate in CA PEM")
+		}
+		cfg.RootCAs = pool
+	}
+	certpin.Apply(cfg, t.Host, t.TLS.Pins, t.TLS.Observer)
+	return cfg, nil
 }
