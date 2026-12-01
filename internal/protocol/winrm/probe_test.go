@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tzf1003/touchad/internal/protocol/diag"
+	"github.com/tzf1003/touchad/internal/remote"
 	"github.com/tzf1003/touchad/internal/secret"
 )
 
@@ -127,4 +128,17 @@ func TestProbeStages(t *testing.T) {
 			t.Fatalf("端点不是 WinRM（未启用/被别的服务占用）应落在 shell 阶段: %+v", e)
 		}
 	})
+}
+
+// WinRM 不转发标准输入：给了 Stdin 必须明确拒绝，而不是静默丢弃，且不发出任何网络请求。
+func TestExecRejectsStdin(t *testing.T) {
+	c, err := New(Target{Host: "127.0.0.1", Port: 1, Auth: AuthNTLM, Username: "u", Password: secret.FromString("p")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, err = c.Exec(context.Background(), remote.Command{Line: "whoami", Stdin: strings.NewReader("x")}, remote.Streams{})
+	if e, ok := diag.As(err); !ok || e.Code != CodeStdinUnsupported {
+		t.Fatalf("应返回 %s: %v", CodeStdinUnsupported, err)
+	}
 }
