@@ -109,6 +109,27 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 
 事件 `ldif:progress`（`LdifProgressDTO{done,total,failed,skipped}`）。
 
+### AssetService（#24）
+资产台账：**LDAP 计算机对象**与**在线设备（探测）**是两个独立维度，`AssetDTO` 里分别是 `directory`（`state=present|deleted`、`enabled`、`whenChanged`、`syncedAt`…）与 `probe`（`online`、`probedAt`；从未探测为 `null`，探测由 #25 接入）。每个字段在 `fieldSources` 里带来源（`ldap`/`manual`/`probe`）与最近变更时间。`authorization` 是授权管理状态（#26 接入，默认 `unauthorized`，本服务不提供修改方法）。所有数据都按默认项目读写，表均带 `project_id`。目录来源的字符串一律按纯文本渲染。
+
+| 方法 | 说明 |
+|---|---|
+| `List({filter,sort,desc,offset,limit})` | 搜索（主机名/FQDN/IP/OS/OU/备注/标签）、筛选（域、OU、OS、标签、仅收藏、来源、目录状态 `present\|deleted`、在线 `online\|offline\|unknown`、授权状态）、排序（白名单键，未知键回退主机名）、分页（默认 100，最大 1000）。`asset.read` |
+| `Groups(by, filter)` | 分组视图，`by` 为 `domain\|ou\|os\|tag`；`key` 为空表示「未设置」 |
+| `Get(id)` | 单台设备 |
+| `Create(input)` / `Update(id, input)` / `Delete(id)` | 手工录入/编辑/删除非域设备。目录同步的设备只能改 `ip`（其余字段来自目录，传不同值返回 `asset.ldap_owned_field`），不能删除（`asset.not_manual`）——对象从目录消失时只标记为「目录中已删除」，台账保留 |
+| `SetTags(id, tags)` / `SetNote(id, note)` / `SetFavorite(id, favorite)` | 标签（≤20 个、每个 ≤32 字符、不含逗号与控制字符）、备注（≤2000 字符）、收藏。同步永不覆盖这些字段 |
+| `Sync(domainId, {full})` | 从目录同步计算机对象：首次或 `full` 全量；之后增量（同一台域控用 `uSNChanged`，换域控退回 `whenChanged` + 1 小时重叠）。每次另做一次仅取 `objectGUID` 的枚举，用来发现被删除/还原的对象（按 GUID 识别，OU 移动不会产生重复）；结果被截断时不推进水位、不标记消失。同名的手工设备会被认领。同一域同时只允许一个同步（`asset.sync_running`）。进度走事件 `asset:sync` |
+| `SyncStatus(domainId)` | 最近一次同步的时间、模式与结果 |
+| `PickImportFile()` / `ReleaseImportFile(handle)` | 原生「打开文件」对话框选 CSV；页面只持有不透明句柄（最多 4 个），拿不到路径；文件 ≤5 MiB |
+| `ImportPreview(handle)` | 试运行：逐行给出 `create\|update\|unchanged\|error`，**所有错误行**带行号、字段与错误码，返回文件 SHA-256 `digest`；不写库。支持 UTF-8 BOM、`,` `;` Tab 分隔、中英文表头别名；以 `'` 开头的公式转义会被还原 |
+| `Import(handle, {expectDigest,skipInvalid})` | 必须带预览的 `digest`（文件被换过则拒绝 `asset.import_digest_mismatch`）；有错误行时默认整批拒绝（`asset.import_has_errors`），`skipInvalid` 跳过错误行。已有的目录对象只补 IP/备注/标签（不覆盖目录字段）；手工设备更新其手工字段，标签取并集。一次 Guard 判定 + 两段式审计 |
+| `Export({format,filter,sort,desc})` | 先弹原生「保存」对话框，再写 CSV（UTF-8 BOM）或 JSON（临时文件 + 原子改名）。CSV 中以 `= + - @ TAB CR` 开头的单元格前加 `'` 以防公式注入；目录对象列（`dir_*`）与在线探测列（`probe_*`）分列成组 |
+
+事件 `asset:sync`（`AssetProgressDTO{domainId,phase,done,total}`，`phase` 为 `enumerate|fetch|apply|done`，只含计数）。
+
+Guard 动作：`asset.read`（只读）、`asset.write`、`asset.sync`、`asset.import`（本地台账写入，豁免全局只读开关，与保存的查询一致，仍需 RBAC 并写两段式审计）、`asset.export`（审计）。审计 `detail` 只含计数与标识，不含备注原文。
+
 ### ObjectService
 
 类型化对象管理（#18）：用户、计算机、组、OU 四类页面共用。**不另起写入路径**：所有写方法都在 `directory.Service` 内委托给 #17 的写流水线（Guard 权限 + 只读/写模式限时 + 高风险原生确认 + 两段式审计 + 乐观并发），只额外做「按类型校验目标」「限定可编辑属性」「把启用/解锁/加组翻译成属性变更」。`kind` 取 `user|computer|group|ou`，目标不是声明的类型 → `directory.kind_mismatch`。
@@ -180,6 +201,7 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 | `domain:connection` | `DirConnectionDTO` | 目录连接状态变化 |
 | `access:changed` | `AccessStateDTO` | 读写状态变化或写模式到期 |
 | `audit:appended` | `AuditRecordDTO` | 新增审计记录 |
+| `asset:sync` | `AssetProgressDTO` | 资产目录同步进度 |
 
 ## 7. 新增接口的检查清单
 

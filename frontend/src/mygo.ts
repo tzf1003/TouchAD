@@ -60,6 +60,71 @@ export interface AccessStateDTO {
   maxMinutes: number;
 }
 
+/** Asset 是台账里的一台设备。 */
+export interface Asset {
+  id: string;
+  /** ldap | manual */
+  source: string;
+  domainId?: string;
+  domainName?: string;
+  hostname: string;
+  fqdn?: string;
+  ip?: string;
+  ou?: string;
+  dn?: string;
+  objectGuid?: string;
+  sid?: string;
+  os?: string;
+  osVersion?: string;
+  /** lastLogonTimestamp，约 14 天才同步一次，不是在线状态 */
+  lastLogon?: string;
+  note?: string;
+  /** Authorization 是授权管理状态（#26 接入）；#24 只展示，默认 unauthorized。 */
+  authorization: string;
+  tags: string[];
+  favorite: boolean;
+  directory?: DirectoryState;
+  probe?: ProbeState;
+  fieldSources: Record<string, FieldSource>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** AssetExportDTO 是导出的入参。 */
+export interface AssetExportDTO {
+  /** csv | json */
+  format: string;
+  filter: Filter;
+  sort: string;
+  desc: boolean;
+}
+
+/** AssetExportResultDTO 是导出的结果（不含路径）。 */
+export interface AssetExportResultDTO {
+  cancelled: boolean;
+  name: string;
+  count: number;
+}
+
+/** AssetFileDTO 是已选定的导入文件：页面只拿到句柄、文件名与大小，拿不到路径。 */
+export interface AssetFileDTO {
+  /** 空表示操作员取消了选择 */
+  handle: string;
+  name: string;
+  size: number;
+}
+
+/** ListRequest 是 List 的入参。 */
+export interface AssetListRequest {
+  filter: Filter;
+  /** 默认 hostname */
+  sort: string;
+  desc: boolean;
+  offset: number;
+  /** 默认 100，最大 1000 */
+  limit: number;
+}
+
 /** AttrChangeDTO 是对一个属性的一项修改。op：add | replace | delete；base64 为 true 时 values 是 base64 编码的二进制值。 */
 export interface AttrChangeDTO {
   op: string;
@@ -347,6 +412,20 @@ export interface DirSearchDTO {
   cursor: string;
 }
 
+/** DirectoryState 是「目录对象」维度。手工录入的设备没有它（Asset.Directory 为 nil）。 */
+export interface DirectoryState {
+  /** present | deleted */
+  state: string;
+  enabled: boolean;
+  isDc: boolean;
+  whenChanged?: string;
+  usnChanged?: string;
+  /** 同步发现对象从目录消失的时间 */
+  deletedAt?: string;
+  /** 最近一次从目录读取到该对象的时间（增量同步里未变更的对象不会被重新读取） */
+  syncedAt?: string;
+}
+
 /** DiscoveryDTO 是探测到的域信息。 */
 export interface DiscoveryDTO {
   dnsName: string;
@@ -436,6 +515,31 @@ export interface Expect {
 export interface ExpectDTO {
   whenChanged?: string;
   usnChanged?: string;
+}
+
+/** FieldSource 是一个字段的来源与最近变更时间。 */
+export interface FieldSource {
+  /** ldap | manual | probe */
+  source: string;
+  at: string;
+}
+
+/** Filter 是台账的筛选条件；零值字段不参与。 */
+export interface Filter {
+  query: string;
+  domainId: string;
+  noDomain: boolean;
+  ou: string;
+  os: string;
+  tag: string;
+  favoriteOnly: boolean;
+  /** ldap | manual */
+  source: string;
+  /** present | deleted */
+  dirState: string;
+  /** online | offline | unknown */
+  online: string;
+  authorization: string;
 }
 
 /** FilterCheckDTO 是过滤器校验结果（纯本地解析，不发请求）。 */
@@ -533,6 +637,12 @@ export interface GUIDRef {
   kind: string;
 }
 
+/** Group 是分组视图的一行；Key 为空表示「未设置」。 */
+export interface Group {
+  key: string;
+  count: number;
+}
+
 /** HealthComponentDTO 是单个组件的健康状态。 */
 export interface HealthComponentDTO {
   name: string;
@@ -546,6 +656,49 @@ export interface HealthDTO {
   /** ok | degraded */
   status: string;
   components: HealthComponentDTO[];
+}
+
+/** ImportOptions 是提交导入的选项。 */
+export interface ImportOptions {
+  expectDigest: string;
+  /** 跳过错误行，只导入有效行；否则有任何错误行就整批拒绝 */
+  skipInvalid: boolean;
+}
+
+/** ImportPreview 是导入预览：不写库，只说明提交后会发生什么，并列出每个错误行。 */
+export interface ImportPreview {
+  /** 文件内容的 SHA-256：提交时必须带上，保证提交的就是预览过的那份 */
+  digest: string;
+  total: number;
+  create: number;
+  update: number;
+  unchanged: number;
+  invalid: number;
+  /** 识别到的列 */
+  columns: string[];
+  /** 不认识而被忽略的列 */
+  ignoredColumns: string[];
+  /** 错误行全部列出（上限 1000）；其余行最多 200 行样例 */
+  rows: ImportRow[];
+  rowsTruncated: boolean;
+}
+
+/** ImportResult 是导入的结果。 */
+export interface ImportResult {
+  created: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+}
+
+/** ImportRow 是预览里的一行。Line 是文件里的行号（表头为第 1 行）。 */
+export interface ImportRow {
+  line: number;
+  hostname: string;
+  /** create | update | unchanged | error */
+  action: string;
+  errors?: RowError[];
+  warnings?: string[];
 }
 
 /** Kind 是对象的管理类型。 */
@@ -692,6 +845,28 @@ export interface ListRequest {
   pageSize: number;
   maxResults: number;
   cursor: string;
+}
+
+/** ListResult 是一页台账。 */
+export interface ListResult {
+  items: Asset[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+/** ManualInput 是手工录入/编辑设备的入参。 */
+export interface ManualInput {
+  hostname: string;
+  fqdn: string;
+  ip: string;
+  os: string;
+  osVersion: string;
+  /** 仅作标注（手工设备不绑定域连接） */
+  domainName: string;
+  ou: string;
+  note: string;
+  tags: string[];
 }
 
 /** MembersRequest 往组里加/移出成员。 */
@@ -854,12 +1029,26 @@ export interface Principal {
   kind: string;
 }
 
+/** ProbeState 是「在线设备」维度：最近一次探测的结果。Asset.Probe 为 nil 表示从未探测。 */
+export interface ProbeState {
+  /** nil = 未能判断 */
+  online: boolean | null;
+  probedAt: string;
+}
+
 /** RightBit 是访问掩码里置位的一项。 */
 export interface RightBit {
   /** DS_READ_PROP 等 */
   name: string;
   /** SDDL 两字母代码 */
   code?: string;
+}
+
+/** RowError 是一个出错行的原因。 */
+export interface RowError {
+  code: string;
+  field?: string;
+  message: string;
 }
 
 /** SavedQueryDTO 是保存的查询（只存条件，不存结果）。 */
@@ -916,6 +1105,55 @@ export interface StageErrorDTO {
   message: string;
   hint?: string;
   retryable: boolean;
+}
+
+/** SyncOptions 是目录同步的选项。 */
+export interface SyncOptions {
+  /** 忽略水位，全量重读 */
+  full: boolean;
+}
+
+/** SyncProgress 是同步进度（给界面显示，不含目录数据内容）。 */
+export interface SyncProgress {
+  domainId: string;
+  /** enumerate | fetch | apply | done */
+  phase: string;
+  done: number;
+  total: number;
+}
+
+/** SyncResult 是一次同步的结果。 */
+export interface SyncResult {
+  domainId: string;
+  /** full | incremental */
+  mode: string;
+  fetched: number;
+  added: number;
+  /** 同名的手工设备被认领为目录对象 */
+  adopted: number;
+  updated: number;
+  unchanged: number;
+  /** 目录里已消失（资产保留） */
+  markedDeleted: number;
+  /** 之前标记消失、这次又出现 */
+  restored: number;
+  /** 该域下由目录同步的资产总数 */
+  total: number;
+  /** 结果被截断：水位未推进、未标记消失 */
+  partial: boolean;
+  warnings?: string[];
+  startedAt: string;
+  finishedAt: string;
+}
+
+/** SyncStatus 是某个域最近一次同步的摘要。 */
+export interface SyncStatus {
+  domainId: string;
+  synced: boolean;
+  lastSyncAt?: string;
+  lastFullAt?: string;
+  server?: string;
+  result?: SyncResult;
 }
 
 /** SystemInfoDTO 是 SystemService.Info 的返回。 */
@@ -1190,6 +1428,42 @@ export const LdifService = {
   releaseFile: bind<[string], void>("LdifService.ReleaseFile", (handle: string) => [handle]),
 } as const;
 
+/** AssetService 是资产台账的绑定适配层：授权与审计全部在 asset.Service（Guard），本层不做判断。 */
+export const AssetService = {
+  /** Create 手工录入一台非域设备（或尚未同步的设备）。 */
+  create: bind<[ManualInput], Asset>("AssetService.Create", (in_: ManualInput) => [in_]),
+  /** Delete 删除手工设备（目录同步的设备不能删，只会被标记为目录中已删除）。 */
+  delete: bind<[string], void>("AssetService.Delete", (id: string) => [id]),
+  /** Export 先弹出系统原生「保存文件」对话框，再把筛选后的台账写成 CSV 或 JSON。 */
+  export: bind<[AssetExportDTO], AssetExportResultDTO>("AssetService.Export", (in_: AssetExportDTO) => [in_]),
+  /** Get 读取一台设备。 */
+  get: bind<[string], Asset>("AssetService.Get", (id: string) => [id]),
+  /** Groups 返回分组视图：by 为 domain | ou | os | tag。 */
+  groups: bind<[string, Filter], Group[]>("AssetService.Groups", (by: string, f: Filter) => [by, f]),
+  /** Import 提交导入。必须带预览返回的 digest（保证提交的就是预览过的内容）。 */
+  import: bind<[string, ImportOptions], ImportResult>("AssetService.Import", (handle: string, opts: ImportOptions) => [handle, opts]),
+  /** ImportPreview 解析并检查所选 CSV（试运行）：不写库，返回每一行将发生什么与全部错误行。 */
+  importPreview: bind<[string], ImportPreview>("AssetService.ImportPreview", (handle: string) => [handle]),
+  /** List 按筛选、排序、分页列出台账。 */
+  list: bind<[AssetListRequest], ListResult>("AssetService.List", (in_: AssetListRequest) => [in_]),
+  /** PickImportFile 弹出系统原生「打开文件」对话框选择 CSV。取消时返回空句柄（不是错误）。 */
+  pickImportFile: bind<[], AssetFileDTO>("AssetService.PickImportFile", () => []),
+  /** ReleaseImportFile 丢弃一个文件句柄（幂等）。 */
+  releaseImportFile: bind<[string], void>("AssetService.ReleaseImportFile", (handle: string) => [handle]),
+  /** SetFavorite 收藏或取消收藏。 */
+  setFavorite: bind<[string, boolean], Asset>("AssetService.SetFavorite", (id: string, favorite: boolean) => [id, favorite]),
+  /** SetNote 设置备注。 */
+  setNote: bind<[string, string], Asset>("AssetService.SetNote", (id: string, note: string) => [id, note]),
+  /** SetTags 整体替换标签。 */
+  setTags: bind<[string, string[]], Asset>("AssetService.SetTags", (id: string, tags: string[]) => [id, tags]),
+  /** Sync 从目录同步计算机对象（默认增量；opts.full 强制全量）。进度经 asset:sync 事件广播。 */
+  sync: bind<[string, SyncOptions], SyncResult>("AssetService.Sync", (domainID: string, opts: SyncOptions) => [domainID, opts]),
+  /** SyncStatus 返回某个域最近一次同步的摘要。 */
+  syncStatus: bind<[string], SyncStatus>("AssetService.SyncStatus", (domainID: string) => [domainID]),
+  /** Update 编辑设备：手工设备可改全部手工字段；目录同步的设备只能改 IP。 */
+  update: bind<[string, ManualInput], Asset>("AssetService.Update", (id: string, in_: ManualInput) => [id, in_]),
+} as const;
+
 /**
  * AccessService 是访问控制开关的专用入口：安全设置不走通用 SettingsService。
  * 放松（开启写模式、取消审批人约束）会弹系统原生确认框，页面无法绕过。
@@ -1246,6 +1520,8 @@ export const SettingsService = {
 export const events = {
   /** AccessChangedEvent 在只读/写模式变化（含到期自动回只读）时广播。 */
   accessChanged: event<AccessStateDTO>("access:changed"),
+  /** AssetSyncEvent 在目录同步过程中广播进度（只含计数，不含目录数据）。 */
+  assetSync: event<SyncProgress>("asset:sync"),
   /** AuditAppendedEvent 在新审计记录写入后广播。 */
   auditAppended: event<AuditRecordDTO>("audit:appended"),
   /** DirectoryConnectionEvent 在目录连接状态变化（连接、降级、重连、断开）时广播。 */
