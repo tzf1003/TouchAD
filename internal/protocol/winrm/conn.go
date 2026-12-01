@@ -13,6 +13,8 @@ import (
 
 	mwinrm "github.com/masterzen/winrm"
 	"github.com/masterzen/winrm/soap"
+
+	"github.com/tzf1003/touchad/internal/secret"
 )
 
 // conn 是一条独立的 WS-Man 连接：自己的 TCP 连接与认证/加密上下文。
@@ -31,17 +33,30 @@ type conn struct {
 	pmu  sync.Mutex
 	mu   sync.Mutex
 	dead bool // 有请求被放弃（ctx 到期时底层仍阻塞）：传输的互斥/序号状态不可再信，不再复用
+
+	// 口令所有权：每条连接持有口令的私有副本（c.t.Password 与 pwbufs 指向同一批字节；renew 会新增一份）。
+	// Close 之后不再发起任何请求（含重建与认证），并在最后一个在途请求退出后才清零，
+	// 所以清零不会与传输层读口令并发（评审 B2）。
+	closed   bool
+	inflight int // 在途请求数（含排队等待 pmu 的）
+	pwbufs   [][]byte
 }
 
 // errConnDead：这条连接上曾放弃过在途请求，不能再复用。
 var errConnDead = errors.New("winrm: connection abandoned after a canceled request")
 
+// ErrClosed：会话/连接已关闭，之后的请求一律直接返回它，不会再向服务端发起认证。
+var ErrClosed = errors.New("winrm: session closed")
+
 // buildConn 构造一条连接；不发网络请求，首次 post 时才认证。
+//
+// 连接持有 t.Password 的私有副本（见 conn.pwbufs）；失败路径同样清零。
 func buildConn(t Target) (*conn, error) {
 	if err := t.Validate(); err != nil {
 		return nil, err
 	}
-	c := &conn{t: t}
+	t.Password = secret.New(t.Password.Reveal())
+	c := &conn{t: t, pwbufs: [][]byte{t.Password.Reveal()}}
 	host := t.Host
 	if t.Addr != "" {
 		host = t.Addr
@@ -57,6 +72,7 @@ func buildConn(t Target) (*conn, error) {
 		h, err := newHTTPSTransporter(base, t)
 		if err != nil {
 			stop()
+			c.Close()
 			return nil, err
 		}
 		c.stop = stop
@@ -66,18 +82,20 @@ func buildConn(t Target) (*conn, error) {
 		// 要求 128 位密钥交换（零值会接受服务端协商出的任何强度，含 40/56 位）；封装本身不可关闭。
 		e, err := mwinrm.NewEncryptionWithSettings("ntlm", ntlmSettings())
 		if err != nil {
+			c.Close()
 			return nil, fmt.Errorf("winrm: %w", err)
 		}
 		tr = e
 	case t.Auth == AuthKerberos:
 		confPath, err := writeKrb5Conf(t.Realm, t.KDCs)
 		if err != nil {
+			c.Close()
 			return nil, err
 		}
 		c.cleanup = append(c.cleanup, func() { _ = os.Remove(confPath) })
 		st := &mwinrm.Settings{
 			WinRMUsername: t.Username, WinRMPassword: pw, WinRMHost: host, WinRMPort: t.port(), WinRMProto: "http",
-			KrbRealm: strings.ToUpper(t.Realm), KrbConfig: confPath, KrbSpn: "HTTP/" + strings.TrimSuffix(t.Host, "."),
+			KrbRealm: t.krbRealm(), KrbConfig: confPath, KrbSpn: "HTTP/" + strings.TrimSuffix(t.Host, "."),
 			WinRMMessageEncryption: true,
 		}
 		e, err := mwinrm.NewEncryptionWithSettings("kerberos", st)
@@ -87,6 +105,7 @@ func buildConn(t Target) (*conn, error) {
 		}
 		tr = e
 	default:
+		c.Close()
 		return nil, errors.New("winrm: unsupported target")
 	}
 	params.TransportDecorator = func() mwinrm.Transporter { return tr }
@@ -106,18 +125,39 @@ func buildConn(t Target) (*conn, error) {
 }
 
 // renewLocked 用同一份 Target 重建底层传输与认证上下文（新的 TCP 连接、新的 Kerberos GSS 上下文），原地替换。
-// 只在持有 pmu（Kerberos 的逐请求串行锁）时调用，保证此刻这条连接上没有别的在途请求。
+// 只在持有 pmu（Kerberos 的逐请求串行锁）且持有在途计数（post 里）时调用：前者保证此刻这条连接上没有别的在途请求，
+// 后者保证口令此刻不会被清零。连接已关闭则直接返回 ErrClosed，不重建、不认证。
 // 原因：Kerberos 的 OperationTimeout Fault 是 HTTP 500 + 加密正文，masterzen 的传输不会解封它，
 // GSS 序号随之错位、之后所有响应都解不开；换一条新上下文即可继续轮询（shell/命令是服务端状态，与 HTTP 连接无关）。
 func (c *conn) renewLocked() error {
-	nc, err := buildConn(c.t)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return ErrClosed
+	}
+	t := c.t
+	c.mu.Unlock()
+	nc, err := buildConn(t)
 	if err != nil {
 		return err
 	}
-	c.Close()
 	c.mu.Lock()
+	if c.closed { // 重建期间被关闭：丢弃新连接
+		c.mu.Unlock()
+		nc.Close()
+		return ErrClosed
+	}
+	oldStop, oldCleanup := c.stop, c.cleanup
 	c.client, c.tr, c.stop, c.cleanup = nc.client, nc.tr, nc.stop, nc.cleanup
+	c.t.Password = nc.t.Password // 之后的重建读新副本；旧副本仍在 pwbufs，关闭时一并清零
+	c.pwbufs = append(c.pwbufs, nc.pwbufs...)
 	c.mu.Unlock()
+	if oldStop != nil {
+		oldStop()
+	}
+	for _, f := range oldCleanup {
+		f()
+	}
 	return nil
 }
 
@@ -142,8 +182,8 @@ func (sealedTimeoutErr) Error() string {
 }
 func (sealedTimeoutErr) Timeout() bool { return true }
 
-// Close 释放临时文件，并取消 HTTPS 传输上仍在途的请求。
-func (c *conn) Close() {
+// releaseTransport 释放临时文件，并取消 HTTPS 传输上仍在途的请求（连接本身仍可被判为 dead 后丢弃）。
+func (c *conn) releaseTransport() {
 	c.mu.Lock()
 	stop, cleanup := c.stop, c.cleanup
 	c.cleanup = nil
@@ -156,6 +196,57 @@ func (c *conn) Close() {
 	}
 }
 
+// Close 关闭连接：此后 post/renew 一律返回 ErrClosed，不再发起任何请求；取消 HTTPS 在途请求；
+// 口令副本在最后一个在途请求退出后清零（没有在途请求则立即清零）。可重复调用。
+func (c *conn) Close() {
+	c.mu.Lock()
+	c.closed = true
+	if c.inflight == 0 {
+		c.zeroLocked()
+	}
+	c.mu.Unlock()
+	c.releaseTransport()
+}
+
+func (c *conn) zeroLocked() {
+	for _, b := range c.pwbufs {
+		for i := range b {
+			b[i] = 0
+		}
+	}
+	c.pwbufs = nil
+}
+
+// begin 登记一个在途请求；连接已关闭或已放弃则拒绝。
+func (c *conn) begin() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case c.closed:
+		return ErrClosed
+	case c.dead:
+		return errConnDead
+	}
+	c.inflight++
+	return nil
+}
+
+// end 注销在途请求；连接已关闭且这是最后一个时清零口令。
+func (c *conn) end() {
+	c.mu.Lock()
+	c.inflight--
+	if c.closed && c.inflight == 0 {
+		c.zeroLocked()
+	}
+	c.mu.Unlock()
+}
+
+func (c *conn) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
 func (c *conn) isDead() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -165,8 +256,8 @@ func (c *conn) isDead() bool {
 // post 发一次 WS-Man 请求。底层 Transporter.Post 不带 ctx：这里在 goroutine 里发，ctx 到期就放弃等待
 // （连接标记为 dead，不再复用）；调用方要让在途 Receive 提前返回应走 Signal，而不是靠放弃。
 func (c *conn) post(ctx context.Context, msg *soap.SoapMessage) (string, error) {
-	if c.isDead() {
-		return "", errConnDead
+	if err := c.begin(); err != nil {
+		return "", err
 	}
 	type result struct {
 		body string
@@ -174,13 +265,19 @@ func (c *conn) post(ctx context.Context, msg *soap.SoapMessage) (string, error) 
 	}
 	ch := make(chan result, 1)
 	go func() {
+		defer c.end()
 		if c.t.Auth == AuthKerberos && !c.t.HTTPS {
 			c.pmu.Lock()
 			defer c.pmu.Unlock()
 		}
 		c.mu.Lock()
 		tr, client := c.tr, c.client
+		closed := c.closed
 		c.mu.Unlock()
+		if closed { // 排队等 pmu 期间被关闭：不再发请求（也就不会再认证）
+			ch <- result{err: ErrClosed}
+			return
+		}
 		start := time.Now()
 		body, err := tr.Post(client, msg)
 		if err != nil && c.sealedTimeout(err, time.Since(start)) {
@@ -199,7 +296,7 @@ func (c *conn) post(ctx context.Context, msg *soap.SoapMessage) (string, error) 
 		c.mu.Lock()
 		c.dead = true
 		c.mu.Unlock()
-		c.Close() // 取消 HTTPS 在途请求；NTLM/Kerberos 传输没有 ctx，靠服务端 OperationTimeout 自行返回
+		c.releaseTransport() // 取消 HTTPS 在途请求；NTLM/Kerberos 传输没有 ctx，靠服务端 OperationTimeout 自行返回
 		return "", ctx.Err()
 	}
 }

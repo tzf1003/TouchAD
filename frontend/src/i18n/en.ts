@@ -394,6 +394,7 @@ export const en: Record<MessageKey, string> = {
   "err.winrm.shell.timeout": "Creating the remote shell timed out (the first connection can be slow; retry)",
   "err.winrm.shell.failed": "Creating the remote shell failed",
   "err.winrm.exec_timeout": "The command exceeded its deadline and termination was requested; verify on the target that the process has exited",
+  "err.winrm.session_closed": "The WinRM session is closed; reconnect and try again",
   "err.winrm.stdin_unsupported": "WinRM sessions cannot feed standard input to a command",
   "err.winrm.output_write_failed": "Writing the output failed; the remote command was cancelled",
   "err.winrm.cancelled": "Operation cancelled",

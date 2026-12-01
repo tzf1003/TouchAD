@@ -85,11 +85,11 @@ func Probe(ctx context.Context, t Target, report diag.Reporter) error {
 	// auth（Kerberos 先取票据，失败时给出精确的 KDC 诊断）
 	start = time.Now()
 	if t.Auth == AuthKerberos {
-		sess, err := kerb.Login(ctx, kerb.Config{Realm: t.Realm, Username: t.Username, Password: t.Password, KDCs: t.KDCs, Timeout: 10 * time.Second}, nil)
+		sess, err := kerb.Login(ctx, kerb.Config{Realm: t.krbRealm(), Username: t.Username, Password: t.Password, KDCs: t.KDCs, Timeout: 10 * time.Second}, nil)
 		if err != nil {
 			e, ok := diag.As(err)
 			if !ok {
-				e = kerb.Classify(err, t.Realm)
+				e = kerb.Classify(err, t.krbRealm())
 			}
 			e.Stage = diag.StageAuth
 			report.Report(diag.Fail(diag.StageAuth, time.Since(start), e))

@@ -43,6 +43,8 @@ func (c *Client) execError(err error) error {
 	}
 	var we *WriterError
 	switch {
+	case errors.Is(err, ErrClosed):
+		return diag.New(diag.StageShell, CodeSessionClosed, "WinRM 会话已关闭", "重新连接后再执行", false, err)
 	case errors.Is(err, ErrCancelUnverified), errors.Is(err, ErrOutputTooLarge) && !errors.As(err, &we):
 		return Classify(err, c.target)
 	case errors.As(err, &we):

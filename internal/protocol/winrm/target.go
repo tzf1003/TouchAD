@@ -74,8 +74,13 @@ func (t Target) Validate() error {
 		if t.HTTPS {
 			return errors.New("winrm: kerberos over HTTPS is not supported by this prototype (no pinning hook in the transport); use HTTP with message encryption")
 		}
-		if t.Realm == "" || len(t.KDCs) == 0 {
+		if strings.TrimSpace(t.Realm) == "" || len(t.KDCs) == 0 {
 			return errors.New("winrm: kerberos needs realm and at least one KDC")
+		}
+		// 区域名/KDC 会被原样写进 krb5.conf：在这里（大写化之前）就校验，不等到建连接——
+		// 先转大写再校验会让 ı(U+0131)、ſ(U+017F) 这类字符悄悄变成 ASCII 的 I、S。
+		if err := validKrb5Values(t.Realm, t.KDCs); err != nil {
+			return err
 		}
 		if !strings.Contains(strings.Trim(t.Host, "."), ".") {
 			return fmt.Errorf("winrm: kerberos needs a fully-qualified host name for the HTTP/%s SPN", t.Host)
@@ -85,6 +90,9 @@ func (t Target) Validate() error {
 	}
 	return nil
 }
+
+// krbRealm 是规范化（去空白、大写）后的 Kerberos 区域名；只在 Validate 通过之后使用。
+func (t Target) krbRealm() string { return strings.ToUpper(strings.TrimSpace(t.Realm)) }
 
 func (t Target) port() int {
 	if t.Port != 0 {

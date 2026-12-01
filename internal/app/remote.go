@@ -25,7 +25,7 @@ func (remoteDialer) Dial(ctx context.Context, spec remotesvc.DialSpec, report di
 		t := winrm.Target{
 			Host: d.Host, Addr: d.Addr, Port: d.Port, HTTPS: d.HTTPS, Auth: winrm.Auth(d.Auth),
 			Username: winrmUsername(winrm.Auth(d.Auth), spec.Username), Password: spec.Secret,
-			Realm: strings.ToUpper(spec.Realm), KDCs: d.KDCs,
+			Realm: spec.Realm, KDCs: d.KDCs,
 			TLS: winrm.TLSOptions{CAPEM: d.CAPEM, SkipVerify: d.SkipVerify, Pins: spec.Pins, Observer: &certpin.Observer{}},
 		}
 		if err := winrm.Probe(ctx, t, report); err != nil {

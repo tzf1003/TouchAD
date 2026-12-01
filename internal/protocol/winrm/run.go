@@ -75,6 +75,9 @@ func (s *sink) failure() error {
 // 旁路连接建不起来时退回旧行为：等当前长轮询返回（≤ Target.OperationTimeout）后在主连接上发 Signal。
 // 返回错误的优先级：输出端写错误 > ctx 错误 > 协议错误；它们与 ErrCancelUnverified 并列时用 errors.Join，errors.Is 都能判断。
 func (c *Client) Run(ctx context.Context, command string, stdout, stderr io.Writer) (int, error) {
+	if c.isClosed() {
+		return -1, ErrClosed
+	}
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	so := &sink{w: stdout, name: "stdout", onErr: stop}
@@ -305,7 +308,7 @@ func (c *Client) sideConn() (*conn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return nil, errors.New("winrm: client closed")
+		return nil, ErrClosed
 	}
 	if c.side != nil && !c.side.isDead() {
 		return c.side, nil

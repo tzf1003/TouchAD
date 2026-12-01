@@ -39,6 +39,11 @@ type Client struct {
 // 调用方的原件仍归调用方（可在 New 返回后立即清零，不影响本 Client）。
 func New(t Target) (*Client, error) {
 	t.Password = secret.New(t.Password.Reveal())
+	return newOwned(t)
+}
+
+// newOwned 构造 Client；t.Password 已是 Client 自己的副本，失败时在这里清零。
+func newOwned(t Target) (*Client, error) {
 	m, err := buildConn(t)
 	if err != nil {
 		t.Password.Zero()
@@ -55,12 +60,16 @@ func ntlmSettings() *mwinrm.Settings {
 	return &mwinrm.Settings{NTLMKeyExchangeOptions: mwinrm.NTLMKeyExchangeOptions{MinimumKeyBits: ntlmMinKeyBits}}
 }
 
-// Close 释放临时文件（Kerberos 配置），取消 HTTPS 传输上仍在途的请求，并清零 Client 持有的口令副本；之后不可再用。
+// Close 释放临时文件（Kerberos 配置），取消 HTTPS 传输上仍在途的请求，并清零口令副本；之后不可再用（Run 返回 ErrClosed）。
+//
+// 关闭之后不会再发起任何请求（含重建连接与认证）：连接自己持有口令副本，等在途请求退出后才清零（见 conn.Close）；
+// Client 自己那份在 c.mu 内清零——旁路连接的构造（读这份口令）也在 c.mu 内，二者不会并发。可重复调用。
 func (c *Client) Close() error {
 	c.mu.Lock()
 	c.closed = true
 	side := c.side
 	c.side = nil
+	c.target.Password.Zero()
 	c.mu.Unlock()
 	if side != nil {
 		side.Close()
@@ -68,8 +77,13 @@ func (c *Client) Close() error {
 	if c.main != nil {
 		c.main.Close()
 	}
-	c.target.Password.Zero()
 	return nil
+}
+
+func (c *Client) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
 }
 
 // cleanErr 把底层库的错误压成一行可读文本：底层在认证/加密失败时会把整个（可能是二进制的）响应体塞进错误里。
@@ -323,18 +337,25 @@ func validKrb5Token(s string) bool {
 	return true
 }
 
-// writeKrb5Conf 写一份仅含 realm/KDC 的 krb5.conf 到 0600 临时文件（底层库只接受文件路径）；不含任何口令。
-func writeKrb5Conf(realm string, kdcs []string) (string, error) {
-	realm = strings.ToUpper(strings.TrimSpace(realm))
-	// 值会被原样拼进配置文件：换行或括号等会注入额外配置项（如改写 KDC），一律拒绝。
-	if !validKrb5Token(realm) {
-		return "", errors.New("winrm: invalid kerberos realm")
+func validKrb5Values(realm string, kdcs []string) error {
+	if !validKrb5Token(strings.TrimSpace(realm)) {
+		return errors.New("winrm: invalid kerberos realm")
 	}
 	for _, k := range kdcs {
 		if !validKrb5Token(k) {
-			return "", errors.New("winrm: invalid kerberos KDC address")
+			return errors.New("winrm: invalid kerberos KDC address")
 		}
 	}
+	return nil
+}
+
+// writeKrb5Conf 写一份仅含 realm/KDC 的 krb5.conf 到 0600 临时文件（底层库只接受文件路径）；不含任何口令。
+func writeKrb5Conf(realm string, kdcs []string) (string, error) {
+	// 值会被原样拼进配置文件：换行或括号等会注入额外配置项（如改写 KDC），一律拒绝；先校验再大写。
+	if err := validKrb5Values(realm, kdcs); err != nil {
+		return "", err
+	}
+	realm = strings.ToUpper(strings.TrimSpace(realm))
 	var b strings.Builder
 	b.WriteString("[libdefaults]\n  default_realm = " + realm + "\n  dns_lookup_kdc = false\n  dns_lookup_realm = false\n  udp_preference_limit = 1\n  forwardable = true\n  rdns = false\n")
 	b.WriteString("[realms]\n  " + realm + " = {\n")

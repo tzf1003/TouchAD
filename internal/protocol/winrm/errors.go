@@ -40,6 +40,7 @@ const (
 	CodeExecTimeout      = "winrm.exec_timeout"
 	CodeWriterFailed     = "winrm.output_write_failed"
 	CodeStdinUnsupported = "winrm.stdin_unsupported"
+	CodeSessionClosed    = "winrm.session_closed"
 	CodeCancelled        = "winrm.cancelled"
 	CodeUnverified       = "winrm.cancel_unverified"
 	CodeOutputTooBig     = "winrm.output_too_large"
@@ -158,7 +159,7 @@ func Classify(err error, t Target) *diag.Error {
 
 	// Kerberos 取票据/封装阶段的错误（gokrb5 的文本）。
 	if strings.Contains(text, "KDC_ERR_") || strings.Contains(text, "KRB_AP_ERR") || strings.Contains(text, "communicating with KDC") {
-		d := kerb.Classify(err, strings.ToUpper(t.Realm))
+		d := kerb.Classify(err, t.krbRealm())
 		d.Stage = diag.StageAuth // 对 WinRM 来说取票据属于认证阶段
 		return d
 	}
