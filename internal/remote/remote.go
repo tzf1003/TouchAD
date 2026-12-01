@@ -13,6 +13,9 @@ import (
 type Command struct {
 	Line  string
 	Stdin io.Reader
+	// PowerShell 为 true 时 Line 是 PowerShell 脚本文本，由实现编码后传输（WinRM 用 -EncodedCommand）。
+	// SSH 实现忽略它（远端 shell 由服务器决定）；WinRM 需要它区分 cmd 命令行与 PowerShell。
+	PowerShell bool
 }
 
 // Streams 接收命令的流式输出；任一字段为 nil 表示丢弃该路输出。
@@ -46,7 +49,7 @@ type Shell interface {
 // Session 是到一台远程主机的已认证会话。实现必须并发安全：同一 Session 上可以同时有多个 Exec 与 Shell。
 //
 // Exec 与 Close 是必备能力；Shell 是可选能力：不支持交互终端的协议（例如只做 WinRM 命令执行的实现）
-// 对 Shell 返回说明原因的错误即可（不要 panic，也不要返回 nil Shell）；调用方应把它当作能力缺失而非连接故障，降级到 Exec。
+// 对 Shell 返回说明原因的错误即可（WinRM 返回 ErrShellUnsupported，见 ext.go；不要 panic，也不要返回 nil Shell）；调用方应把它当作能力缺失而非连接故障，降级到 Exec。
 type Session interface {
 	// Exec 执行一次性命令。ctx 取消时实现须尽力终止远端进程并返回 ctx 的错误；
 	// 命令以非零状态退出不算错误，错误只表示执行本身没有完成。

@@ -260,6 +260,18 @@ func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) err
 	return gr.Finish(ctx, err, nil)
 }
 
+// Info 返回凭据的可展示信息（不解密）。供需要配置指纹（UpdatedAt）而不该接触明文的调用方使用。
+func (s *Service) Info(ctx context.Context, id string) (Info, error) {
+	c, err := s.st.Credentials().Get(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return Info{}, errs.New(errs.CodeNotFound, "凭据不存在")
+	}
+	if err != nil {
+		return Info{}, err
+	}
+	return toInfo(c), nil
+}
+
 // Resolve 解密凭据供协议层使用。这是读取明文的唯一出口，调用方负责 Zero()；
 // 是否允许使用由调用方在自己的 Guard 判定（如 domain.test）里覆盖。
 func (s *Service) Resolve(ctx context.Context, id string) (Resolved, error) {

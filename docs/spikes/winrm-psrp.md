@@ -99,3 +99,17 @@ HTTP 5985 的 NTLM 与 Kerberos 直接使用 `masterzen/winrm` 的消息级加�
 - PSRP 真机往返；Signal 走独立连接的取消改进；Kerberos over HTTPS（Negotiate→Kerberos，无封装）；`Kerberos` 在成员机以外（DC 本机）的本地管理员授权；WinRM over HTTP 的 CredSSP（不计划支持）。
 - 原型 Kerberos 经 `masterzen`：盐非默认的账号（如内置 `Administrator`）失败（§3.2 已查清根因），`KrbCCache` 路径、DC 本机本地管理员授权未测——**不应把该路径当作成品**，#27 用自有传输。
 - 产品化时 `cleanErr`/SOAP Fault 文本须经 `internal/redact`；`service` 层在 #27 之前不得导入 `internal/protocol/winrm`（现状无人导入；由 #27 加 archtest 规则）。
+
+## 9. #27 产品化时对原型遗留项的实测结果（winlab：成员机 `wlws1`，临时域账号 `tad27`⊂IT-Admins（测试后已删除）；域控 `wldc1`）
+
+| 遗留项 | 处理 | 实测 |
+|---|---|---|
+| N7 Signal 的独立超时 | `signalTimeout`/`deleteTimeout` 各 10s，不叠加 `OperationTimeout`（原最坏 `OperationTimeout`+60s） | 单测（fake 传输）；NTLM/Kerberos 取消均在 100ms 级返回 |
+| N8 writer 出错 | 输出端写失败 → 取消命令、之后只排空丢弃；写错误优先于 ctx 错误（`WriterError`） | 单测 |
+| N9 超限后远端进程退出核对 | 取消/超限后继续 Receive 直到 Done；Signal 后 3s 仍未退出 → 旁路删 shell；核实不了返回 `ErrCancelUnverified` | **真机发现**：洪水输出后 PowerShell 不一定响应 Ctrl-C，在途 Receive 要等满 `OperationTimeout`；补上「宽限后旁路删 shell」后，NTLM 超限场景 38s → 约 6s 返回，远端进程约 2–3s 内消失 |
+| N10 stderr 截断标记 | 截断时附标记 | 单测 |
+| Signal 走旁路连接 | 实现（`Client.sideConn`） | NTLM：取消 Run 在取消后约 70ms 返回；Kerberos：约 80–120ms；远端进程 Kerberos 约 5–8s、NTLM 约 2–3s 内消失 |
+| Kerberos 超时 Fault | 识别后 `conn.renew` 重建 GSS 上下文继续轮询 | 通过（原型下 `OperationTimeout=3s` 的取消/并发用例失败，现流式/取消均通过）；**同一 Client 的 Kerberos 并发命令不重叠**（2×3s 用时约 10s），约定为并发用多个会话 |
+| 盐非默认账号 | 诊断码 `winrm.kerberos.salt_unsupported`（`kerb.Login` 成功而传输仍 PREAUTH_FAILED ⇒ 口令没错） | 内置 `Administrator` 实测命中该码 |
+| `KrbCCache` | 不暴露、不支持 | 未验证（未实现） |
+| 域 NetBIOS 名 | 实验环境 NTLM 要写 `WINLAB\user`，写成 DNS 首段 `win` 会被当本地账号查，普通域用户得到 401 | 测试 helper 已改（`TOUCHAD_WINLAB_NETBIOS`，默认 `WINLAB`） |

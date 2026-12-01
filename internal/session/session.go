@@ -270,6 +270,15 @@ func (m *Manager[C]) RecycleAll(reason string) int {
 	return m.RecycleWhere(func(string) bool { return true }, reason)
 }
 
+// Touch 刷新 key 当前连接的空闲计时（长时间运行的操作期间调用，避免在途命令被空闲回收误杀）；没有连接时什么也不做。
+func (m *Manager[C]) Touch(key string) {
+	m.mu.Lock()
+	if it := m.items[key]; it != nil && it.has {
+		it.lastUsed = m.opt.Now()
+	}
+	m.mu.Unlock()
+}
+
 // Sweep 回收空闲超过 IdleTimeout 的连接，返回回收数。
 func (m *Manager[C]) Sweep() int {
 	now := m.opt.Now()

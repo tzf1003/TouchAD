@@ -12,88 +12,44 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf16"
 
 	mwinrm "github.com/masterzen/winrm"
-	"github.com/masterzen/winrm/soap"
+	"github.com/tzf1003/touchad/internal/redact"
+	"github.com/tzf1003/touchad/internal/secret"
 )
 
-// Client 是到一台 Windows 主机的 WinRM 客户端。它不持有长连接：每次 Run 开一个 WinRS shell/命令，结束即删。
-// 同一 Client 上的请求在传输层被串行化（NTLM/Kerberos 的消息加密序号是有状态的），并发执行请用多个 Client（见 spike 报告 §并发）。
+// Client 是到一台 Windows 主机的 WinRM 客户端。它不持有长连接上的 shell：每次 Run 开一个 WinRS shell/命令，结束即删。
+// 同一条连接上的请求在传输层被串行化（NTLM/Kerberos 的消息加密序号是有状态的），所以并发执行请用多个 Client（见 spike 报告 §并发）；
+// 取消用的 Signal 走第二条「旁路」连接，首次取消时才建立。
 type Client struct {
-	target  Target
-	inner   *mwinrm.Client
-	cleanup []func()
-	stop    context.CancelFunc // 取消 HTTPS 传输的在途请求（Close 时调用）
+	target Target
+	main   *conn
+
+	mu       sync.Mutex
+	side     *conn
+	closed   bool
+	dialSide func() (*conn, error)
 }
 
 // New 校验目标并构造客户端；不发网络请求，首次 Run 时才认证。
+//
+// 口令所有权：Client 持有 t.Password 的**私有副本**（主连接、旁路连接、Kerberos 重建都读它），Close 时清零；
+// 调用方的原件仍归调用方（可在 New 返回后立即清零，不影响本 Client）。
 func New(t Target) (*Client, error) {
-	if err := t.Validate(); err != nil {
+	t.Password = secret.New(t.Password.Reveal())
+	return newOwned(t)
+}
+
+// newOwned 构造 Client；t.Password 已是 Client 自己的副本，失败时在这里清零。
+func newOwned(t Target) (*Client, error) {
+	m, err := buildConn(t)
+	if err != nil {
+		t.Password.Zero()
 		return nil, err
 	}
-	c := &Client{target: t}
-	host := t.Host
-	if t.Addr != "" {
-		host = t.Addr
-	}
-	params := mwinrm.NewParameters("PT"+strconv.Itoa(int(t.opTimeout().Seconds()))+"S", "en-US", 153600)
-	pw := string(t.Password.Reveal())
-
-	switch {
-	case t.HTTPS:
-		// HTTPS：自己的传输（TLS 走 certpin：固定/CA/跳过的判定顺序与 LDAP 一致）；NTLM 用 go-ntlmssp、Basic 直接带头。
-		base, stop := context.WithCancel(context.Background())
-		tr, err := newHTTPSTransporter(base, t)
-		if err != nil {
-			stop()
-			return nil, err
-		}
-		c.stop = stop
-		params.TransportDecorator = func() mwinrm.Transporter { return tr }
-	case t.Auth == AuthNTLM:
-		// HTTP：必须做 NTLM 消息级加密（Windows 默认 AllowUnencrypted=false，也不能把业务数据明文发出去）。
-		params.TransportDecorator = func() mwinrm.Transporter {
-			// 要求 128 位密钥交换（零值会接受服务端协商出的任何强度，含 40/56 位）；封装本身不可关闭。
-			e, err := mwinrm.NewEncryptionWithSettings("ntlm", ntlmSettings())
-			if err != nil {
-				return failedTransport{err}
-			}
-			return e
-		}
-	case t.Auth == AuthKerberos:
-		confPath, err := writeKrb5Conf(t.Realm, t.KDCs)
-		if err != nil {
-			return nil, err
-		}
-		c.cleanup = append(c.cleanup, func() { _ = os.Remove(confPath) })
-		realm, user := strings.ToUpper(t.Realm), t.Username
-		st := &mwinrm.Settings{
-			WinRMUsername: user, WinRMPassword: pw, WinRMHost: host, WinRMPort: t.port(), WinRMProto: "http",
-			KrbRealm: realm, KrbConfig: confPath, KrbSpn: "HTTP/" + strings.TrimSuffix(t.Host, "."),
-			WinRMMessageEncryption: true,
-		}
-		params.TransportDecorator = func() mwinrm.Transporter {
-			e, err := mwinrm.NewEncryptionWithSettings("kerberos", st)
-			if err != nil {
-				return failedTransport{err}
-			}
-			return e
-		}
-	default:
-		return nil, errors.New("winrm: unsupported target")
-	}
-
-	ep := mwinrm.NewEndpoint(host, t.port(), t.HTTPS, false, nil, nil, nil, 0)
-	// 用户名：Kerberos 由 SPNEGO 自己带；NTLM/Basic 经 HTTP 认证头，直接用调用方给的形式。
-	user := t.Username
-	inner, err := mwinrm.NewClientWithParameters(ep, user, pw, params)
-	if err != nil {
-		c.Close()
-		return nil, fmt.Errorf("winrm: %w", err)
-	}
-	c.inner = inner
-	return c, nil
+	return &Client{target: t, main: m, dialSide: func() (*conn, error) { return buildConn(t) }}, nil
 }
 
 // ntlmMinKeyBits：NTLM 会话密钥的最低强度（SEAL/SIGN 必须协商出 128 位）。
@@ -104,49 +60,30 @@ func ntlmSettings() *mwinrm.Settings {
 	return &mwinrm.Settings{NTLMKeyExchangeOptions: mwinrm.NTLMKeyExchangeOptions{MinimumKeyBits: ntlmMinKeyBits}}
 }
 
-// Close 释放临时文件（Kerberos 配置），并取消 HTTPS 传输上仍在途的请求。
-func (c *Client) Close() {
-	if c.stop != nil {
-		c.stop()
-	}
-	for _, f := range c.cleanup {
-		f()
-	}
-	c.cleanup = nil
-}
-
-// Run 在远端用 cmd.exe 执行 command，stdout/stderr 流式写入；返回退出码。
-// ctx 取消 → 发送 WS-Man Signal(terminate) 终止远端命令；取消延迟见 Target.OperationTimeout。
+// Close 释放临时文件（Kerberos 配置），取消 HTTPS 传输上仍在途的请求，并清零口令副本；之后不可再用（Run 返回 ErrClosed）。
 //
-// stdout/stderr 的 Write 即使返回错误也不会让 Run 卡住：底层库用 io.Pipe 转交输出，读端一旦因写出错而停止读取，
-// 轮询协程写管道就会永久阻塞（且不看 ctx）。所以这里把调用方的 Writer 包一层——第一次出错后只丢弃后续数据、继续排空，
-// 命令正常结束后把这个写错误作为 Run 的错误返回。
-func (c *Client) Run(ctx context.Context, command string, stdout, stderr io.Writer) (int, error) {
-	so, se := &drainWriter{w: stdout}, &drainWriter{w: stderr}
-	code, err := c.inner.RunWithContext(ctx, command, so, se)
-	if err == nil {
-		if werr := so.err; werr != nil {
-			err = fmt.Errorf("stdout writer: %w", werr)
-		} else if werr := se.err; werr != nil {
-			err = fmt.Errorf("stderr writer: %w", werr)
-		}
+// 关闭之后不会再发起任何请求（含重建连接与认证）：连接自己持有口令副本，等在途请求退出后才清零（见 conn.Close）；
+// Client 自己那份在 c.mu 内清零——旁路连接的构造（读这份口令）也在 c.mu 内，二者不会并发。可重复调用。
+func (c *Client) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	side := c.side
+	c.side = nil
+	c.target.Password.Zero()
+	c.mu.Unlock()
+	if side != nil {
+		side.Close()
 	}
-	return code, cleanErr(err)
+	if c.main != nil {
+		c.main.Close()
+	}
+	return nil
 }
 
-// drainWriter 永远报告写成功：w 为 nil 时丢弃；w 出错后记下第一个错误并丢弃其后的数据。
-type drainWriter struct {
-	w   io.Writer
-	err error
-}
-
-func (d *drainWriter) Write(p []byte) (int, error) {
-	if d.w != nil && d.err == nil {
-		if _, err := d.w.Write(p); err != nil {
-			d.err = err
-		}
-	}
-	return len(p), nil
+func (c *Client) isClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
 }
 
 // cleanErr 把底层库的错误压成一行可读文本：底层在认证/加密失败时会把整个（可能是二进制的）响应体塞进错误里。
@@ -176,8 +113,8 @@ func cleanErr(err error) error {
 		}
 		b.WriteRune(r)
 	}
-	// TODO(#27)：产品化时 SOAP Fault 原文（可能含命令行/EncodedCommand）必须先经 internal/redact 再进日志与界面。
-	return &cleanedError{msg: "winrm: " + b.String(), err: err}
+	// SOAP Fault 原文可能带命令行/EncodedCommand 与令牌：先过 internal/redact，再进日志与界面。
+	return &cleanedError{msg: "winrm: " + redact.String(b.String()), err: err}
 }
 
 type cleanedError struct {
@@ -281,6 +218,35 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
+// truncMarker 标在被截断的 stderr 末尾，让读到摘要的人知道后面还有内容（#89 复审 N10）。
+const truncMarker = "…[stderr 已截断]"
+
+// truncBuffer 收集至多 max 字节，超出部分丢弃但仍报告写成功（原因同 limitedBuffer），并记下被截断。
+type truncBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (t *truncBuffer) Write(p []byte) (int, error) {
+	if room := t.max - t.buf.Len(); room < len(p) {
+		if room > 0 {
+			t.buf.Write(p[:room])
+		}
+		t.truncated = true
+		return len(p), nil
+	}
+	return t.buf.Write(p)
+}
+
+// String 返回已收集的内容；被截断时末尾带 truncMarker。
+func (t *truncBuffer) String() string {
+	if t.truncated {
+		return t.buf.String() + truncMarker
+	}
+	return t.buf.String()
+}
+
 var bom = []byte{0xEF, 0xBB, 0xBF}
 
 // decodeJSON 去掉 BOM/空白后严格解析 JSON（只允许一个值，拒绝尾随内容）。
@@ -325,16 +291,20 @@ func (c *Client) queryJSON(ctx context.Context, script string, out any, maxBytes
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	so := &limitedBuffer{max: maxBytes, onOver: cancel} // 超限：取消命令（底层发 Signal），数据继续排空丢弃
-	se := &limitedBuffer{max: 64 << 10}                 // stderr 超限只截断，不终止命令
+	se := &truncBuffer{max: 64 << 10}                   // stderr 超限只截断（带标记），不终止命令
 	code, err := c.RunPowerShell(ctx, script, so, se)
 	if so.over {
-		return ErrOutputTooLarge // 先于 err 判断：超限触发的取消会让 err 变成 context canceled
+		// 先于 err 判断：超限触发的取消会让 err 变成 context canceled；远端没能确认退出时一并带出（N9）。
+		if errors.Is(err, ErrCancelUnverified) {
+			return errors.Join(ErrOutputTooLarge, ErrCancelUnverified)
+		}
+		return ErrOutputTooLarge
 	}
 	if err != nil {
 		return err
 	}
 	if code != 0 {
-		return fmt.Errorf("winrm: powershell exit %d: %s", code, truncate(strings.TrimSpace(stripCLIXML(se.buf.String())), 300))
+		return fmt.Errorf("winrm: powershell exit %d: %s", code, truncate(strings.TrimSpace(stripCLIXML(se.String())), 300))
 	}
 	return decodeJSON(so.buf.Bytes(), out)
 }
@@ -354,13 +324,37 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-type failedTransport struct{ err error }
+// validKrb5Token 报告 s 能否安全地作为 krb5.conf 里的一个值：非空，且只含可打印的非空白 ASCII，不含 =、{、}、#、;。
+func validKrb5Token(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r <= ' ' || r >= 0x7f || strings.ContainsRune("={}#;", r) {
+			return false
+		}
+	}
+	return true
+}
 
-func (f failedTransport) Post(*mwinrm.Client, *soap.SoapMessage) (string, error) { return "", f.err }
-func (f failedTransport) Transport(*mwinrm.Endpoint) error                       { return f.err }
+func validKrb5Values(realm string, kdcs []string) error {
+	if !validKrb5Token(strings.TrimSpace(realm)) {
+		return errors.New("winrm: invalid kerberos realm")
+	}
+	for _, k := range kdcs {
+		if !validKrb5Token(k) {
+			return errors.New("winrm: invalid kerberos KDC address")
+		}
+	}
+	return nil
+}
 
 // writeKrb5Conf 写一份仅含 realm/KDC 的 krb5.conf 到 0600 临时文件（底层库只接受文件路径）；不含任何口令。
 func writeKrb5Conf(realm string, kdcs []string) (string, error) {
+	// 值会被原样拼进配置文件：换行或括号等会注入额外配置项（如改写 KDC），一律拒绝；先校验再大写。
+	if err := validKrb5Values(realm, kdcs); err != nil {
+		return "", err
+	}
 	realm = strings.ToUpper(strings.TrimSpace(realm))
 	var b strings.Builder
 	b.WriteString("[libdefaults]\n  default_realm = " + realm + "\n  dns_lookup_kdc = false\n  dns_lookup_realm = false\n  udp_preference_limit = 1\n  forwardable = true\n  rdns = false\n")

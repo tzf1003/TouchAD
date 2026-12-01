@@ -49,6 +49,12 @@ var rules = []rule{
 		forbid: []string{modPath + "/internal/protocol", modPath + "/internal/store"},
 	},
 	{
+		// 远程会话服务经统一接口 internal/remote 使用协议，具体协议由 internal/app 装配（spike #23 / #27）。
+		name:   "service 不直接依赖具体远程协议实现 protocol/winrm",
+		from:   []string{modPath + "/internal/service"},
+		forbid: []string{modPath + "/internal/protocol/winrm"},
+	},
+	{
 		name:   "service 及以下不依赖 ipc/mcpserver/app",
 		from:   []string{modPath + "/internal/service", modPath + "/internal/store", modPath + "/internal/access", modPath + "/internal/audit", modPath + "/internal/secret", modPath + "/internal/redact"},
 		forbid: []string{modPath + "/internal/ipc", modPath + "/internal/mcpserver", modPath + "/internal/app"},
