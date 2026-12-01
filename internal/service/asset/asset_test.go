@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,10 +42,14 @@ type fakeDir struct {
 	failAfter int // >0：第 N 次 Search 起返回错误
 	calls     int
 	usn       int64
+	usnBase   int64
+	identity  string // 域控的复制身份（invocationId）
+	// afterFetchPage 在读取变更的第一页返回之后调用（锁已释放）：用来模拟「分页期间目录又被修改」。
+	afterFetchPage func()
 }
 
 func newFakeDir() *fakeDir {
-	return &fakeDir{objs: map[string]*fakeComputer{}, server: "dc1.corp.example", pageSize: 2}
+	return &fakeDir{objs: map[string]*fakeComputer{}, server: "dc1.corp.example", pageSize: 2, usnBase: 1000, identity: "invocation:dc1"}
 }
 
 func (f *fakeDir) put(c fakeComputer) {
@@ -57,7 +62,30 @@ func (f *fakeDir) put(c fakeComputer) {
 	f.objs[c.guid] = &cc
 }
 
-func (f *fakeDir) nextUSN() int64 { f.usn++; return 1000 + f.usn }
+func (f *fakeDir) nextUSN() int64 { f.usn++; return f.usnBase + f.usn }
+
+// switchDC 模拟换到另一台域控：身份变了，USN 序列与原来的域控无关（这里从 base 起重新编号）。
+// configuredHost 不变——模拟 DNS 轮询/负载均衡下配置的主机名不变、实际连到的域控变了。
+func (f *fakeDir) switchDC(identity, dnsHost string, base int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.identity, f.server, f.usnBase, f.usn = identity, dnsHost, base, 0
+	var all []*fakeComputer
+	for _, c := range f.objs {
+		all = append(all, c)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].dn < all[j].dn })
+	for _, c := range all {
+		f.usn++
+		c.usn = f.usnBase + f.usn
+	}
+}
+
+func (f *fakeDir) SyncPoint(_ context.Context, _ access.Actor, _ string) (directory.SyncPoint, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return directory.SyncPoint{Identity: f.identity, DSServiceName: "CN=NTDS Settings," + f.server, Server: f.server, HighestCommittedUSN: f.usnBase + f.usn}, nil
+}
 
 func (f *fakeDir) del(guid string) {
 	f.mu.Lock()
@@ -78,9 +106,17 @@ var (
 	whenRe = regexp.MustCompile(`whenChanged>=(\d{14})`)
 )
 
-func (f *fakeDir) Info(string) directory.ConnInfo { return directory.ConnInfo{Server: f.server} }
+func (f *fakeDir) Search(ctx context.Context, actor access.Actor, req directory.SearchRequest) (directory.Page, error) {
+	pg, err := f.search(req)
+	if err == nil && req.Cursor == "" && len(req.Attributes) != 1 && f.afterFetchPage != nil {
+		hook := f.afterFetchPage
+		f.afterFetchPage = nil
+		hook()
+	}
+	return pg, err
+}
 
-func (f *fakeDir) Search(_ context.Context, _ access.Actor, req directory.SearchRequest) (directory.Page, error) {
+func (f *fakeDir) search(req directory.SearchRequest) (directory.Page, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -292,12 +328,6 @@ func TestSyncAddModifyDeleteRestore(t *testing.T) {
 	r = mustSync(t, e, false)
 	if r.Mode != "incremental" || r.Added+r.Updated+r.MarkedDeleted+r.Restored != 0 {
 		t.Fatalf("无变更: %+v", r)
-	}
-	// 换了域控：退回 whenChanged（带重叠）。
-	e.dir.server = "dc2.corp.example"
-	mustSync(t, e, false)
-	if f := e.dir.filters[len(e.dir.filters)-1]; !strings.Contains(f, "whenChanged>=") {
-		t.Fatalf("换域控应按 whenChanged: %q", f)
 	}
 	st, err := e.svc.SyncStatus(ctx(), local, e.dom.ID)
 	if err != nil || !st.Synced || st.Result == nil {
@@ -605,5 +635,138 @@ func TestLedgerWritesWorkInGlobalReadOnlyMode(t *testing.T) {
 	}
 	if len(recs) < 4 {
 		t.Fatalf("写入与同步都应有判定+结果两段审计，实际 %d 条", len(recs))
+	}
+}
+
+func seedThree(t *testing.T, e *env) {
+	t.Helper()
+	ou := "OU=Workstations,OU=Corp,DC=corp,DC=example"
+	e.dir.put(e.computer("WS01", "cccccccc-0000-0000-0000-000000000001", ou))
+	e.dir.put(e.computer("WS02", "cccccccc-0000-0000-0000-000000000002", ou))
+	e.dir.put(e.computer("WS03", "cccccccc-0000-0000-0000-000000000003", ou))
+}
+
+// modify 在假目录里改一个对象的 OS（分配新 USN），模拟目录里的一次属性变更。
+func (e *env) modify(guid, os string) {
+	e.dir.mu.Lock()
+	defer e.dir.mu.Unlock()
+	c := e.dir.objs[guid]
+	c.os = os
+	e.dir.usn++
+	c.usn = e.dir.usnBase + e.dir.usn
+	c.when = c.when.Add(time.Hour)
+}
+
+// B1：换了域控（USN 序列与旧域控无关）后，水位作废、本次全量；之后的增量要能读到新域控上的变更，而不是沿用旧域控的大水位。
+func TestSyncDCChangeResetsWatermark(t *testing.T) {
+	e := newEnv(t)
+	seedThree(t, e)
+	for i := 0; i < 3; i++ { // 把 dc1 的 USN 推到比 dc2 大得多
+		e.dir.nextUSN()
+	}
+	if r := mustSync(t, e, false); r.Mode != "full" {
+		t.Fatalf("首次: %+v", r)
+	}
+	e.dir.switchDC("invocation:dc2", "dc2.corp.example", 10)
+	r := mustSync(t, e, false)
+	if r.Mode != "full" || len(r.Warnings) == 0 {
+		t.Fatalf("换域控应改做全量并提示: %+v", r)
+	}
+	e.modify("cccccccc-0000-0000-0000-000000000001", "Windows 11 Enterprise")
+	r = mustSync(t, e, false)
+	if r.Mode != "incremental" || r.Updated != 1 {
+		t.Fatalf("同一域控上应能增量读到变更: %+v", r)
+	}
+	e.modify("cccccccc-0000-0000-0000-000000000002", "Windows 10 LTSC")
+	r = mustSync(t, e, false)
+	if r.Mode != "incremental" || r.Updated != 1 || byHost(t, e, "WS02").OS != "Windows 10 LTSC" {
+		t.Fatalf("换域控之后的第二次增量不应被旧水位挡掉: %+v %q", r, byHost(t, e, "WS02").OS)
+	}
+	st, _ := e.db.Assets().GetSyncState(ctx(), store.DefaultProjectID, e.dom.ID)
+	if st.InvocationID != "invocation:dc2" {
+		t.Fatalf("水位应记新域控身份: %+v", st)
+	}
+}
+
+// 配置的主机名不变（DNS 轮询/负载均衡）而实际域控换了：只看 invocationId，照样识别并改做全量。
+func TestSyncSameConfiguredHostDifferentDC(t *testing.T) {
+	e := newEnv(t)
+	seedThree(t, e)
+	mustSync(t, e, false)
+	e.dir.switchDC("invocation:restored", e.dir.server, 5) // dnsHostName 不变，invocationId 变了（如从备份还原）
+	r := mustSync(t, e, false)
+	if r.Mode != "full" {
+		t.Fatalf("invocationId 变了应全量: %+v", r)
+	}
+	e.modify("cccccccc-0000-0000-0000-000000000003", "Windows Server 2025")
+	if r = mustSync(t, e, false); r.Mode != "incremental" || r.Updated != 1 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// 读不到域控身份（非 AD 或权限不足）：不敢信 USN，一律全量。
+func TestSyncNoIdentityAlwaysFull(t *testing.T) {
+	e := newEnv(t)
+	seedThree(t, e)
+	e.dir.identity = ""
+	mustSync(t, e, false)
+	if r := mustSync(t, e, false); r.Mode != "full" {
+		t.Fatalf("身份未知应全量: %+v", r)
+	}
+}
+
+// B2：水位取搜索之前的 highestCommittedUSN。分页读取期间对象被改，下一轮增量不能漏掉。
+func TestSyncChangeDuringPagingNotLost(t *testing.T) {
+	e := newEnv(t)
+	e.dir.pageSize = 2
+	e.dir.put(e.computer("A1", "dddddddd-0000-0000-0000-000000000001", "OU=A,DC=corp,DC=example"))
+	e.dir.put(e.computer("B1", "dddddddd-0000-0000-0000-000000000002", "OU=B,DC=corp,DC=example"))
+	e.dir.put(e.computer("C1", "dddddddd-0000-0000-0000-000000000003", "OU=C,DC=corp,DC=example"))
+	e.dir.put(e.computer("D1", "dddddddd-0000-0000-0000-000000000004", "OU=D,DC=corp,DC=example"))
+	// 第一页（A1、B1）读完后：A1 被改（USN 更小）、随后 C1 被改（USN 更大，C1 所在页还没读）。
+	e.dir.afterFetchPage = func() {
+		e.modify("dddddddd-0000-0000-0000-000000000001", "Windows 11 Enterprise")
+		e.modify("dddddddd-0000-0000-0000-000000000003", "Windows 11 Enterprise")
+	}
+	r := mustSync(t, e, false)
+	if r.Mode != "full" || byHost(t, e, "A1").OS == "Windows 11 Enterprise" {
+		t.Fatalf("A1 的修改发生在它所在页读完之后，本轮读不到: %+v %q", r, byHost(t, e, "A1").OS)
+	}
+	r = mustSync(t, e, false)
+	if r.Mode != "incremental" || byHost(t, e, "A1").OS != "Windows 11 Enterprise" {
+		t.Fatalf("A1 在分页期间的修改被水位跳过了: %+v %q", r, byHost(t, e, "A1").OS)
+	}
+}
+
+// 域被删除后资产保留为「孤儿」（domain_id 为空、域名还在）；同一个域重新添加（新 ID）后同步，按 GUID 认领孤儿，不重复新建，标签/备注保留。
+func TestSyncReaddedDomainAdoptsOrphans(t *testing.T) {
+	e := newEnv(t)
+	seedThree(t, e)
+	mustSync(t, e, false)
+	a := byHost(t, e, "WS01")
+	if _, err := e.svc.SetNote(ctx(), local, a.ID, "保留我"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Domains().Delete(ctx(), e.dom.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := byHost(t, e, "WS01"); got.DomainID != "" || got.DomainName != "corp.example" {
+		t.Fatalf("域删除后资产保留为孤儿: %+v", got)
+	}
+	dom := e.dom
+	dom.ID, dom.Name = store.NewID(), "corp2"
+	if err := e.db.Domains().Create(ctx(), dom); err != nil {
+		t.Fatal(err)
+	}
+	e.dom = dom
+	r := mustSync(t, e, false)
+	if r.Mode != "full" || r.Added != 0 || r.Total != 3 {
+		t.Fatalf("重新添加域后应认领孤儿而不是新建: %+v", r)
+	}
+	if got := byHost(t, e, "WS01"); got.ID != a.ID || got.DomainID != dom.ID || got.Note != "保留我" {
+		t.Fatalf("孤儿改挂到新域并保留台账字段: %+v", got)
+	}
+	if n := len(mustList(t, e, Filter{})); n != 3 {
+		t.Fatalf("不应重复: %d", n)
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -16,11 +15,7 @@ import (
 	"github.com/tzf1003/touchad/internal/store"
 )
 
-const (
-	computerFilter = "(objectClass=computer)"
-	// whenChangedOverlap 是按 whenChanged 增量时回看的重叠量：换了域控或时钟有偏差时不漏变更；重复处理是幂等的。
-	whenChangedOverlap = time.Hour
-)
+const computerFilter = "(objectClass=computer)"
 
 // syncAttrs 是同步读取的属性：只含台账需要的字段，不含任何口令/LAPS/BitLocker 类敏感属性。
 var syncAttrs = []string{"objectClass", "objectGUID", "objectSid", "name", "dNSHostName", "operatingSystem", "operatingSystemVersion",
@@ -189,8 +184,10 @@ func (s *Service) release(domainID string) {
 
 // Sync 从目录同步某个域的计算机对象到台账。
 //
-// 增量：优先按 uSNChanged（仅在仍连着同一台域控时可比）读取变更；换了域控则退回 whenChanged（带一小时重叠）；
-// 没有水位或 opts.Full 时全量读取。每次都另做一次只取 objectGUID 的枚举来发现「从目录消失」的对象——
+// 增量：按 uSNChanged 读取变更，水位是同步开始前（搜索之前）从 RootDSE 读到的 highestCommittedUSN，而不是已读对象的最大 USN
+// （分页不是快照，后者会漏掉读页期间被改的对象）；USN 只在同一台域控上可比，所以水位连同域控的复制身份
+// （invocationId，退回 dsServiceName）一起保存，身份变了（换了域控、DNS 轮询/负载均衡、域控从备份还原）或读不到身份就做全量，
+// 不再沿用 whenChanged 回退。没有水位或 opts.Full 时全量读取。每次都另做一次只取 objectGUID 的枚举来发现「从目录消失」的对象——
 // 删除在增量里不可见，所以不能只靠变更集。消失的对象只标记 dir_state=deleted，资产与标签、备注都保留；
 // 之后若又出现（比如从回收站还原），标记会被撤销。枚举被截断（超过读取上限）时不标记，也不推进水位，并给出警告。
 // 同一个域同一时间只允许一个同步。进度经 progress 回调（可为 nil）。
@@ -246,6 +243,13 @@ func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Doma
 		return res, serr
 	}
 
+	// 0) 搜索之前先取同步基准：highestCommittedUSN 是本轮的上界、也是下一轮的水位。
+	//    分页搜索不是快照，读页期间被改的对象 uSNChanged 可能大于已读对象的最大值，用「已读对象的最大 USN」当水位会漏掉它们。
+	sp, err := s.dir.SyncPoint(ctx, actor, domainID)
+	if err != nil {
+		return res, err
+	}
+
 	// 1) 枚举全部计算机对象的 GUID：发现消失与还原。
 	present := map[string]bool{}
 	emit("enumerate", 0, 0)
@@ -258,18 +262,17 @@ func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Doma
 	if err != nil {
 		return res, err
 	}
-	info := s.dir.Info(domainID)
 
 	// 2) 读取要处理的对象：全量，或只含水位之后变更的。
 	filter, mode := computerFilter, "full"
-	if haveState && !opts.Full && state.LastFullAt != nil {
-		switch {
-		case state.Server != "" && state.Server == info.Server && state.MaxUSN > 0:
-			filter, mode = fmt.Sprintf("(&%s(uSNChanged>=%d))", computerFilter, state.MaxUSN), "incremental"
-		case state.MaxWhenChanged != nil:
-			t := state.MaxWhenChanged.Add(-whenChangedOverlap).UTC()
-			filter, mode = fmt.Sprintf("(&%s(whenChanged>=%s))", computerFilter, t.Format("20060102150405.0Z")), "incremental"
-		}
+	switch {
+	case !haveState || state.LastFullAt == nil:
+	case opts.Full:
+	case sp.Identity == "" || state.InvocationID == "" || sp.Identity != state.InvocationID:
+		// uSNChanged 只在同一台域控（同一个复制身份）上可比：换了域控、域控从备份还原、或读不到身份，一律不信旧水位，做全量。
+		res.Warnings = append(res.Warnings, "域控已更换或无法确认域控身份：旧的增量水位作废，本次改做全量同步")
+	case state.MaxUSN > 0:
+		filter, mode = fmt.Sprintf("(&%s(uSNChanged>=%d))", computerFilter, state.MaxUSN), "incremental"
 	}
 	res.Mode = mode
 	var fetched []dirFields
@@ -294,29 +297,27 @@ func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Doma
 	}
 
 	// 3) 对账。
-	known, err := s.st.Assets().ListByDomain(ctx, store.DefaultProjectID, domainID)
+	known, err := s.st.Assets().ListByDomain(ctx, store.DefaultProjectID, domainID, domainName)
 	if err != nil {
 		return res, err
+	}
+	// 域被删除后重新添加（新 ID、同域名）：之前留下的孤儿资产（domain_id 为空）改挂到新域，按 GUID 对账，不重复新建。
+	for i := range known {
+		if known[i].DomainID != domainID {
+			known[i].DomainID, known[i].UpdatedAt = domainID, s.now()
+			if err := s.st.Assets().Update(ctx, known[i]); err != nil {
+				return res, err
+			}
+		}
 	}
 	byGUID := make(map[string]store.Asset, len(known))
 	for _, a := range known {
 		byGUID[a.ObjectGUID] = a
 	}
 	now := s.now()
-	maxUSN, maxWhen := state.MaxUSN, state.MaxWhenChanged
-	if mode == "full" {
-		maxUSN, maxWhen = 0, nil
-	}
 	for i, f := range fetched {
 		if i%200 == 0 {
 			emit("apply", i, len(fetched))
-		}
-		if n, err := strconv.ParseInt(f.usn, 10, 64); err == nil && n > maxUSN {
-			maxUSN = n
-		}
-		if f.whenChanged != nil && (maxWhen == nil || f.whenChanged.After(*maxWhen)) {
-			w := *f.whenChanged
-			maxWhen = &w
 		}
 		if err := s.upsert(ctx, f, byGUID, dom.ID, domainName, now, &res); err != nil {
 			return res, err
@@ -351,14 +352,14 @@ func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Doma
 		}
 	}
 	total := 0
-	if after, err := s.st.Assets().ListByDomain(ctx, store.DefaultProjectID, domainID); err == nil {
+	if after, err := s.st.Assets().ListByDomain(ctx, store.DefaultProjectID, domainID, domainName); err == nil {
 		total = len(after)
 	}
 	res.Total = total
 	res.FinishedAt = ts(s.now())
 
 	if !res.Partial {
-		ns := store.AssetSyncState{ProjectID: store.DefaultProjectID, DomainID: domainID, Server: info.Server, MaxWhenChanged: maxWhen, MaxUSN: maxUSN,
+		ns := store.AssetSyncState{ProjectID: store.DefaultProjectID, DomainID: domainID, Server: sp.Server, InvocationID: sp.Identity, MaxUSN: sp.HighestCommittedUSN,
 			LastFullAt: state.LastFullAt, LastSyncAt: &now}
 		if mode == "full" || !haveState {
 			ns.LastFullAt = &now

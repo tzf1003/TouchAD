@@ -50,8 +50,6 @@ type AssetFileDTO struct {
 type AssetExportDTO struct {
 	Format string       `json:"format"` // csv | json
 	Filter asset.Filter `json:"filter"`
-	Sort   string       `json:"sort"`
-	Desc   bool         `json:"desc"`
 }
 
 // AssetExportResultDTO 是导出的结果（不含路径）。
@@ -339,7 +337,7 @@ func (s *AssetService) Export(ctx context.Context, in AssetExportDTO) (AssetExpo
 	var n int
 	err = writeFileAtomic(path, func(w io.Writer) error {
 		var e error
-		n, e = svc.Export(ctx, a, asset.ExportRequest{Format: in.Format, Filter: in.Filter, Sort: in.Sort, Desc: in.Desc}, w)
+		n, e = svc.Export(ctx, a, asset.ExportRequest{Format: in.Format, Filter: in.Filter}, w)
 		return e
 	})
 	if err != nil {

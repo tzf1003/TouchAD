@@ -142,8 +142,10 @@ func (r assetRepo) FindByHostname(ctx context.Context, projectID, hostname strin
 	return r.one(ctx, `project_id = ? AND hostname = ? COLLATE NOCASE ORDER BY (source = 'manual') DESC, created_at LIMIT 1`, projectID, hostname)
 }
 
-func (r assetRepo) ListByDomain(ctx context.Context, projectID, domainID string) ([]store.Asset, error) {
-	rows, err := r.d.q.QueryContext(ctx, `SELECT `+assetCols+` FROM assets WHERE project_id = ? AND domain_id = ? AND source = 'ldap' ORDER BY hostname COLLATE NOCASE, id`, projectID, domainID)
+func (r assetRepo) ListByDomain(ctx context.Context, projectID, domainID, domainName string) ([]store.Asset, error) {
+	rows, err := r.d.q.QueryContext(ctx, `SELECT `+assetCols+` FROM assets WHERE project_id = ? AND source = 'ldap'
+		AND (domain_id = ? OR (? <> '' AND domain_id IS NULL AND domain_name = ? COLLATE NOCASE)) ORDER BY hostname COLLATE NOCASE, id`,
+		projectID, domainID, domainName, domainName)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -290,6 +292,44 @@ func (r assetRepo) List(ctx context.Context, projectID string, f store.AssetFilt
 	return out, total, nil
 }
 
+func (r assetRepo) ListAfter(ctx context.Context, projectID string, f store.AssetFilter, after *store.AssetCursor, limit int) ([]store.Asset, error) {
+	where, args := assetWhere(projectID, f)
+	if after != nil {
+		where += ` AND (a.hostname COLLATE NOCASE > ? COLLATE NOCASE OR (a.hostname COLLATE NOCASE = ? COLLATE NOCASE AND a.id > ?))`
+		args = append(args, after.Hostname, after.Hostname, after.ID)
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	rows, err := r.d.q.QueryContext(ctx, `SELECT `+prefixed("a.", assetCols)+` FROM assets a WHERE `+where+
+		` ORDER BY a.hostname COLLATE NOCASE ASC, a.id ASC LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	var out []store.Asset
+	for rows.Next() {
+		a, err := scanAsset(rows)
+		if err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	ptrs := make([]*store.Asset, len(out))
+	for i := range out {
+		ptrs[i] = &out[i]
+	}
+	if err := r.decorate(ctx, projectID, ptrs); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // prefixed 给逗号分隔的列清单加表别名前缀。
 func prefixed(prefix, cols string) string {
 	parts := strings.Split(cols, ",")
@@ -413,7 +453,7 @@ func (r assetRepo) SetTags(ctx context.Context, projectID, id string, tags []str
 		if err := q.QueryRowContext(ctx, `SELECT 1 FROM assets WHERE project_id = ? AND id = ?`, projectID, id).Scan(&one); err != nil {
 			return mapErr(err)
 		}
-		if _, err := q.ExecContext(ctx, `DELETE FROM asset_tags WHERE asset_id = ?`, id); err != nil {
+		if _, err := q.ExecContext(ctx, `DELETE FROM asset_tags WHERE project_id = ? AND asset_id = ?`, projectID, id); err != nil {
 			return mapErr(err)
 		}
 		for _, t := range tags {
@@ -440,7 +480,7 @@ func (r assetRepo) SetFavorite(ctx context.Context, projectID, id string, fav bo
 			return mapErr(err)
 		}
 		if !fav {
-			_, err := q.ExecContext(ctx, `DELETE FROM asset_favorites WHERE asset_id = ?`, id)
+			_, err := q.ExecContext(ctx, `DELETE FROM asset_favorites WHERE project_id = ? AND asset_id = ?`, projectID, id)
 			return mapErr(err)
 		}
 		_, err := q.ExecContext(ctx, `INSERT OR IGNORE INTO asset_favorites (project_id, asset_id, created_at) VALUES (?,?,?)`, projectID, id, store.FormatTime(at))
@@ -500,16 +540,13 @@ func (r assetRepo) LatestProbe(ctx context.Context, projectID, assetID string) (
 
 func (r assetRepo) GetSyncState(ctx context.Context, projectID, domainID string) (store.AssetSyncState, error) {
 	var s store.AssetSyncState
-	var when, full, last sql.NullString
+	var full, last sql.NullString
 	var result string
-	err := r.d.q.QueryRowContext(ctx, `SELECT project_id, domain_id, server, max_when_changed, max_usn, last_full_at, last_sync_at, last_result
+	err := r.d.q.QueryRowContext(ctx, `SELECT project_id, domain_id, server, invocation_id, max_usn, last_full_at, last_sync_at, last_result
 		FROM asset_sync_state WHERE project_id = ? AND domain_id = ?`, projectID, domainID).
-		Scan(&s.ProjectID, &s.DomainID, &s.Server, &when, &s.MaxUSN, &full, &last, &result)
+		Scan(&s.ProjectID, &s.DomainID, &s.Server, &s.InvocationID, &s.MaxUSN, &full, &last, &result)
 	if err != nil {
 		return s, mapErr(err)
-	}
-	if s.MaxWhenChanged, err = parseNullTime(when); err != nil {
-		return s, err
 	}
 	if s.LastFullAt, err = parseNullTime(full); err != nil {
 		return s, err
@@ -526,10 +563,10 @@ func (r assetRepo) PutSyncState(ctx context.Context, s store.AssetSyncState) err
 	if result == "" {
 		result = "{}"
 	}
-	_, err := r.d.q.ExecContext(ctx, `INSERT INTO asset_sync_state (project_id, domain_id, server, max_when_changed, max_usn, last_full_at, last_sync_at, last_result)
+	_, err := r.d.q.ExecContext(ctx, `INSERT INTO asset_sync_state (project_id, domain_id, server, invocation_id, max_usn, last_full_at, last_sync_at, last_result)
 		VALUES (?,?,?,?,?,?,?,?)
-		ON CONFLICT(project_id, domain_id) DO UPDATE SET server=excluded.server, max_when_changed=excluded.max_when_changed, max_usn=excluded.max_usn,
+		ON CONFLICT(project_id, domain_id) DO UPDATE SET server=excluded.server, invocation_id=excluded.invocation_id, max_usn=excluded.max_usn,
 			last_full_at=excluded.last_full_at, last_sync_at=excluded.last_sync_at, last_result=excluded.last_result`,
-		s.ProjectID, s.DomainID, s.Server, nullTime(s.MaxWhenChanged), s.MaxUSN, nullTime(s.LastFullAt), nullTime(s.LastSyncAt), result)
+		s.ProjectID, s.DomainID, s.Server, s.InvocationID, s.MaxUSN, nullTime(s.LastFullAt), nullTime(s.LastSyncAt), result)
 	return mapErr(err)
 }

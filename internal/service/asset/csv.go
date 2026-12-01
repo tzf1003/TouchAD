@@ -12,6 +12,8 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/service/errs"
@@ -87,18 +89,37 @@ type importPlan struct {
 	rows           []plannedRow
 }
 
+// formulaRisky 判断单元格是否可能被电子表格当作公式：跳过前导空白后以 = + - @
+// （含全角 ＝＋－＠）开头，或以制表符/回车/换行开头。
+func formulaRisky(v string) bool {
+	if v == "" {
+		return false
+	}
+	switch v[0] {
+	case '\t', '\r', '\n':
+		return true
+	}
+	t := strings.TrimLeftFunc(v, unicode.IsSpace)
+	if t == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(t)
+	return strings.ContainsRune("=+-@＝＋－＠", r)
+}
+
 // stripFormulaEscape 还原导出时为防公式注入加的前导单引号。
 func stripFormulaEscape(v string) string {
-	if len(v) >= 2 && v[0] == '\'' && strings.ContainsRune("=+-@\t\r", rune(v[1])) {
+	if len(v) >= 2 && v[0] == '\'' && formulaRisky(v[1:]) {
 		return v[1:]
 	}
 	return v
 }
 
-// csvEscape 防 CSV/电子表格公式注入：以 = + - @、制表符、回车开头的单元格前面加一个单引号，
+// csvEscape 防 CSV/电子表格公式注入：跳过前导空白后以 = + - @（含全角）开头，
+// 或以制表符、回车、换行开头的单元格前面加一个单引号，
 // 这样 Excel/Sheets/LibreOffice 把它当文本而不是公式。
 func csvEscape(v string) string {
-	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+	if formulaRisky(v) {
 		return "'" + v
 	}
 	return v
@@ -469,29 +490,37 @@ func nonNil(v []string) []string {
 
 // Import 提交导入。文件内容须与预览时的 digest 一致；有错误行时默认整批拒绝，SkipInvalid 时跳过错误行。
 // 导入只写手工设备与台账自己的字段（IP、备注、标签、收藏），不改目录同步设备的目录属性。
+//
+// 先过 Guard（判定记录），再读台账、解析与校验；任何一步失败都会写结果记录。
+// digest 只核对「提交的文件字节与预览时是同一份」，不保证预览之后数据库状态没变：
+// 提交时会按当前台账重新计算每行的动作（创建/更新/不变），并在同一事务里写入。
 func (s *Service) Import(ctx context.Context, actor access.Actor, data []byte, opts ImportOptions) (ImportResult, error) {
-	p, err := s.plan(ctx, data)
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetImport, "导入资产 CSV", "Import assets CSV", "", "", map[string]any{"digest": digest, "bytes": len(data), "skipInvalid": opts.SkipInvalid}))
 	if err != nil {
 		return ImportResult{}, err
-	}
-	if opts.ExpectDigest == "" || opts.ExpectDigest != p.digest {
-		return ImportResult{}, errs.New(CodeImportDigest, "文件内容与预览时不一致，请重新预览后再导入")
 	}
 	var res ImportResult
-	for _, r := range p.rows {
-		switch r.Action {
-		case "error":
-			res.Skipped++
-		case "unchanged":
-			res.Unchanged++
+	p, err := s.plan(ctx, data)
+	if err == nil && (opts.ExpectDigest == "" || opts.ExpectDigest != p.digest) {
+		err = errs.New(CodeImportDigest, "文件内容与预览时不一致，请重新预览后再导入")
+	}
+	if err == nil {
+		for _, r := range p.rows {
+			switch r.Action {
+			case "error":
+				res.Skipped++
+			case "unchanged":
+				res.Unchanged++
+			}
+		}
+		if res.Skipped > 0 && !opts.SkipInvalid {
+			err = errs.New(CodeImportHasErrors, fmt.Sprintf("有 %d 行错误；修正后重新导入，或选择跳过错误行", res.Skipped))
 		}
 	}
-	if res.Skipped > 0 && !opts.SkipInvalid {
-		return ImportResult{}, errs.New(CodeImportHasErrors, fmt.Sprintf("有 %d 行错误；修正后重新导入，或选择跳过错误行", res.Skipped))
-	}
-	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetImport, "导入资产 CSV", "Import assets CSV", "", "", map[string]any{"digest": p.digest, "rows": len(p.rows), "skipInvalid": opts.SkipInvalid}))
 	if err != nil {
-		return ImportResult{}, err
+		return ImportResult{}, gr.Finish(ctx, err, nil)
 	}
 	err = s.st.InTx(ctx, func(tx store.Store) error {
 		repo := tx.Assets()
@@ -549,8 +578,6 @@ func mapConflict(err error, host string) error {
 type ExportRequest struct {
 	Format string `json:"format"` // csv | json
 	Filter Filter `json:"filter"`
-	Sort   string `json:"sort"`
-	Desc   bool   `json:"desc"`
 }
 
 func b2s(v bool) string {
@@ -594,25 +621,18 @@ func (s *Service) Export(ctx context.Context, actor access.Actor, req ExportRequ
 	if err := validFilter(req.Filter); err != nil {
 		return 0, err
 	}
-	sortField := req.Sort
-	if sortField == "" {
-		sortField = "hostname"
-	}
-	if !sortFields[sortField] {
-		return 0, errs.New(errs.CodeInvalidArgument, "不支持的排序字段")
-	}
 	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetExport, "导出资产台账（"+req.Format+"）", "Export asset ledger ("+req.Format+")", "", "", map[string]any{"format": req.Format}))
 	if err != nil {
 		return 0, err
 	}
-	n, err := s.export(ctx, req, sortField, w)
+	n, err := s.export(ctx, req, w)
 	if ferr := gr.Finish(ctx, err, map[string]any{"rows": n}); ferr != nil {
 		return n, ferr
 	}
 	return n, nil
 }
 
-func (s *Service) export(ctx context.Context, req ExportRequest, sortField string, w io.Writer) (int, error) {
+func (s *Service) export(ctx context.Context, req ExportRequest, w io.Writer) (int, error) {
 	var cw *csv.Writer
 	n := 0
 	if req.Format == "csv" {
@@ -628,8 +648,9 @@ func (s *Service) export(ctx context.Context, req ExportRequest, sortField strin
 			return 0, err
 		}
 	}
-	for off := 0; ; off += 500 {
-		rows, total, err := s.st.Assets().List(ctx, store.DefaultProjectID, toStoreFilter(req.Filter), store.AssetSort{Field: sortField, Desc: req.Desc}, store.Page{Offset: off, Limit: 500})
+	var after *store.AssetCursor
+	for {
+		rows, err := s.st.Assets().ListAfter(ctx, store.DefaultProjectID, toStoreFilter(req.Filter), after, 500)
 		if err != nil {
 			return n, err
 		}
@@ -659,9 +680,11 @@ func (s *Service) export(ctx context.Context, req ExportRequest, sortField strin
 			}
 			n++
 		}
-		if off+len(rows) >= total || len(rows) == 0 {
+		if len(rows) < 500 {
 			break
 		}
+		last := rows[len(rows)-1]
+		after = &store.AssetCursor{Hostname: last.Hostname, ID: last.ID}
 	}
 	if cw != nil {
 		cw.Flush()

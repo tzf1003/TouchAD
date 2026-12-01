@@ -119,12 +119,12 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 | `Get(id)` | 单台设备 |
 | `Create(input)` / `Update(id, input)` / `Delete(id)` | 手工录入/编辑/删除非域设备。目录同步的设备只能改 `ip`（其余字段来自目录，传不同值返回 `asset.ldap_owned_field`），不能删除（`asset.not_manual`）——对象从目录消失时只标记为「目录中已删除」，台账保留 |
 | `SetTags(id, tags)` / `SetNote(id, note)` / `SetFavorite(id, favorite)` | 标签（≤20 个、每个 ≤32 字符、不含逗号与控制字符）、备注（≤2000 字符）、收藏。同步永不覆盖这些字段 |
-| `Sync(domainId, {full})` | 从目录同步计算机对象：首次或 `full` 全量；之后增量（同一台域控用 `uSNChanged`，换域控退回 `whenChanged` + 1 小时重叠）。每次另做一次仅取 `objectGUID` 的枚举，用来发现被删除/还原的对象（按 GUID 识别，OU 移动不会产生重复）；结果被截断时不推进水位、不标记消失。同名的手工设备会被认领。同一域同时只允许一个同步（`asset.sync_running`）。进度走事件 `asset:sync` |
+| `Sync(domainId, {full})` | 从目录同步计算机对象：首次或 `full` 全量；之后增量：按 `uSNChanged ≥ 水位` 过滤，水位是搜索**之前**读到的 rootDSE `highestCommittedUSN`（分页期间被修改的对象下次一定会再读到）。域控身份用 `invocationId`（rootDSE `dsServiceName` → nTDSDSA 对象），不是配置里的主机名；身份变了（换域控、DNS 轮询/负载均衡落到别的 DC、DC 从备份还原）或读不到身份，本次自动改做全量并重置水位，结果带 warning。`uSNChanged` 是每台 DC 各自的序号，所以永远不跨 DC 沿用水位。每次另做一次仅取 `objectGUID` 的枚举，用来发现被删除/还原的对象（按 GUID 识别，OU 移动不会产生重复）；结果被截断时不推进水位、不标记消失。同名的手工设备会被认领。同一域同时只允许一个同步（`asset.sync_running`）。进度走事件 `asset:sync` |
 | `SyncStatus(domainId)` | 最近一次同步的时间、模式与结果 |
 | `PickImportFile()` / `ReleaseImportFile(handle)` | 原生「打开文件」对话框选 CSV；页面只持有不透明句柄（最多 4 个），拿不到路径；文件 ≤5 MiB |
 | `ImportPreview(handle)` | 试运行：逐行给出 `create\|update\|unchanged\|error`，**所有错误行**带行号、字段与错误码，返回文件 SHA-256 `digest`；不写库。支持 UTF-8 BOM、`,` `;` Tab 分隔、中英文表头别名；以 `'` 开头的公式转义会被还原 |
-| `Import(handle, {expectDigest,skipInvalid})` | 必须带预览的 `digest`（文件被换过则拒绝 `asset.import_digest_mismatch`）；有错误行时默认整批拒绝（`asset.import_has_errors`），`skipInvalid` 跳过错误行。已有的目录对象只补 IP/备注/标签（不覆盖目录字段）；手工设备更新其手工字段，标签取并集。一次 Guard 判定 + 两段式审计 |
-| `Export({format,filter,sort,desc})` | 先弹原生「保存」对话框，再写 CSV（UTF-8 BOM）或 JSON（临时文件 + 原子改名）。CSV 中以 `= + - @ TAB CR` 开头的单元格前加 `'` 以防公式注入；目录对象列（`dir_*`）与在线探测列（`probe_*`）分列成组 |
+| `Import(handle, {expectDigest,skipInvalid})` | 必须带预览的 `digest`（文件被换过则拒绝 `asset.import_digest_mismatch`）；有错误行时默认整批拒绝（`asset.import_has_errors`），`skipInvalid` 跳过错误行。已有的目录对象只补 IP/备注/标签（不覆盖目录字段）；手工设备更新其手工字段，标签取并集。先过 Guard（判定记录）再读文件内容与台账；失败（digest 不一致、有错误行等）也写结果记录。**digest 只证明提交的文件字节与预览时相同**，不保证预览之后台账没变——提交时按当前台账重新计算每行动作并在一个事务里写入。手工设备的主机名在项目内唯一（不分域），CSV 文件内按「主机名 + 域」判重、对已有设备按主机名（给了域则再按域）匹配；因此同一份文件里两行同主机名不同域且都要新建手工设备时，第二行报 `asset.hostname_taken` |
+| `Export({format,filter})` | 先弹原生「保存」对话框，再写 CSV（UTF-8 BOM）或 JSON（临时文件 + 原子改名）。按主机名、ID 的 keyset 分页读库（不用 OFFSET，导出期间有增删也不重复、不漏已存在的行），顺序固定。CSV 中跳过前导空白后以 `= + - @`（含全角 `＝＋－＠`）开头、或以 TAB/CR/LF 开头的单元格前加 `'` 以防公式注入；目录对象列（`dir_*`）与在线探测列（`probe_*`）分列成组 |
 
 事件 `asset:sync`（`AssetProgressDTO{domainId,phase,done,total}`，`phase` 为 `enumerate|fetch|apply|done`，只含计数）。
 

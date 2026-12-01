@@ -18,7 +18,7 @@ import (
 // Directory 是同步需要的目录能力（*directory.Service 满足）：测试里用 fake 替换。
 type Directory interface {
 	Search(ctx context.Context, actor access.Actor, in directory.SearchRequest) (directory.Page, error)
-	Info(domainID string) directory.ConnInfo
+	SyncPoint(ctx context.Context, actor access.Actor, domainID string) (directory.SyncPoint, error)
 }
 
 // Service 是资产台账服务。当前只有默认项目，但所有读写都带 project_id。
@@ -313,72 +313,88 @@ func (s *Service) Create(ctx context.Context, actor access.Actor, in ManualInput
 	return s.Get(ctx, access.System, a.ID)
 }
 
-// Update 编辑设备。手工设备可改全部手工字段；目录同步的设备只能改 IP（目录没有这个字段），
-// 其余字段是目录对象的属性，由下一次同步覆盖，页面传来不同的值一律拒绝。标签与备注走各自的方法（入参里的 Note、Tags 被忽略）。
-func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in ManualInput) (Asset, error) {
+// write 先过 Guard（审计「判定」），再读数据、执行 fn，最后记「结果」。
+// 先授权再读取：被拒绝或只读时不触碰台账数据；fn 失败、资产不存在、无变化都会留下操作者的审计记录。
+func (s *Service) write(ctx context.Context, actor access.Actor, id, summary, summaryEN string, detail map[string]any, fn func(cur store.Asset) (map[string]any, error)) error {
+	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetWrite, summary, summaryEN, id, "", detail))
+	if err != nil {
+		return err
+	}
+	var extra map[string]any
 	cur, err := s.st.Assets().Get(ctx, store.DefaultProjectID, id)
 	if err != nil {
-		return Asset{}, notFound(err)
-	}
-	var next ManualInput
-	if cur.Source == store.AssetSourceLDAP {
-		ip, err := normIP(in.IP)
-		if err != nil {
-			return Asset{}, err
-		}
-		next = ManualInput{Hostname: cur.Hostname, FQDN: cur.FQDN, IP: ip, OS: cur.OS, OSVersion: cur.OSVersion, DomainName: cur.DomainName, OU: cur.OU}
-		if strings.TrimSpace(in.Hostname) != cur.Hostname || strings.TrimSpace(in.FQDN) != cur.FQDN || strings.TrimSpace(in.OS) != cur.OS ||
-			strings.TrimSpace(in.OSVersion) != cur.OSVersion || strings.TrimSpace(in.DomainName) != cur.DomainName || strings.TrimSpace(in.OU) != cur.OU {
-			return Asset{}, errs.New(CodeLDAPOwnedField, "目录同步的设备只能修改 IP；其他字段来自目录对象，由同步更新")
-		}
-	} else if next, err = manualFields(in); err != nil {
-		return Asset{}, err
-	}
-	now := s.now()
-	changed := false
-	if cur.Source == store.AssetSourceLDAP {
-		if cur.IP != next.IP {
-			cur.IP, changed = next.IP, true
-			setMeta(&cur, "ip", store.FieldSourceManual, now)
-		}
+		err = notFound(err)
 	} else {
-		changed = applyManual(&cur, next, now)
+		extra, err = fn(cur)
 	}
-	if !changed {
-		return s.Get(ctx, access.System, id)
+	d := map[string]any{}
+	for k, v := range detail {
+		d[k] = v
 	}
-	cur.UpdatedAt = now
-	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetWrite, "编辑设备："+cur.Hostname, "Edit device: "+cur.Hostname, id, "", map[string]any{"op": "update", "hostname": cur.Hostname}))
+	for k, v := range extra {
+		d[k] = v
+	}
+	return gr.Finish(ctx, err, d)
+}
+
+// Update 编辑设备。手工设备可改全部手工字段；目录同步的设备只能改 IP（目录没有这个字段），
+// 其余字段是目录对象的属性，由下一次同步覆盖，页面传来不同的值一律拒绝。标签与备注走各自的方法（入参里的 Note、Tags 被忽略）。
+// 先过 Guard 再读；没有任何变化也记审计（操作者与结果 changed=false）。
+func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in ManualInput) (Asset, error) {
+	err := s.write(ctx, actor, id, "编辑设备", "Edit device", map[string]any{"op": "update"}, func(cur store.Asset) (map[string]any, error) {
+		det := map[string]any{"hostname": cur.Hostname}
+		var next ManualInput
+		var err error
+		if cur.Source == store.AssetSourceLDAP {
+			ip, err := normIP(in.IP)
+			if err != nil {
+				return det, err
+			}
+			next = ManualInput{Hostname: cur.Hostname, FQDN: cur.FQDN, IP: ip, OS: cur.OS, OSVersion: cur.OSVersion, DomainName: cur.DomainName, OU: cur.OU}
+			if strings.TrimSpace(in.Hostname) != cur.Hostname || strings.TrimSpace(in.FQDN) != cur.FQDN || strings.TrimSpace(in.OS) != cur.OS ||
+				strings.TrimSpace(in.OSVersion) != cur.OSVersion || strings.TrimSpace(in.DomainName) != cur.DomainName || strings.TrimSpace(in.OU) != cur.OU {
+				return det, errs.New(CodeLDAPOwnedField, "目录同步的设备只能修改 IP；其他字段来自目录对象，由同步更新")
+			}
+		} else if next, err = manualFields(in); err != nil {
+			return det, err
+		}
+		now := s.now()
+		changed := false
+		if cur.Source == store.AssetSourceLDAP {
+			if cur.IP != next.IP {
+				cur.IP, changed = next.IP, true
+				setMeta(&cur, "ip", store.FieldSourceManual, now)
+			}
+		} else {
+			changed = applyManual(&cur, next, now)
+		}
+		det["changed"] = changed
+		if !changed {
+			return det, nil
+		}
+		cur.UpdatedAt = now
+		err = s.st.Assets().Update(ctx, cur)
+		if errors.Is(err, store.ErrConflict) {
+			err = errs.New(CodeHostnameTaken, "已有同名的手工设备："+cur.Hostname)
+		}
+		return det, notFound(err)
+	})
 	if err != nil {
 		return Asset{}, err
-	}
-	err = s.st.Assets().Update(ctx, cur)
-	if errors.Is(err, store.ErrConflict) {
-		err = errs.New(CodeHostnameTaken, "已有同名的手工设备："+cur.Hostname)
-	}
-	err = notFound(err)
-	if ferr := gr.Finish(ctx, err, nil); ferr != nil {
-		return Asset{}, ferr
 	}
 	return s.Get(ctx, access.System, id)
 }
 
 // Delete 删除手工录入的设备。目录同步的设备不能删：对象从目录消失时它只会被标记为「目录中已删除」，
-// 台账保留它的标签、备注与历史。
+// 台账保留它的标签、备注与历史。先过 Guard 再读。
 func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) error {
-	cur, err := s.st.Assets().Get(ctx, store.DefaultProjectID, id)
-	if err != nil {
-		return notFound(err)
-	}
-	if cur.Source != store.AssetSourceManual {
-		return errs.New(CodeNotManual, "只能删除手工录入的设备").WithHint("目录同步的设备在对象从目录消失后只会被标记为「目录中已删除」，台账保留它的标签与备注")
-	}
-	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetWrite, "删除手工设备："+cur.Hostname, "Delete device: "+cur.Hostname, id, "", map[string]any{"op": "delete", "hostname": cur.Hostname}))
-	if err != nil {
-		return err
-	}
-	err = notFound(s.st.Assets().Delete(ctx, store.DefaultProjectID, id))
-	return gr.Finish(ctx, err, nil)
+	return s.write(ctx, actor, id, "删除手工设备", "Delete device", map[string]any{"op": "delete"}, func(cur store.Asset) (map[string]any, error) {
+		det := map[string]any{"hostname": cur.Hostname}
+		if cur.Source != store.AssetSourceManual {
+			return det, errs.New(CodeNotManual, "只能删除手工录入的设备").WithHint("目录同步的设备在对象从目录消失后只会被标记为「目录中已删除」，台账保留它的标签与备注")
+		}
+		return det, notFound(s.st.Assets().Delete(ctx, store.DefaultProjectID, id))
+	})
 }
 
 // SetTags 整体替换标签。
@@ -387,17 +403,11 @@ func (s *Service) SetTags(ctx context.Context, actor access.Actor, id string, ta
 	if err != nil {
 		return Asset{}, err
 	}
-	cur, err := s.st.Assets().Get(ctx, store.DefaultProjectID, id)
-	if err != nil {
-		return Asset{}, notFound(err)
-	}
-	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetWrite, "设置标签："+cur.Hostname, "Set tags: "+cur.Hostname, id, "", map[string]any{"op": "tags", "hostname": cur.Hostname, "count": len(tags)}))
+	err = s.write(ctx, actor, id, "设置标签", "Set tags", map[string]any{"op": "tags", "count": len(tags)}, func(cur store.Asset) (map[string]any, error) {
+		return map[string]any{"hostname": cur.Hostname}, notFound(s.st.Assets().SetTags(ctx, store.DefaultProjectID, id, tags))
+	})
 	if err != nil {
 		return Asset{}, err
-	}
-	err = notFound(s.st.Assets().SetTags(ctx, store.DefaultProjectID, id, tags))
-	if ferr := gr.Finish(ctx, err, nil); ferr != nil {
-		return Asset{}, ferr
 	}
 	return s.Get(ctx, access.System, id)
 }
@@ -407,34 +417,22 @@ func (s *Service) SetNote(ctx context.Context, actor access.Actor, id, note stri
 	if len([]rune(note)) > maxNoteRunes {
 		return Asset{}, errs.New(CodeNoteTooLong, "备注不超过 2000 个字符")
 	}
-	cur, err := s.st.Assets().Get(ctx, store.DefaultProjectID, id)
-	if err != nil {
-		return Asset{}, notFound(err)
-	}
-	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetWrite, "设置备注："+cur.Hostname, "Set note: "+cur.Hostname, id, "", map[string]any{"op": "note", "hostname": cur.Hostname, "length": len([]rune(note))}))
+	err := s.write(ctx, actor, id, "设置备注", "Set note", map[string]any{"op": "note", "length": len([]rune(note))}, func(cur store.Asset) (map[string]any, error) {
+		return map[string]any{"hostname": cur.Hostname}, notFound(s.st.Assets().SetNote(ctx, store.DefaultProjectID, id, note, s.now()))
+	})
 	if err != nil {
 		return Asset{}, err
-	}
-	err = notFound(s.st.Assets().SetNote(ctx, store.DefaultProjectID, id, note, s.now()))
-	if ferr := gr.Finish(ctx, err, nil); ferr != nil {
-		return Asset{}, ferr
 	}
 	return s.Get(ctx, access.System, id)
 }
 
-// SetFavorite 收藏或取消收藏。
+// SetFavorite 收藏或取消收藏。收藏按项目保存（当前只有一个操作者），多操作者时需要迁移成按操作者保存（见 #39）。
 func (s *Service) SetFavorite(ctx context.Context, actor access.Actor, id string, fav bool) (Asset, error) {
-	cur, err := s.st.Assets().Get(ctx, store.DefaultProjectID, id)
-	if err != nil {
-		return Asset{}, notFound(err)
-	}
-	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetWrite, "收藏设备："+cur.Hostname, "Favorite device: "+cur.Hostname, id, "", map[string]any{"op": "favorite", "hostname": cur.Hostname, "favorite": fav}))
+	err := s.write(ctx, actor, id, "收藏设备", "Favorite device", map[string]any{"op": "favorite", "favorite": fav}, func(cur store.Asset) (map[string]any, error) {
+		return map[string]any{"hostname": cur.Hostname}, notFound(s.st.Assets().SetFavorite(ctx, store.DefaultProjectID, id, fav, s.now()))
+	})
 	if err != nil {
 		return Asset{}, err
-	}
-	err = notFound(s.st.Assets().SetFavorite(ctx, store.DefaultProjectID, id, fav, s.now()))
-	if ferr := gr.Finish(ctx, err, nil); ferr != nil {
-		return Asset{}, ferr
 	}
 	return s.Get(ctx, access.System, id)
 }

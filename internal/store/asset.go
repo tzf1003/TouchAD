@@ -101,6 +101,12 @@ type AssetFilter struct {
 	Authorization string
 }
 
+// AssetCursor 是 ListAfter 的游标：上一页最后一行的主机名与 id。
+type AssetCursor struct {
+	Hostname string
+	ID       string
+}
+
 // AssetSort 是排序条件。Field 取值由仓储白名单限定。
 type AssetSort struct {
 	Field string
@@ -115,14 +121,14 @@ type AssetGroup struct {
 
 // AssetSyncState 是某个域的目录同步水位。
 type AssetSyncState struct {
-	ProjectID      string
-	DomainID       string
-	Server         string
-	MaxWhenChanged *time.Time
-	MaxUSN         int64
-	LastFullAt     *time.Time
-	LastSyncAt     *time.Time
-	LastResult     []byte // JSON
+	ProjectID    string
+	DomainID     string
+	Server       string // 上次所连域控的 dnsHostName（仅展示）
+	InvocationID string // 域控的复制身份（invocationId / dsServiceName）；与当前不同则水位作废、做全量同步
+	MaxUSN       int64  // 同步开始前读到的 highestCommittedUSN（在 InvocationID 那台域控上）
+	LastFullAt   *time.Time
+	LastSyncAt   *time.Time
+	LastResult   []byte // JSON
 }
 
 // AssetRepo 管理台账。所有方法都按项目隔离：用别的项目的 ID 读写一律表现为不存在。
@@ -136,8 +142,13 @@ type AssetRepo interface {
 	// FindByHostname 按主机名（不区分大小写）找资产，优先返回手工录入的那条；不存在 ErrNotFound。
 	FindByHostname(ctx context.Context, projectID, hostname string) (Asset, error)
 	// ListByDomain 返回某个域下由目录同步建出的全部资产（同步对账用；不含标签与探测）。
-	ListByDomain(ctx context.Context, projectID, domainID string) ([]Asset, error)
+	// 域被删除后资产的 domain_id 变空、domain_name 保留；domainName 非空时一并返回这些「孤儿」，
+	// 这样同一个域被重新添加（新 ID）后，同步按 GUID 认领它们而不是再新建一份。
+	ListByDomain(ctx context.Context, projectID, domainID, domainName string) ([]Asset, error)
 	List(ctx context.Context, projectID string, f AssetFilter, s AssetSort, p Page) ([]Asset, int, error)
+	// ListAfter 按 (主机名 NOCASE, id) 升序做 keyset 分页（导出用）：after 为 nil 取第一页，
+	// 否则取排在游标之后的 limit 行。不用 OFFSET，遍历期间增删不会造成重复或错位。
+	ListAfter(ctx context.Context, projectID string, f AssetFilter, after *AssetCursor, limit int) ([]Asset, error)
 	// Groups 返回分组视图：by 为 domain | ou | os | tag。
 	Groups(ctx context.Context, projectID string, f AssetFilter, by string) ([]AssetGroup, error)
 	// Delete 删除资产（连带标签、收藏、探测）；业务层只对手工录入的设备开放。

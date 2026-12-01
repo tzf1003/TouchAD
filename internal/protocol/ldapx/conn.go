@@ -32,7 +32,7 @@ func (c *conn) Close() error {
 
 var rootDSEAttrs = []string{
 	"defaultNamingContext", "rootDomainNamingContext", "configurationNamingContext", "schemaNamingContext", "namingContexts",
-	"dnsHostName", "serverName", "domainFunctionality", "forestFunctionality", "domainControllerFunctionality",
+	"dnsHostName", "serverName", "dsServiceName", "highestCommittedUSN", "domainFunctionality", "forestFunctionality", "domainControllerFunctionality",
 	"supportedLDAPVersion", "supportedSASLMechanisms", "supportedControl", "supportedCapabilities", "isGlobalCatalogReady", "currentTime",
 }
 
@@ -54,7 +54,7 @@ func (c *conn) RootDSE(ctx context.Context) (RootDSE, error) {
 	return RootDSE{
 		DefaultNamingContext: first("defaultNamingContext"), RootDomainNamingContext: first("rootDomainNamingContext"),
 		ConfigurationNamingContext: first("configurationNamingContext"), SchemaNamingContext: first("schemaNamingContext"),
-		NamingContexts: a["namingContexts"], DNSHostName: first("dnsHostName"), ServerName: first("serverName"),
+		NamingContexts: a["namingContexts"], DNSHostName: first("dnsHostName"), ServerName: first("serverName"), DSServiceName: first("dsServiceName"), HighestCommittedUSN: first("highestCommittedUSN"),
 		DomainFunctionality: first("domainFunctionality"), ForestFunctionality: first("forestFunctionality"),
 		DomainControllerFunctionality: first("domainControllerFunctionality"),
 		SupportedLDAPVersion:          a["supportedLDAPVersion"], SupportedSASLMechanisms: a["supportedSASLMechanisms"],

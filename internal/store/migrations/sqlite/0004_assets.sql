@@ -23,7 +23,7 @@ CREATE TABLE assets (
     os_version      TEXT NOT NULL DEFAULT '',
     last_logon      TEXT,                                                 -- lastLogonTimestamp（约 14 天才同步一次，不是在线状态）
     note            TEXT NOT NULL DEFAULT '',
-    authorization   TEXT NOT NULL DEFAULT 'unauthorized',                 -- 授权管理状态（#26）：unauthorized | authorized
+    authorization   TEXT NOT NULL DEFAULT 'unauthorized' CHECK (authorization IN ('unauthorized', 'authorized')),                 -- 授权管理状态（#26）：unauthorized | authorized
     dir_state       TEXT NOT NULL DEFAULT '' CHECK (dir_state IN ('', 'present', 'deleted')),
     dir_enabled     INTEGER NOT NULL DEFAULT 0,
     dir_is_dc       INTEGER NOT NULL DEFAULT 0,
@@ -73,9 +73,9 @@ CREATE INDEX asset_probes_latest ON asset_probes(asset_id, probed_at DESC);
 CREATE TABLE asset_sync_state (
     project_id        TEXT NOT NULL REFERENCES projects(id),
     domain_id         TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
-    server            TEXT NOT NULL DEFAULT '',      -- 记录 uSNChanged 水位时所连的域控（USN 只对同一台域控可比）
-    max_when_changed  TEXT,                          -- 已处理对象的最大 whenChanged
-    max_usn           INTEGER NOT NULL DEFAULT 0,    -- 已处理对象的最大 uSNChanged（在 server 上）
+    server            TEXT NOT NULL DEFAULT '',      -- 上次所连域控的 dnsHostName（仅展示）
+    invocation_id     TEXT NOT NULL DEFAULT '',      -- 域控的复制身份（invocationId，退回 dsServiceName）：USN 只在同一身份下可比
+    max_usn           INTEGER NOT NULL DEFAULT 0,    -- 同步开始前读到的 highestCommittedUSN（在 invocation_id 那台域控上）
     last_full_at      TEXT,
     last_sync_at      TEXT,
     last_result       TEXT NOT NULL DEFAULT '{}',    -- JSON：上次同步的统计

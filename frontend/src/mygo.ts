@@ -95,8 +95,6 @@ export interface AssetExportDTO {
   /** csv | json */
   format: string;
   filter: Filter;
-  sort: string;
-  desc: boolean;
 }
 
 /** AssetExportResultDTO 是导出的结果（不含路径）。 */

@@ -99,7 +99,7 @@ func testAssetsCRUD(t *testing.T, s store.Store) {
 	if u.DirState != store.DirStateDeleted || u.DirDeletedAt == nil || u.OS != "Windows 11" || !u.CreatedAt.Equal(a.CreatedAt) {
 		t.Fatalf("更新未生效: %+v", u)
 	}
-	byDom, err := s.Assets().ListByDomain(ctx(), store.DefaultProjectID, d.ID)
+	byDom, err := s.Assets().ListByDomain(ctx(), store.DefaultProjectID, d.ID, "")
 	if err != nil || len(byDom) != 1 || byDom[0].ID != a.ID {
 		t.Fatalf("ListByDomain 只含目录同步建出的资产: %+v %v", byDom, err)
 	}
@@ -110,6 +110,13 @@ func testAssetsCRUD(t *testing.T, s store.Store) {
 	k, err := s.Assets().Get(ctx(), store.DefaultProjectID, a.ID)
 	if err != nil || k.DomainID != "" || k.DomainName != "lab.test" {
 		t.Fatalf("域删除后资产应保留: %+v %v", k, err)
+	}
+	// 孤儿（domain_id 为空）可按域名找回；不给域名则不返回。
+	if o, err := s.Assets().ListByDomain(ctx(), store.DefaultProjectID, "new-domain-id", "LAB.test"); err != nil || len(o) != 1 || o[0].ID != a.ID {
+		t.Fatalf("按域名找回孤儿资产: %+v %v", o, err)
+	}
+	if o, _ := s.Assets().ListByDomain(ctx(), store.DefaultProjectID, "new-domain-id", ""); len(o) != 0 {
+		t.Fatalf("没有域名不应返回孤儿: %+v", o)
 	}
 	if err := s.Assets().Delete(ctx(), store.DefaultProjectID, a.ID); err != nil {
 		t.Fatal(err)
@@ -490,7 +497,7 @@ func testAssetsSyncState(t *testing.T, s store.Store) {
 		t.Fatal(err)
 	}
 	w := time.Now().UTC().Truncate(time.Millisecond)
-	st := store.AssetSyncState{ProjectID: pid, DomainID: d.ID, Server: "dc1", MaxWhenChanged: &w, MaxUSN: 4096, LastSyncAt: &w, LastResult: []byte(`{"added":2}`)}
+	st := store.AssetSyncState{ProjectID: pid, DomainID: d.ID, Server: "dc1", InvocationID: "invocation:abc", MaxUSN: 4096, LastSyncAt: &w, LastResult: []byte(`{"added":2}`)}
 	if err := s.Assets().PutSyncState(ctx(), st); err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +507,7 @@ func testAssetsSyncState(t *testing.T, s store.Store) {
 		t.Fatalf("Put 应是 upsert: %v", err)
 	}
 	g, err := s.Assets().GetSyncState(ctx(), pid, d.ID)
-	if err != nil || g.MaxUSN != 8192 || g.Server != "dc1" || g.MaxWhenChanged == nil || !g.MaxWhenChanged.Equal(w) || g.LastFullAt == nil || string(g.LastResult) != `{"added":2}` {
+	if err != nil || g.MaxUSN != 8192 || g.Server != "dc1" || g.InvocationID != "invocation:abc" || g.LastFullAt == nil || string(g.LastResult) != `{"added":2}` {
 		t.Fatalf("%+v %v", g, err)
 	}
 	// 删除域，水位随之清除。

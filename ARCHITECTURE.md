@@ -125,7 +125,9 @@ connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-a
 
 ```
 Request{ Actor, Action, ProjectID, DomainID, TargetHost?, TargetDN?, Risk, Summary }
-  1. 只读模式     全局只读（默认开启；写模式限时，到期自动回到只读）/ 域级只读 → 拒绝写类 Action（「开启写模式」这个 Action 本身除外，它走第 4 步）
+  1. 只读模式     全局只读（默认开启；写模式限时，到期自动回到只读）/ 域级只读 → 拒绝写类 Action（「开启写模式」这个 Action 本身除外，它走第 4 步）。
+                  台账本地写入（标签/备注/收藏/手工设备，`asset.write/sync/import`）不受只读模式限制，仍受 RBAC 并写两段式审计——它们只改本机数据库，不改目标环境；
+                  改变「设备能否被管理」的授权状态（#26 `SetAuthorized`）是独立的高风险动作，受只读约束；P6 的 MCP 拒绝 `asset.write/sync/import`
   2. 授权范围     域与设备必须在当前项目的授权白名单内（默认拒绝）
   3. RBAC         Actor 的角色是否具备 Action
   4. 风险         Risk=high → Guard 经 Confirmer 弹出系统原生确认框，操作员确认后才放行；
@@ -276,7 +278,7 @@ TouchAD/
 |---|---|---|
 | `saved_queries` | P2 | 保存的 LDAP 查询 |
 | `assets`、`asset_tags`、`asset_probes`、`asset_favorites` | P3 | 台账；区分 LDAP 计算机对象（`source=ldap`）与实测在线状态（`probes`） |
-|   └ #24 已实现（迁移 `0004_assets.sql`） | P3 | 全部带 `project_id`。`assets`：来源 `source`（ldap/manual）、目录对象维度（`dir_state` present/deleted/none、`dir_deleted_at`、`dir_when_changed`、`dir_usn_changed`、`dir_synced_at`、`object_guid`、`dn`、`sid`）与台账字段（hostname、fqdn、ip、ou、os、`last_logon`、`note`）、每个字段的来源与更新时间 `field_meta`（ldap/manual/probe）、`authorization`（#26 接入，默认 `unauthorized`）；`(project_id, domain_id, object_guid)` 部分唯一索引。`asset_tags`（NOCASE 唯一）、`asset_favorites`（项目级，非每操作者）、`asset_probes`（追加式；在线维度只读它，#25 写入）。**额外**：`asset_sync_state`（每域增量同步水位：最大 `uSNChanged`、最大 `whenChanged`、来源 DC、最近全量/同步时间与结果）。对象从目录消失只把 `dir_state` 置为 deleted，资产与标签/备注/收藏保留；域被删除后资产保留（`domain_id` 置空，`domain_name` 留存） |
+|   └ #24 已实现（迁移 `0004_assets.sql`） | P3 | 全部带 `project_id`。`assets`：来源 `source`（ldap/manual）、目录对象维度（`dir_state` present/deleted/空串（手工设备）、`dir_deleted_at`、`dir_when_changed`、`dir_usn`、`dir_synced_at`、`object_guid`、`dn`、`sid`）与台账字段（hostname、fqdn、ip、ou、os、`last_logon`、`note`）、每个字段的来源与更新时间 `field_meta`（ldap/manual/probe）、`authorization`（#26 接入，默认 `unauthorized`，`CHECK` 限定为 `unauthorized`/`authorized`）；`(project_id, domain_id, object_guid)` 部分唯一索引。`asset_tags`（NOCASE 唯一）、`asset_favorites`（按项目保存，非每操作者；单操作者阶段够用，多操作者时需迁移，登记在 #39）、`asset_probes`（追加式；在线维度只读它，#25 写入）。**额外**：`asset_sync_state`（每域增量同步水位：搜索前读取的 rootDSE `highestCommittedUSN`、DC 身份 `invocation_id`（rootDSE `dsServiceName` → nTDSDSA 的 `invocationId`；身份变化时全量同步并重置水位）、配置主机名 `server`（仅展示）、最近全量/同步时间与结果）。对象从目录消失只把 `dir_state` 置为 deleted，资产与标签/备注/收藏保留；域被删除后资产保留为「孤儿」（`domain_id` 置空，`domain_name` 留存，目录状态不再更新）；同名域（DNS 名相同）重新加入后首次同步按 `objectGUID` 认领这些孤儿（重新绑定 `domain_id`），不产生重复 |
 | `host_scopes`、`domain_scopes` | P3 / P5 | 设备、域授权白名单 |
 | `ssh_known_hosts` | P3 | SSH 主机密钥固定 |
 | `remote_sessions`、`command_history` | P3/P4 | 终端会话与历史 |
@@ -651,7 +653,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 信任关系、ACL 查看、GPO 查看 | `service/directory`（LDAP 元数据，#20 已实现，只读）；`protocol/secdesc`（安全描述符解析）；GPO 的 SYSVOL 内容经 `smbx`（未做） | 2；4（SYSVOL 内容） | #20 #32 |
 | 写操作权限检查 + 审计 | `access`、`audit` | 1（骨架）；2 | #6 #17 |
 | **资产台账** | | | |
-| 主机名、FQDN、IP、所属域、OU、OS、版本、最近登录、标签、备注 | `service/asset`、`store` | 3 | #24（已实现：LDAP 增量同步按 `uSNChanged`/`whenChanged` 水位 + 每次一次 GUID 枚举发现消失；手工设备可认领；每个字段记来源与时间） |
+| 主机名、FQDN、IP、所属域、OU、OS、版本、最近登录、标签、备注 | `service/asset`、`store` | 3 | #24（已实现：LDAP 增量同步按「搜索前读取的 `highestCommittedUSN`」水位 + DC `invocationId` 校验 + 每次一次 GUID 枚举发现消失；手工设备可认领；每个字段记来源与时间） |
 | 在线状态、远程管理服务状态（定时 + 手动探测，§6.4） | `service/asset`、`netprobe` | 3 | #25 |
 | 授权管理状态 | `service/asset`、`access` | 3 | #26 |
 | 搜索/筛选/分组/收藏/导入导出 | `service/asset`、Computers 页 | 3 | #24（服务与 IPC 已实现：CSV 预览 + 错误行报告 + digest 核对，导出转义 `= + - @`）；页面 #30 |

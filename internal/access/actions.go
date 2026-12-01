@@ -37,6 +37,8 @@ type ActionSpec struct {
 	Target bool
 	// ExemptGlobalReadOnly 不受全局只读约束：开关只读自身（否则一旦开启就无法关闭），
 	// 以及只改本机界面偏好的 settings.update（切换语言/主题不应要求先开写模式；照样写审计）。
+	// 资产台账本地写入（asset.write/sync/import：标签、备注、收藏、手工设备、目录同步结果）同属此类：
+	// 只改本机数据库、不改目标环境，仍受 RBAC 并写两段式审计（ARCHITECTURE §3.1）。
 	ExemptGlobalReadOnly bool
 	MinRisk              Risk
 	// AuditAllowed：允许时是否写审计。纯读取（列表/查询）为 false 以免淹没审计；拒绝一律写审计。

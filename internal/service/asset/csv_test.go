@@ -1,6 +1,8 @@
 package asset
 
 import (
+	"fmt"
+
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
@@ -241,4 +243,81 @@ func TestProjectsAreIsolatedInService(t *testing.T) {
 	if len(got) != 1 || got[0].ID != a.ID {
 		t.Fatalf("服务只看默认项目: %+v", got)
 	}
+}
+
+func TestCSVEscapeCoversWhitespaceAndFullWidth(t *testing.T) {
+	risky := []string{"=1+1", "+1", "-1", "@SUM(A1)", "  =cmd", "\t=cmd", "\r=cmd", "\nx", " \t@x", "＝cmd", "＋1", "－1", "＠x", "  ＝x", " =x"}
+	for _, v := range risky {
+		e := csvEscape(v)
+		if e != "'"+v {
+			t.Errorf("%q 应被转义，得 %q", v, e)
+		}
+		if got := stripFormulaEscape(e); got != v {
+			t.Errorf("%q 导入时应还原，得 %q", v, got)
+		}
+	}
+	safe := []string{"", "ws01", "a=b", "a-b", " ws", "'quoted", "10.0.0.1", "   "}
+	for _, v := range safe {
+		if e := csvEscape(v); e != v {
+			t.Errorf("%q 不应被转义，得 %q", v, e)
+		}
+	}
+}
+
+func TestImportFailuresAreAuditedAfterGuard(t *testing.T) {
+	e := newEnv(t)
+	before := auditCount(t, e)
+	// digest 不一致与非法内容：Guard 先判定，失败也写结果记录（两段）。
+	_, err := e.svc.Import(ctx(), local, []byte("hostname\nx\n"), ImportOptions{ExpectDigest: "bad"})
+	if errs.Code(err) != CodeImportDigest {
+		t.Fatalf("digest 不一致应拒绝: %v", err)
+	}
+	if _, err := e.svc.Import(ctx(), local, []byte("a,b\n1,2\n"), ImportOptions{ExpectDigest: "x"}); err == nil {
+		t.Fatal("缺 hostname 列应报错")
+	}
+	if got := auditCount(t, e) - before; got < 4 {
+		t.Fatalf("两次失败的导入各应有判定+结果审计，实际新增 %d 条", got)
+	}
+}
+
+func TestUpdateNoChangeStillAuditedByActor(t *testing.T) {
+	e := newEnv(t)
+	a, err := e.svc.Create(ctx(), local, ManualInput{Hostname: "nas", OS: "Linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := auditCount(t, e)
+	if _, err := e.svc.Update(ctx(), local, a.ID, ManualInput{Hostname: "nas", OS: "Linux"}); err != nil {
+		t.Fatal(err)
+	}
+	if auditCount(t, e)-before < 2 {
+		t.Fatalf("无变化的更新也应写判定与结果两条审计")
+	}
+}
+
+func TestExportKeysetPagingAcrossPages(t *testing.T) {
+	e := newEnv(t)
+	for i := 0; i < 1203; i++ {
+		if _, err := e.svc.Create(ctx(), local, ManualInput{Hostname: fmt.Sprintf("h%04d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var buf bytes.Buffer
+	n, err := e.svc.Export(ctx(), local, ExportRequest{Format: "csv"}, &buf)
+	if err != nil || n != 1203 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	recs, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(buf.Bytes(), []byte{0xEF, 0xBB, 0xBF}))).ReadAll()
+	if err != nil || len(recs) != 1204 || recs[1][0] != "h0000" || recs[1203][0] != "h1202" {
+		t.Fatalf("keyset 分页应不重不漏且有序: %d %v", len(recs), err)
+	}
+}
+
+func auditCount(t *testing.T, e *env) int {
+	t.Helper()
+	_, total, err := e.db.Audit().List(ctx(), store.AuditFilter{}, store.Page{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return total
 }
