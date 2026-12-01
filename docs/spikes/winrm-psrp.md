@@ -46,7 +46,7 @@ HTTP 5985 的 NTLM 与 Kerberos 直接使用 `masterzen/winrm` 的消息级加�
 | 明文通道 | HTTP 5985 上不加密的 Basic / NTLM 请求被服务端拒绝（`AllowUnencrypted=false`）；客户端 `Validate` 也拒绝 HTTP 上的 Basic |
 | OpenSSH（口令 + 固定 ed25519 主机密钥，`x/crypto/ssh`） | 通过：`whoami`、退出码 5；主机密钥不符 → 拒绝 |
 | 取消（`Start-Sleep 600`，另开独立会话核对 `Win32_Process`） | 远端进程确实被杀；**取消延迟≈`OperationTimeout`**（5s 时 4.4s 返回、4.9s 进程消失，见 §4.3） |
-| 首次 WinRS 调用 | 新 runner 上冷启动 **18–26s**（多次 CI 观测范围；撞 5s OperationTimeout，服务端回 `OperationTimeout` Fault）。测试先用 60s 超时预热；产品里创建 shell/起命令的**连接超时按 ≥60s 设计**，只有 Receive 轮询用短超时 |
+| 首次 WinRS 调用 | 新 runner 上冷启动 **13–26s**（多次 CI 观测范围；撞 5s OperationTimeout，服务端回 `OperationTimeout` Fault）。测试先用 60s 超时预热；产品里创建 shell/起命令的**连接超时按 ≥60s 设计**，只有 Receive 轮询用短超时 |
 | 并发 | 同一 Client 上 2 条 3s 命令总耗时 ≈3.3s（有重叠，测试断言 3s ≤ 总耗时 ≤ 5.5s）：互斥锁串行化的是单次 HTTP 往返而非整条命令，它影响的是**取消/stdin 这类控制消息的延迟**，不是吞吐 |
 
 ### 3.2 本机域实验环境（`-tags winlab`；域账号；共用环境，只新建并已删除测试账号 `spk23`）
