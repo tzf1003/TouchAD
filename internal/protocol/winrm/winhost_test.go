@@ -1,0 +1,174 @@
+//go:build winhost
+
+package winrm
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/pem"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/tzf1003/touchad/internal/protocol/certpin"
+	"github.com/tzf1003/touchad/internal/secret"
+)
+
+// CI windows-latest 本机靶机上的真实协议测试（#23）：deploy/windows-ci/setup-winhost.ps1 先把本机变成
+// WinRM（5985/5986）与 OpenSSH 靶机并设置 TOUCHAD_WINHOST_*。非域成员：不测 Kerberos，那部分在 winlab_test.go。
+
+type hostEnv struct{ user, pass, certPEM, sshHostKey string }
+
+func winhostEnv(t *testing.T) hostEnv {
+	t.Helper()
+	if os.Getenv("TOUCHAD_WINHOST") != "1" {
+		t.Skip("未设置 TOUCHAD_WINHOST=1；先在可丢弃的 Windows 机器上运行 deploy/windows-ci/setup-winhost.ps1")
+	}
+	e := hostEnv{os.Getenv("TOUCHAD_WINHOST_USER"), os.Getenv("TOUCHAD_WINHOST_PASSWORD"), os.Getenv("TOUCHAD_WINHOST_CERT_PEM"), os.Getenv("TOUCHAD_WINHOST_SSH_HOSTKEY")}
+	if e.user == "" || e.pass == "" {
+		t.Fatal("缺少 TOUCHAD_WINHOST_USER / TOUCHAD_WINHOST_PASSWORD")
+	}
+	return e
+}
+
+func (e hostEnv) target(auth Auth, https bool) Target {
+	return Target{Host: "localhost", Addr: "127.0.0.1", HTTPS: https, Auth: auth, Username: e.user, Password: secret.FromString(e.pass), OperationTimeout: 5 * time.Second}
+}
+
+func (e hostEnv) cert(t *testing.T) (pemText string, c *x509.Certificate) {
+	t.Helper()
+	b, err := os.ReadFile(e.certPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk, _ := pem.Decode(b)
+	if blk == nil {
+		t.Fatal("证书 PEM 无效")
+	}
+	c, err = x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b), c
+}
+
+// HTTP 5985 + NTLM 消息级加密（服务端 AllowUnencrypted=false，明文请求会被拒，所以能通就证明封装生效）。
+func TestWinHostWinRMNTLMHTTP(t *testing.T) {
+	e := winhostEnv(t)
+	tg := e.target(AuthNTLM, false)
+	t.Run("basic", func(t *testing.T) { suiteBasic(t, tg) })
+	t.Run("streaming", func(t *testing.T) { suiteStreaming(t, tg) })
+	t.Run("cancel", func(t *testing.T) { suiteCancel(t, tg) })
+	t.Run("concurrent", func(t *testing.T) { suiteConcurrent(t, tg) })
+}
+
+// HTTPS 5986 + Basic，以 CA（自签证书本身）校验。
+func TestWinHostWinRMHTTPSBasicCA(t *testing.T) {
+	e := winhostEnv(t)
+	pemText, _ := e.cert(t)
+	tg := e.target(AuthBasic, true)
+	tg.TLS = TLSOptions{CAPEM: pemText}
+	suiteBasic(t, tg)
+}
+
+// HTTPS 5986 + NTLM，SPKI 固定（不依赖 CA 链）。
+func TestWinHostWinRMHTTPSNTLMPinned(t *testing.T) {
+	e := winhostEnv(t)
+	_, c := e.cert(t)
+	tg := e.target(AuthNTLM, true)
+	tg.TLS = TLSOptions{Pins: []string{certpin.Describe(c).SPKISHA256}}
+	suiteBasic(t, tg)
+}
+
+// 固定的指纹不符 → 握手失败且不回退到 CA/跳过校验（即使同时给了正确的 CA）。
+func TestWinHostWinRMHTTPSPinMismatchNoFallback(t *testing.T) {
+	e := winhostEnv(t)
+	pemText, _ := e.cert(t)
+	obs := &certpin.Observer{}
+	tg := e.target(AuthBasic, true)
+	tg.TLS = TLSOptions{CAPEM: pemText, SkipVerify: true, Pins: []string{strings.Repeat("ab", 32)}, Observer: obs}
+	c, err := New(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err = c.Run(ctx, "whoami", nil, nil); err == nil {
+		t.Fatal("pin 不符却连上了")
+	}
+	if !obs.Mismatched() {
+		t.Fatalf("应记录 pin 不符，err=%v", err)
+	}
+}
+
+// HTTPS 且无任何信任依据（自签证书、未给 CA、未跳过）→ 拒绝。
+func TestWinHostWinRMHTTPSUntrustedRejected(t *testing.T) {
+	e := winhostEnv(t)
+	tg := e.target(AuthBasic, true)
+	c, err := New(tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err = c.Run(ctx, "whoami", nil, nil); err == nil {
+		t.Fatal("未信任的自签证书应被拒绝")
+	}
+}
+
+// OpenSSH：口令认证 + 主机密钥固定（sshd 的 ed25519 公钥），执行命令并取到输出与退出码。
+func TestWinHostOpenSSH(t *testing.T) {
+	e := winhostEnv(t)
+	raw, err := os.ReadFile(e.sshHostKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostKey, _, _, _, err := ssh.ParseAuthorizedKey(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ClientConfig{
+		User:            e.user,
+		Auth:            []ssh.AuthMethod{ssh.Password(e.pass)},
+		HostKeyCallback: ssh.FixedHostKey(hostKey),
+		Timeout:         30 * time.Second,
+	}
+	cl, err := ssh.Dial("tcp", "127.0.0.1:22", cfg)
+	if err != nil {
+		t.Fatalf("ssh dial: %v", err)
+	}
+	defer cl.Close()
+	run := func(cmd string) (string, error) {
+		s, err := cl.NewSession()
+		if err != nil {
+			return "", err
+		}
+		defer s.Close()
+		var out bytes.Buffer
+		s.Stdout = &out
+		err = s.Run(cmd)
+		return out.String(), err
+	}
+	out, err := run("whoami")
+	if err != nil || !strings.Contains(strings.ToLower(out), strings.ToLower(e.user)) {
+		t.Fatalf("whoami: %q %v", out, err)
+	}
+	if _, err = run("cmd /c exit 5"); err == nil {
+		t.Fatal("应拿到非零退出码")
+	} else if ee, ok := err.(*ssh.ExitError); !ok || ee.ExitStatus() != 5 {
+		t.Fatalf("退出码: %v", err)
+	}
+	// 错误主机密钥必须拒绝
+	bad := *cfg
+	bad.HostKeyCallback = ssh.FixedHostKey(mustOtherKey(t))
+	if c2, err := ssh.Dial("tcp", "127.0.0.1:22", &bad); err == nil {
+		c2.Close()
+		t.Fatal("主机密钥不符却连上了")
+	}
+}

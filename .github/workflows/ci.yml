@@ -129,6 +129,23 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Windows 协议集成：windows-latest 本机起 WinRM（HTTP/HTTPS）与 OpenSSH，对 localhost 跑 -tags winhost 的真实协议测试。
+  # runner 不能重启、非域成员：Kerberos/GPO/域账号类用例放到本机域实验环境（-tags winlab，不进 CI）。
+  winhost:
+    name: Windows 协议集成（本机 WinRM / OpenSSH）
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: 启用本机 WinRM 与 OpenSSH、创建测试账号
+        shell: pwsh
+        run: ./deploy/windows-ci/setup-winhost.ps1
+      - name: winhost 集成测试
+        run: go test -tags winhost -count=1 -v -timeout 20m ./internal/protocol/...
+
   # 对隔离的 Samba AD 靶场做真实 LDAP/LDAPS/StartTLS/Kerberos 集成测试（Linux runner 上有 Docker）。
   integration:
     name: 集成测试（Samba AD 靶场）
