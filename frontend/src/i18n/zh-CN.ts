@@ -719,6 +719,7 @@ export const zhCN = {
   "err.directory.password_wrong_old": "旧口令不正确",
   "err.directory.password_required": "该账户还没有设置口令，不能启用",
   "err.directory.password_not_account": "只有用户和计算机账户可以设置口令",
+  "err.directory.password_derived_attribute": "这些属性是目录依据口令派生或保管的口令材料，不能直接写入：要设置账号口令请写 unicodePwd",
   "err.directory.write_access_denied": "写入被拒绝：账号没有权限，或对象受保护（如 OU 的「防止意外删除」）",
   "err.directory.write_entry_exists": "同名条目已存在",
 } as const;

@@ -317,7 +317,7 @@ func digestOf(parts ...string) string {
 func (s *Service) preflight(ctx context.Context, actor access.Actor, domainID, dn string, extra []string) (ldapx.Entry, bool, error) {
 	attrs := append([]string{}, preflightAttrs...)
 	for _, n := range extra {
-		if len(s.sensitiveNames(domainID, []string{n})) == 0 {
+		if !IsPasswordAttribute(n) && len(s.sensitiveNames(domainID, []string{n})) == 0 {
 			attrs = append(attrs, n)
 		}
 	}
@@ -512,6 +512,11 @@ func (s *Service) sensMap(domainID string, names []string) map[string]bool {
 	for _, n := range s.sensitiveNames(domainID, names) {
 		m[attrKey(n)] = true
 	}
+	for _, n := range names { // 口令类属性无论机密属性集是否载入，一律按敏感处理
+		if IsPasswordAttribute(n) {
+			m[attrKey(n)] = true
+		}
+	}
 	return m
 }
 
@@ -561,11 +566,22 @@ func (s *Service) ModifyEntry(ctx context.Context, actor access.Actor, in Modify
 		return WriteResult{}, err
 	}
 	names := attrNames(changes)
-	if err := s.rejectPasswordAttrs(ctx, actor, access.ActDirectoryModify, in.DomainID, dn, names); err != nil {
+	if importCover(ctx) != nil {
+		defer wipeChanges(changes) // 导入里的口令值：写完（或失败）后尽力清零
+		defer wipeAttrChanges(in.Changes)
+	}
+	if err := s.rejectOrAllowPasswordAttrs(ctx, actor, access.ActDirectoryModify, in.DomainID, dn, names); err != nil {
 		return WriteResult{}, err
 	}
 	if err := s.readOnlyGate(ctx, actor, access.ActDirectoryModify, in.DomainID, dn, "修改目录条目", "Modify a directory entry"); err != nil {
 		return WriteResult{}, err
+	}
+	pwNames := passwordNames(names)
+	if len(pwNames) > 0 {
+		// 口令类属性只在已加密连接上发送：先于确认框、先于任何写请求（#18 的同一道闸门）。
+		if err := s.requireSecureChannel(ctx, actor, access.ActDirectoryModify, in.DomainID, dn); err != nil {
+			return WriteResult{}, err
+		}
 	}
 	s.ensureConfidential(ctx, actor, in.DomainID)
 	pre, found, err := s.preflight(ctx, actor, in.DomainID, dn, names)
@@ -578,8 +594,14 @@ func (s *Service) ModifyEntry(ctx context.Context, actor access.Actor, in Modify
 	if err := s.conflict(pre, pre, in.Expect); err != nil {
 		return WriteResult{}, err
 	}
+	if len(pwNames) > 0 {
+		if err := validatePasswordChanges(changes, pre.Get("objectClass")); err != nil {
+			return WriteResult{}, err
+		}
+	}
 	sens := s.sensMap(in.DomainID, names)
 	risk := classifyChanges(pre, changes, sens)
+	risk.merge(passwordWriteRisk(changes, pre))
 	risk.merge(s.location(in.DomainID, dn))
 	if s.isNCRoot(in.DomainID, dn) {
 		risk.add("目标是命名上下文的根对象：改动会影响整个域/林的策略（如口令/锁定策略、MachineAccountQuota）", "The target is a naming-context root object: changes affect domain/forest-wide policy (password/lockout policy, MachineAccountQuota)")
@@ -595,8 +617,11 @@ func (s *Service) ModifyEntry(ctx context.Context, actor access.Actor, in Modify
 		summary:   fmt.Sprintf("修改 %s 的属性：%s", dn, strings.Join(names, "、")),
 		summaryEN: fmt.Sprintf("Modify attributes of %s: %s", dn, strings.Join(names, ", ")),
 		changes:   changeAudit(pre, changes, sens),
+		extra:     passwordExtra(pwNames),
 		digest:    digestOf(append([]string{dn}, changeDigest(changes, sens)...)...),
-		exec:      func(ctx context.Context, c ldapx.Conn) error { return c.Modify(ctx, dn, changes) },
+		exec: func(ctx context.Context, c ldapx.Conn) error {
+			return mapPasswordWriteErr(c.Modify(ctx, dn, changes), changes)
+		},
 	})
 }
 
@@ -641,11 +666,24 @@ func (s *Service) AddEntry(ctx context.Context, actor access.Actor, in AddReques
 		return WriteResult{}, err
 	}
 	names := attrNames(changes)
-	if err := s.rejectPasswordAttrs(ctx, actor, access.ActDirectoryAdd, in.DomainID, dn, names); err != nil {
+	if importCover(ctx) != nil {
+		defer wipeChanges(changes)
+		defer wipeAttrChanges(attrs)
+	}
+	if err := s.rejectOrAllowPasswordAttrs(ctx, actor, access.ActDirectoryAdd, in.DomainID, dn, names); err != nil {
 		return WriteResult{}, err
 	}
 	if err := s.readOnlyGate(ctx, actor, access.ActDirectoryAdd, in.DomainID, dn, "新建目录条目", "Create a directory entry"); err != nil {
 		return WriteResult{}, err
+	}
+	pwNames := passwordNames(names)
+	if len(pwNames) > 0 {
+		if err := s.requireSecureChannel(ctx, actor, access.ActDirectoryAdd, in.DomainID, dn); err != nil {
+			return WriteResult{}, err
+		}
+		if err := validatePasswordChanges(changes, in.ObjectClasses); err != nil {
+			return WriteResult{}, err
+		}
 	}
 	s.ensureConfidential(ctx, actor, in.DomainID)
 	sens := s.sensMap(in.DomainID, names)
@@ -657,6 +695,7 @@ func (s *Service) AddEntry(ctx context.Context, actor access.Actor, in AddReques
 		}
 	}
 	risk := classifyChanges(ldapx.Entry{}, riskChanges, sens)
+	risk.merge(passwordWriteRisk(riskChanges, withClasses(ldapx.Entry{}, in.ObjectClasses)))
 	risk.merge(s.location(in.DomainID, dn))
 	for _, oc := range in.ObjectClasses {
 		if l := strings.ToLower(oc); l == "attributeschema" || l == "classschema" {
@@ -684,8 +723,11 @@ func (s *Service) AddEntry(ctx context.Context, actor access.Actor, in AddReques
 		summary:   "新建目录条目 " + dn,
 		summaryEN: "Create directory entry " + dn,
 		changes:   changeAudit(ldapx.Entry{}, changes, sens),
+		extra:     passwordExtra(pwNames),
 		digest:    digestOf(append([]string{dn}, changeDigest(changes, sens)...)...),
-		exec:      func(ctx context.Context, c ldapx.Conn) error { return c.Add(ctx, dn, newAttrs) },
+		exec: func(ctx context.Context, c ldapx.Conn) error {
+			return mapPasswordWriteErr(c.Add(ctx, dn, newAttrs), changes)
+		},
 	})
 }
 

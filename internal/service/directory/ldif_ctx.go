@@ -13,8 +13,8 @@ import (
 // 但高风险记录不再逐条弹框（Guard 的单飞/冷却也使逐条弹框不可行）。这里用 context 值传递，
 // 以免在 AddEntry/ModifyEntry 等公共写接口上加参数（与并行的类型化页面改动互不冲突）。
 //
-// 口令类属性（unicodePwd、userPassword 等）在导入里一律不允许：它们只能经专门的重置口令流程写入（#18），
-// 导入批次不为它们开任何口子（评审 D1 的最安全默认；如负责人决定放开，只需在这里与 check 里集中改）。
+// 口令类属性（unicodePwd、userPassword 等，#87）：只有在这个批次授权的 context 里才允许写入（通用属性编辑一律仍拒绝），
+// 且每条这样的记录都是高风险、整批原生确认；口令派生材料（哈希、历史、信任口令）始终拒绝。规则集中在 ldif_password.go。
 type ldifCtxKey struct{}
 
 type ldifBatch struct {

@@ -331,6 +331,7 @@ type Dialer interface {
 - 「目录结构」识别：P1 记录全部命名上下文，并对默认命名上下文做一层 `one-level` 搜索列出顶层容器/OU（需已认证；失败不影响连接结论）；NetBIOS 名通过 Configuration 分区的 `CN=Partitions` 查询。完整目录树在 P2。
 - 全局编录（GC）：端口 3268（LDAP）/3269（LDAPS），`use_gc=true` 时默认端口切换；GC 为只读的林级部分副本，界面上标明。
 - 修改密码（P2，#18）：AD 只接受在加密连接上写 `unicodePwd`（值是带双引号的口令的 UTF-16LE 编码），不支持 RFC 3062 `PasswordModify` 扩展操作。因此重置/修改密码**只在 LDAPS/StartTLS 连接上允许**：`ldapx` 在非 TLS 连接上拒绝任何涉及 `unicodePwd` 的修改，Guard 同样拒绝并提示改用 LDAPS/StartTLS；即使该域开启了「允许明文绑定」也不例外。管理员重置用 `Replace`；用户改自己的密码用同一请求内的 `Delete`（旧值）+ `Add`（新值）。口令只以 `secret.Bytes` 传递，不进审计与日志。当前只认 TLS（LDAPS/StartTLS）为「加密连接」，不认 SASL sign/seal 封装，比 AD 的要求更严。
+- LDIF 导入写口令类属性（P2，#87）：负责人决定允许，但每条含口令类属性的记录一律高风险，并入整批的那一次原生确认（确认框只列对象 DN 与属性名）。口令约束与上面一致且共用同一批函数：仅 LDAPS/StartTLS；`unicodePwd` 的值必须是 `encodeUnicodePwd` 接受的集合（带引号 UTF-16LE、非空、≤256 字符、无 NUL）；只能写在用户/计算机账号上；同一条记录不能带 `PASSWD_NOTREQD`（#79 同款：设了口令就不留「允许空口令」）。`supplementalCredentials`、`dBCSPwd`、`ntPwdHistory`、`lmPwdHistory`、`pek*`、`msDS-ManagedPassword`、`initialAuth*`/`trustAuth*`、`currentValue`/`priorValue` 等由目录派生或保管的材料不能直接写，预览即判无效。放行只发生在带批次授权的导入 context 内，通用属性编辑仍一律拒绝口令类属性。口令值不进预览、确认框、审计、日志与错误；解析出的值与请求副本在用后尽力清零（`secret.WipeString`，Go 的字符串不可变，解析器行缓冲与 go-ldap 的报文缓冲里的残留副本无法保证清除）。
 - 启用账户与 `PASSWD_NOTREQD`（P2，#18）：目录默认给 LDAP 新建的用户 `userAccountControl=546`（`ACCOUNTDISABLE | PASSWD_NOTREQD | NORMAL_ACCOUNT`），只清 `ACCOUNTDISABLE` 会得到可用空口令登录的启用账户。因此类型化的 `SetEnabled(true)` 对用户与计算机：`pwdLastSet` 为 0/缺失且带 `PASSWD_NOTREQD` 时拒绝（`directory.password_required`，提示先重置口令）；有口令时在同一次写入里清除 `PASSWD_NOTREQD`。`CreateUser` 设置口令后在同一次 UAC 写入里清除该位（并按需启用）；不设口令则保持禁用。通用属性编辑器把仍带 `PASSWD_NOTREQD` 的账户从禁用改为启用时，确认框的风险说明里会点出这一点。
 
 **服务器证书校验与证书固定（pin）。** 负责人已决定支持按证书指纹固定域控证书。已在 #60 实现（`internal/protocol/certpin` 提供 SPKI 计算与校验，`ldapx` 在 LDAPS/StartTLS 上套用，`service/domain` 提供 `PinCertificate`/`UnpinCertificate`）；此前只有「导入 CA」与「跳过校验」。
@@ -646,7 +647,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 用户/计算机/组/OU 管理 | `service/directory`（`objects*.go`、`password.go`）、`ipc.ObjectService`、`frontend/src/pages/objects/` | 2 | #18 |
 | 属性查看与编辑 | `service/directory` | 2 | #16 #17 |
 | LDAP Filter 查询 | `service/directory` | 2 | #16 |
-| LDIF 导入导出 | `protocol/ldif`（解析/写出）、`service/directory`（`PreviewLDIF`/`ImportLDIF`/`ExportLDIF`，复用 #17 写服务）、`ipc.LdifService` | 2 | #19（已实现：默认试运行、整批高风险确认 + 逐条审计、失败即停并报告已执行/未执行、导出排除敏感属性；导入一律拒绝口令类属性、确认框列出全部高风险记录） |
+| LDIF 导入导出 | `protocol/ldif`（解析/写出）、`service/directory`（`PreviewLDIF`/`ImportLDIF`/`ExportLDIF`，复用 #17 写服务）、`ipc.LdifService` | 2 | #19（已实现：默认试运行、整批高风险确认 + 逐条审计、失败即停并报告已执行/未执行、导出排除敏感属性；口令类属性（#87）按高风险并入整批确认、仅加密连接，派生口令材料仍拒绝；确认框列出全部高风险记录） |
 | 信任关系、ACL 查看、GPO 查看 | `service/directory`（LDAP 元数据，#20 已实现，只读）；`protocol/secdesc`（安全描述符解析）；GPO 的 SYSVOL 内容经 `smbx`（未做） | 2；4（SYSVOL 内容） | #20 #32 |
 | 写操作权限检查 + 审计 | `access`、`audit` | 1（骨架）；2 | #6 #17 |
 | **资产台账** | | | |

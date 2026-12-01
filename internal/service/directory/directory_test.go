@@ -47,6 +47,8 @@ type fakeConn struct {
 	changes  [][]ldapx.Change
 	// afterWrite 非空：每次写成功后（锁外）调用，参数是该次写的记录；用来模拟「第 n 条写完时写模式到期」等时序。
 	afterWrite func(op string)
+	// sent 记录每次写请求「发出那一刻」的属性值深拷贝（"属性名" → 值），因为 LDIF 导入会在写完后清零口令值，事后看 changes 只会是零。
+	sent []map[string][]string
 }
 
 func (c *fakeConn) recordWrite(op string) error {
@@ -64,12 +66,32 @@ func (c *fakeConn) recordWrite(op string) error {
 	return nil
 }
 
-func (c *fakeConn) Add(_ context.Context, dn string, _ []ldapx.NewAttr) error {
+func (c *fakeConn) Add(_ context.Context, dn string, at []ldapx.NewAttr) error {
+	m := map[string][]string{}
+	for _, a := range at {
+		m[strings.ToLower(a.Name)] = append([]string(nil), cloneStrs(a.Vals)...)
+	}
+	c.mu.Lock()
+	c.sent = append(c.sent, m)
+	c.mu.Unlock()
 	return c.recordWrite("add|" + dn)
 }
+
+func cloneStrs(in []string) []string {
+	out := make([]string, len(in))
+	for i, v := range in {
+		out[i] = string(append([]byte(nil), v...))
+	}
+	return out
+}
 func (c *fakeConn) Modify(_ context.Context, dn string, ch []ldapx.Change) error {
+	m := map[string][]string{}
+	for _, x := range ch {
+		m[strings.ToLower(x.Attr)] = append(m[strings.ToLower(x.Attr)], cloneStrs(x.Vals)...)
+	}
 	c.mu.Lock()
 	c.changes = append(c.changes, ch)
+	c.sent = append(c.sent, m)
 	c.mu.Unlock()
 	return c.recordWrite("modify|" + dn)
 }

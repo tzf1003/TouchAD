@@ -4,12 +4,13 @@ package directory
 
 // LDIF 导入导出对 Samba AD 靶场的端到端测试（#19）：真实 LDAPS 上的导出→删除→导入往返、
 // 批次级确认、只读拒绝、预览不写目录、文件在预览后被改动的拒绝、语法错误行号、敏感属性不导出、
-// unicodePwd 经导入写入且不落审计。全部发生在本测试自己建的临时 OU 下。
+// 口令类属性经导入写入（#87，高风险、仅加密连接）且不落审计。全部发生在本测试自己建的临时 OU 下。
 
 import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -18,6 +19,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/secret"
+	"github.com/tzf1003/touchad/internal/service/domain"
 	"github.com/tzf1003/touchad/internal/store"
 )
 
@@ -245,39 +248,151 @@ func TestLabLDIFSyntaxErrorLineAndReadOnly(t *testing.T) {
 	}
 }
 
-// 评审 D1：导入一律不写口令类属性（含 unicodePwd）。预览即判为无效，不会进入批次，目录里的口令不变。
-func TestLabLDIFRejectsPasswordAttributes(t *testing.T) {
+// #87：LDIF 导入可以写口令类属性（高风险、整批原生确认、仅加密连接）。真实 Samba 上：
+// 导入重置口令 → 旧口令失效/新口令可绑定；同批新建账号带口令；弱口令得到可读的策略错误；派生口令材料被拒绝；
+// 预览、确认框、审计、失败信息里没有口令值。
+func TestLabLDIFImportSetsPassword(t *testing.T) {
 	lb, ou := newWriteLab(t)
 	ctx := context.Background()
 	op := access.Local("lab")
-	obj, err := lb.svc.AddEntry(ctx, op, AddRequest{DomainID: lb.domID, ParentDN: ou, RDN: "CN=pw1", ObjectClasses: []string{"top", "person", "organizationalPerson", "user"},
-		Attributes: []AttrChange{{Attr: "sAMAccountName", Values: []string{fmt.Sprintf("pw%d", time.Now().UnixNano()%1e9)}}}})
+	sam := fmt.Sprintf("t87a%d", time.Now().UnixNano()%1e9)
+	upn := sam + "@lab.touchad.test"
+	first, second := "TouchAD-Lab-First1!", "TouchAD-Lab-Imp0rt2!"
+	u, err := lb.svc.CreateUser(ctx, op, CreateUserRequest{DomainID: lb.domID, ParentDN: ou, Name: sam, SAM: sam, UPN: upn, Password: secret.FromString(first), Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const pw = "Sup3r-Secret-Pw!9"
-	l := fmt.Sprintf("dn: %s\nchangetype: modify\nreplace: unicodePwd\nunicodePwd:: %s\n-\n", obj.DN, base64.StdEncoding.EncodeToString(utf16Quoted(pw)))
-	plan, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(l)))
-	if err != nil || plan.Counts.Invalid != 1 || plan.Counts.HighRisk != 0 {
-		t.Fatalf("unicodePwd 应被判为无效: %+v %v items=%+v", plan.Counts, err, plan.Items)
+	if err := bindAs(t, lb.ca, upn, first); err != nil {
+		t.Fatalf("初始口令应能绑定: %v", err)
 	}
-	for _, it := range plan.Items {
-		for _, ln := range append(append([]string{it.Reason}, it.Lines...), it.DN) {
-			if strings.Contains(ln, pw) || strings.Contains(ln, base64.StdEncoding.EncodeToString(utf16Quoted(pw))) {
-				t.Fatalf("预览泄露了口令值: %q", ln)
+	newSam := fmt.Sprintf("t87b%d", time.Now().UnixNano()%1e9)
+	newPw := "TouchAD-Lab-Added3!"
+	src := fmt.Sprintf("dn: %s\nchangetype: modify\nreplace: unicodePwd\nunicodePwd:: %s\n-\n\n"+
+		"dn: CN=%s,%s\nchangetype: add\nobjectClass: top\nobjectClass: person\nobjectClass: organizationalPerson\nobjectClass: user\nsAMAccountName: %s\nuserPrincipalName: %s@lab.touchad.test\nuserAccountControl: 512\nunicodePwd:: %s\n\n",
+		u.DN, base64.StdEncoding.EncodeToString(utf16Quoted(second)), newSam, ou, newSam, newSam, base64.StdEncoding.EncodeToString(utf16Quoted(newPw)))
+	plan, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(src)))
+	if err != nil || plan.Counts.Invalid != 0 || plan.Counts.HighRisk != 2 || !plan.Secure {
+		t.Fatalf("两条口令记录应是有效的高风险记录: %+v %v items=%+v", plan.Counts, err, plan.Items)
+	}
+	whole, _ := json.Marshal(plan)
+	for _, pw := range []string{first, second, newPw} {
+		if strings.Contains(string(whole), pw) || strings.Contains(string(whole), base64.StdEncoding.EncodeToString(utf16Quoted(pw))) {
+			t.Fatalf("预览泄露了口令: %s", whole)
+		}
+	}
+	beforeConf := lb.conf.count()
+	res, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(src)), ImportOptions{PlanDigest: plan.PlanDigest}, nil)
+	if err != nil || res.Succeeded != 2 || res.Failed != 0 {
+		t.Fatalf("导入口令记录: %+v %v", res, err)
+	}
+	if lb.conf.count() != beforeConf+1 {
+		t.Fatalf("整批只应弹一次确认框: %d→%d", beforeConf, lb.conf.count())
+	}
+	lb.conf.mu.Lock()
+	last := lb.conf.reqs[len(lb.conf.reqs)-1]
+	lb.conf.mu.Unlock()
+	box := strings.Join(last.Risks, "\n") + strings.Join(last.RisksEN, "\n") + strings.Join(last.Targets, "\n")
+	for _, want := range []string{u.DN, "unicodePwd"} {
+		if !strings.Contains(box, want) {
+			t.Fatalf("确认框应列出 %q:\n%s", want, box)
+		}
+	}
+	for _, pw := range []string{first, second, newPw} {
+		if strings.Contains(box, pw) {
+			t.Fatalf("确认框泄露了口令")
+		}
+	}
+	if err := bindAs(t, lb.ca, upn, second); err != nil {
+		t.Fatalf("导入重置后新口令应能绑定: %v", err)
+	}
+	if err := bindAs(t, lb.ca, newSam+"@lab.touchad.test", newPw); err != nil {
+		t.Fatalf("同批新建账号的口令应能绑定: %v", err)
+	}
+
+	// 弱口令：目录拒绝，错误是可读的策略错误，不回显口令。
+	weak := fmt.Sprintf("dn: %s\nchangetype: modify\nreplace: unicodePwd\nunicodePwd:: %s\n-\n", u.DN, base64.StdEncoding.EncodeToString(utf16Quoted("weak")))
+	wp, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(weak)))
+	if err != nil || wp.Counts.Invalid != 0 {
+		t.Fatalf("弱口令的格式是有效的，应由目录拒绝: %+v %v", wp.Counts, err)
+	}
+	wr, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(weak)), ImportOptions{PlanDigest: wp.PlanDigest, ContinueOnError: true}, nil)
+	if err != nil || wr.Failed != 1 || len(wr.Failures) != 1 {
+		t.Fatalf("弱口令应失败一条: %+v %v", wr, err)
+	}
+	if m := wr.Failures[0].Message; strings.Contains(m, "weak") || !strings.Contains(m, "口令") {
+		t.Fatalf("应是不含口令的可读策略错误: %q", m)
+	}
+	if err := bindAs(t, lb.ca, upn, second); err != nil {
+		t.Fatalf("弱口令被拒绝后口令应保持不变: %v", err)
+	}
+
+	// 派生口令材料：预览即无效，目录不变。
+	derived := fmt.Sprintf("dn: %s\nchangetype: modify\nreplace: supplementalCredentials\nsupplementalCredentials:: AAECAw==\n-\n", u.DN)
+	dp, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(derived)))
+	if err != nil || dp.Counts.Invalid != 1 || !strings.Contains(dp.Items[0].Reason, "派生") {
+		t.Fatalf("supplementalCredentials 应被拒绝并说明原因: %+v %v items=%+v", dp.Counts, err, dp.Items)
+	}
+
+	// 审计里没有任何口令（明文、base64、UTF-16LE），但记了属性名。
+	rs, _, _ := lb.rec.List(ctx, store.AuditFilter{}, store.Page{Limit: 1000})
+	var sawAttr bool
+	for _, r := range rs {
+		d := string(r.Detail)
+		for _, pw := range []string{first, second, newPw} {
+			if strings.Contains(d, pw) || strings.Contains(d, base64.StdEncoding.EncodeToString(utf16Quoted(pw))) {
+				t.Fatalf("审计泄露了口令: %s %s", r.Action, r.Phase)
 			}
 		}
+		sawAttr = sawAttr || strings.Contains(d, "unicodePwd")
 	}
-	// 即使强行导入（跳过无效），也没有任何记录被执行。
-	res, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(l)), ImportOptions{PlanDigest: plan.PlanDigest, SkipInvalid: true}, nil)
-	if err == nil && res.Succeeded != 0 {
-		t.Fatalf("口令类属性不应被导入: %+v", res)
+	if !sawAttr {
+		t.Fatal("审计应记录口令属性名")
 	}
-	rs, _, _ := lb.rec.List(ctx, store.AuditFilter{}, store.Page{Limit: 500})
-	for _, r := range rs {
-		if strings.Contains(string(r.Detail), pw) || strings.Contains(string(r.Detail), base64.StdEncoding.EncodeToString(utf16Quoted(pw))) {
-			t.Fatalf("审计泄露了口令: %+v", r)
-		}
+}
+
+// #87：只读域拒绝口令导入；明文 389 上预览即无效、执行被拒，口令不上线。
+func TestLabLDIFPasswordRefusedWhenReadOnlyAndOnPlaintext(t *testing.T) {
+	lb, ou := newWriteLab(t)
+	ctx := context.Background()
+	op := access.Local("lab")
+	sam := fmt.Sprintf("t87c%d", time.Now().UnixNano()%1e9)
+	upn := sam + "@lab.touchad.test"
+	first, second := "TouchAD-Lab-First1!", "TouchAD-Lab-Refus3d!"
+	u, err := lb.svc.CreateUser(ctx, op, CreateUserRequest{DomainID: lb.domID, ParentDN: ou, Name: sam, SAM: sam, UPN: upn, Password: secret.FromString(first), Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := fmt.Sprintf("dn: %s\nchangetype: modify\nreplace: unicodePwd\nunicodePwd:: %s\n-\n", u.DN, base64.StdEncoding.EncodeToString(utf16Quoted(second)))
+
+	// 只读域。
+	plan, err := lb.svc.PreviewLDIF(ctx, op, lb.domID, bytesSource([]byte(src)))
+	if err != nil || plan.Counts.HighRisk != 1 {
+		t.Fatalf("预览: %+v %v", plan.Counts, err)
+	}
+	lb.setDomainReadOnly(t, true)
+	if _, err := lb.svc.ImportLDIF(ctx, op, lb.domID, bytesSource([]byte(src)), ImportOptions{PlanDigest: plan.PlanDigest}, nil); err == nil {
+		t.Fatal("只读域上的口令导入应被拒绝")
+	}
+	lb.setDomainReadOnly(t, false)
+	if err := bindAs(t, lb.ca, upn, first); err != nil {
+		t.Fatalf("口令不应被改动: %v", err)
+	}
+
+	// 明文 LDAP（11389）+ 允许明文简单绑定：口令不上线。
+	pl, err := lb.dom.Create(ctx, op, domain.Input{Name: "lab-plain87", Servers: []domain.Server{{Host: "dc1.lab.touchad.test", Addr: "127.0.0.1"}}, Port: 11389,
+		Transport: domain.TransportLDAP, AuthType: domain.AuthSimple, CredentialID: lb.admin, AllowPlaintextBind: true})
+	if err != nil {
+		t.Fatalf("建明文域: %v", err)
+	}
+	pp, err := lb.svc.PreviewLDIF(ctx, op, pl.ID, bytesSource([]byte(src)))
+	if err != nil || pp.Secure || pp.Counts.Invalid != 1 {
+		t.Fatalf("明文连接上口令记录应无效: secure=%v %+v %v", pp.Secure, pp.Counts, err)
+	}
+	if _, err := lb.svc.ImportLDIF(ctx, op, pl.ID, bytesSource([]byte(src)), ImportOptions{PlanDigest: pp.PlanDigest, SkipInvalid: true}, nil); err == nil {
+		t.Fatal("明文连接上口令导入必须被拒绝")
+	}
+	if err := bindAs(t, lb.ca, upn, first); err != nil {
+		t.Fatalf("明文连接上的导入不应改动口令: %v", err)
 	}
 }
 

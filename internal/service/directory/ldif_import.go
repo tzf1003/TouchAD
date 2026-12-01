@@ -235,6 +235,8 @@ type ldifEnt struct {
 	ent     ldapx.Entry
 	exists  bool
 	virtual bool // 由本文件里前面的记录新建，服务器上还没有
+	// classes 是 virtual 条目的 objectClass（来自新建记录），供后面记录判断「是否可设口令的账号」。
+	classes []string
 }
 
 type ldifState struct {
@@ -369,6 +371,7 @@ func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID 
 			} else {
 				var risk WriteRisk
 				item, v, risk = st.check(idx, rec, a.plan.Secure)
+				wipeRecord(rec) // 预览不再需要原值：口令类属性的值尽力清零
 				lastRisk = risk
 				for i, r := range risk.Risks {
 					g := agg[r]
@@ -605,11 +608,12 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 			names = append(names, m.Attr)
 		}
 	}
+	// 口令类属性（#87）：允许，但整条记录按高风险处理；目录派生的口令材料（哈希、历史、信任口令等）仍然拒绝。
+	pwNames := passwordNames(names)
+	if d := derivedNames(names); len(d) > 0 {
+		return fail(derivedPasswordErr(d))
+	}
 	for _, n := range names {
-		if IsPasswordAttribute(n) {
-			// 导入一律不写口令类属性（含 unicodePwd）：改口令只能走专门的重置口令流程（#18），这里不开批量旁路。
-			return invalid("LDIF 导入不支持口令类属性（" + clipRunes(cleanText(n), 40) + "）：请在对象上使用专门的重置口令流程")
-		}
 		if st.schema != nil && validateName(n) == nil && !st.schema[strings.ToLower(n)] {
 			return invalid("架构里没有这个属性：" + n)
 		}
@@ -625,10 +629,12 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		}
 		attrs := []AttrChange{{Op: OpAdd, Attr: "objectClass", Values: req.ObjectClasses}}
 		attrs = append(attrs, req.Attributes...)
+		defer wipeAttrChanges(attrs)
 		changes, err := s.toLDAPChanges(attrs, true)
 		if err != nil {
 			return fail(err)
 		}
+		defer wipeChanges(changes)
 		cur, err := st.lookup(dn)
 		if err != nil {
 			return fail(err)
@@ -651,20 +657,28 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 				rest = append(rest, c)
 			}
 		}
+		if len(pwNames) > 0 {
+			if err := validatePasswordChanges(rest, req.ObjectClasses); err != nil {
+				return fail(err)
+			}
+		}
 		risk.merge(classifyChanges(ldapx.Entry{}, rest, sens))
+		risk.merge(passwordWriteRisk(rest, withClasses(ldapx.Entry{}, req.ObjectClasses)))
 		risk.merge(s.location(st.domainID, dn))
 		for _, oc := range req.ObjectClasses {
 			if l := strings.ToLower(oc); l == "attributeschema" || l == "classschema" {
 				risk.add("新建架构对象（不可逆，影响整个林）", "Creating a schema object (irreversible, forest-wide)")
 			}
 		}
-		st.cache[st.key(dn)] = &ldifEnt{ent: ldapx.Entry{DN: dn}, exists: true, virtual: true}
+		st.cache[st.key(dn)] = &ldifEnt{ent: ldapx.Entry{DN: dn}, exists: true, virtual: true, classes: req.ObjectClasses}
 	case ldif.Modify:
 		req := modifyRequestOf(st.domainID, rec)
+		defer wipeAttrChanges(req.Changes)
 		changes, err := s.toLDAPChanges(req.Changes, true)
 		if err != nil {
 			return fail(err)
 		}
+		defer wipeChanges(changes)
 		cur, err := st.lookup(dn)
 		if err != nil {
 			return fail(err)
@@ -672,7 +686,17 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		if !cur.exists {
 			return invalid("对象不存在（或当前账号看不到它）")
 		}
+		classes := cur.ent.Get("objectClass")
+		if cur.virtual {
+			classes = cur.classes
+		}
+		if len(pwNames) > 0 {
+			if err := validatePasswordChanges(changes, classes); err != nil {
+				return fail(err)
+			}
+		}
 		risk.merge(classifyChanges(cur.ent, changes, sens))
+		risk.merge(passwordWriteRisk(changes, withClasses(cur.ent, classes)))
 		risk.merge(s.location(st.domainID, dn))
 		if s.isNCRoot(st.domainID, dn) {
 			risk.add("目标是命名上下文的根对象：改动会影响整个域/林的策略（如口令/锁定策略、MachineAccountQuota）", "The target is a naming-context root object: changes affect domain/forest-wide policy (password/lockout policy, MachineAccountQuota)")
@@ -961,6 +985,7 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 			continue
 		}
 		wr, err := s.execLDIFRecord(withRecordRisk(ctx, v.high, v.risks), actor, domainID, rec)
+		wipeRecord(rec)
 		done++
 		if err != nil {
 			if errs.Code(err) == CodeWriteExists && rec.Type == ldif.Add {
