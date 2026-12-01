@@ -36,6 +36,7 @@ func Run(t *testing.T, newStore Factory) {
 		"保存查询增删改查与项目隔离":          testSavedQueries,
 		"资产增删改查与唯一约束":            testAssetsCRUD,
 		"资产标签收藏备注":               testAssetsTagsFavNote,
+		"资产目录列级更新与认领孤儿":          testAssetsDirectoryUpdate,
 		"资产搜索筛选排序分页":             testAssetsListFilters,
 		"资产分组视图":                 testAssetsGroups,
 		"资产探测与在线维度":              testAssetsProbes,

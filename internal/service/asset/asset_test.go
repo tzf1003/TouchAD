@@ -843,8 +843,8 @@ func TestSyncDoesNotAdoptOrphansOfAnotherDomainSID(t *testing.T) {
 	e.dir.domainSID = "S-1-5-21-9-9-9"
 	e.dir.mu.Unlock()
 	r := mustSync(t, e, false)
-	if r.Added != 3 || len(r.Warnings) == 0 {
-		t.Fatalf("SID 不同不应认领孤儿: %+v", r)
+	if r.Added != 3 || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "3 个孤儿资产") {
+		t.Fatalf("SID 不同不应认领孤儿，且只给一条带计数的聚合提示: %+v", r)
 	}
 	orph := 0
 	for _, a := range mustList(t, e, Filter{}) {
@@ -854,5 +854,171 @@ func TestSyncDoesNotAdoptOrphansOfAnotherDomainSID(t *testing.T) {
 	}
 	if orph != 3 {
 		t.Fatalf("旧孤儿应原样保留: %d", orph)
+	}
+}
+
+// 孤儿很多时只给一条提示：总数 + 少量示例，不逐条刷屏。
+func TestOrphanWarningAggregates(t *testing.T) {
+	w := orphanWarning([]string{"A", "B", "C", "D", "E", "F"})
+	if !strings.Contains(w, "6 个孤儿资产") || !strings.Contains(w, "A、B、C 等") || strings.Contains(w, "、D") {
+		t.Fatalf("聚合提示应带总数与前 3 个示例: %q", w)
+	}
+	if w := orphanWarning([]string{"A", "B"}); strings.Contains(w, "等") || !strings.Contains(w, "A、B") {
+		t.Fatalf("不超过示例数时不加「等」: %q", w)
+	}
+}
+
+func TestSameDomainSID(t *testing.T) {
+	const dom = "S-1-5-21-1-2-3"
+	for _, tc := range []struct {
+		obj, dom string
+		want     bool
+	}{
+		{dom + "-1105", dom, true},
+		{dom + "-1105", "s-1-5-21-1-2-3", true},
+		{dom + "-1105", "S-1-5-21-9-9-9", false},
+		{dom + "-1105", "", false},
+		{"", dom, false},
+		{"S-1-5-32-544", "S-1-5-32", false}, // 内建 SID 不是域账号
+		{dom, dom, false},                   // 没有 RID
+		{dom + "-x", dom, false},
+	} {
+		if got := sameDomainSID(tc.obj, tc.dom); got != tc.want {
+			t.Errorf("sameDomainSID(%q,%q)=%v，期望 %v", tc.obj, tc.dom, got, tc.want)
+		}
+	}
+}
+
+// afterListStore 在同步读完已知资产（ListByDomain）之后调用 hook：模拟「同步读到写回之间用户改了本地字段」。
+type afterListStore struct {
+	store.Store
+	once *sync.Once
+	hook func()
+}
+
+func newAfterListStore(db store.Store, hook func()) afterListStore {
+	return afterListStore{Store: db, once: new(sync.Once), hook: hook}
+}
+
+func (s afterListStore) Assets() store.AssetRepo {
+	return afterListRepo{AssetRepo: s.Store.Assets(), hook: func() { s.once.Do(s.hook) }}
+}
+
+type afterListRepo struct {
+	store.AssetRepo
+	hook func()
+}
+
+func (r afterListRepo) ListByDomain(ctx context.Context, projectID, domainID, domainName string) ([]store.Asset, error) {
+	out, err := r.AssetRepo.ListByDomain(ctx, projectID, domainID, domainName)
+	if err == nil {
+		r.hook() // 只在第一次读取之后触发一次（sync.Once）；同步末尾为统计总数还会再读一次
+	}
+	return out, err
+}
+
+// N1：同步先读后写，读到写回之间用户改的授权与备注不得被旧值写回（#26 落地后会让撤销授权失效）。
+// 覆盖三条写路径：内容变化（WS01）、内容没变只更新核对时间（WS02）、目录里消失被标记（WS03）。
+func TestSyncKeepsLocalFieldsChangedDuringSync(t *testing.T) {
+	e := newEnv(t)
+	seedThree(t, e)
+	mustSync(t, e, false)
+	ids := map[string]string{}
+	for _, h := range []string{"WS01", "WS02", "WS03"} {
+		ids[h] = byHost(t, e, h).ID
+	}
+	// 目录侧：WS01 改了系统、WS03 消失；WS02 不变——但全量同步里它会走「只更新核对时间」的路径。
+	e.modify("cccccccc-0000-0000-0000-000000000001", "Windows 11 Enterprise")
+	e.dir.del("cccccccc-0000-0000-0000-000000000003")
+	var hookRan bool
+	e.svc.st = newAfterListStore(e.db, func() {
+		hookRan = true
+		for h, id := range ids {
+			if _, err := e.svc.SetNote(ctx(), local, id, "同步期间的备注-"+h); err != nil {
+				t.Error(err)
+			}
+			cur := a2s(t, e, id)
+			cur.Authorization, cur.IP = store.AuthAuthorized, "10.1.1.1"
+			if err := e.db.Assets().Update(ctx(), cur); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	r := mustSync(t, e, true)
+	if !hookRan || r.Updated != 1 || r.Unchanged != 1 || r.MarkedDeleted != 1 {
+		t.Fatalf("三条写路径都应走到: ran=%v %+v", hookRan, r)
+	}
+	for h, id := range ids {
+		got := a2s(t, e, id)
+		if got.Authorization != store.AuthAuthorized || got.Note != "同步期间的备注-"+h || got.IP != "10.1.1.1" {
+			t.Errorf("%s：授权/备注/IP 被同步写回了旧值: auth=%q note=%q ip=%q", h, got.Authorization, got.Note, got.IP)
+		}
+		if got.FieldMeta["note"].Source != store.FieldSourceManual {
+			t.Errorf("%s：备注的来源标记被同步冲掉: %+v", h, got.FieldMeta["note"])
+		}
+	}
+	// 目录侧的变更照常落库。
+	if got := a2s(t, e, ids["WS01"]); got.OS != "Windows 11 Enterprise" || got.FieldMeta["os"].Source != store.FieldSourceLDAP {
+		t.Fatalf("目录字段应更新: %+v", got)
+	}
+	if got := a2s(t, e, ids["WS03"]); got.DirState != store.DirStateDeleted {
+		t.Fatalf("消失的对象应被标记: %+v", got)
+	}
+}
+
+// N1（认领孤儿路径）：认领只改域并重置授权；认领前一刻用户改的备注保留。
+func TestSyncClaimOrphanKeepsConcurrentNote(t *testing.T) {
+	e := newEnv(t)
+	seedThree(t, e)
+	mustSync(t, e, false)
+	a := byHost(t, e, "WS01")
+	if err := e.db.Domains().Delete(ctx(), e.dom.ID); err != nil {
+		t.Fatal(err)
+	}
+	dom := e.dom
+	dom.ID, dom.Name = store.NewID(), "corp2"
+	if err := e.db.Domains().Create(ctx(), dom); err != nil {
+		t.Fatal(err)
+	}
+	e.dom = dom
+	e.svc.st = newAfterListStore(e.db, func() {
+		if _, err := e.svc.SetNote(ctx(), local, a.ID, "认领期间的备注"); err != nil {
+			t.Error(err)
+		}
+		cur := a2s(t, e, a.ID)
+		cur.Authorization = store.AuthAuthorized
+		if err := e.db.Assets().Update(ctx(), cur); err != nil {
+			t.Error(err)
+		}
+	})
+	mustSync(t, e, false)
+	got := a2s(t, e, a.ID)
+	if got.DomainID != dom.ID || got.Note != "认领期间的备注" || got.Authorization != store.AuthUnauthorized {
+		t.Fatalf("认领后应挂到新域、授权重置、备注保留: %+v", got)
+	}
+}
+
+// UpdateDirectory 只合并 store.DirectoryMetaKeys 里的 field_meta 键：applyDir 新增了目录键却忘了登记，那个键的来源标记会被静默丢掉。
+func TestApplyDirMetaKeysAreRegistered(t *testing.T) {
+	logon := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	a := store.Asset{}
+	f := dirFields{guid: "g", dn: "CN=X,DC=a", sid: "S-1-5-21-1-2-3-1", hostname: "X", fqdn: "x.a", ou: "OU=O", os: "Windows", osVersion: "10", lastLogon: &logon, usn: "1"}
+	if !applyDir(&a, f, "dom", "a.example", logon) {
+		t.Fatal("全新资产应有变化")
+	}
+	reg := map[string]bool{}
+	for _, k := range store.DirectoryMetaKeys {
+		reg[k] = true
+	}
+	for k := range a.FieldMeta {
+		if !reg[k] {
+			t.Errorf("applyDir 设置了 field_meta 键 %q，但它不在 store.DirectoryMetaKeys 里，UpdateDirectory 会丢掉它", k)
+		}
+	}
+	// 反向：登记的键除了 dir_state（对账时另行设置）都应由 applyDir 产生，避免清单里留着没人写的键。
+	for k := range reg {
+		if _, ok := a.FieldMeta[k]; !ok && k != "dir_state" {
+			t.Errorf("DirectoryMetaKeys 里的 %q 没有任何目录写入路径", k)
+		}
 	}
 }

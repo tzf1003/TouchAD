@@ -115,6 +115,38 @@ func (r assetRepo) Update(ctx context.Context, a store.Asset) error {
 	return affected(res, mapErr(err))
 }
 
+func (r assetRepo) UpdateDirectory(ctx context.Context, a store.Asset) error {
+	patch := map[string]store.FieldMeta{}
+	for _, k := range store.DirectoryMetaKeys {
+		if m, ok := a.FieldMeta[k]; ok {
+			patch[k] = m
+		}
+	}
+	pj, err := jsonText(patch)
+	if err != nil {
+		return err
+	}
+	var dom any
+	if a.DomainID != "" {
+		dom = a.DomainID
+	}
+	// 列级更新：note、ip、authorization、created_at 不在其中；field_meta 用 json_patch 只合并目录拥有的键；
+	// updated_at 取较大者（固定宽度的 UTC 文本，字典序即时间序），未变化的核对不会把用户刚改过的时间戳写回旧值。
+	res, err := r.d.q.ExecContext(ctx, `UPDATE assets SET source=?, domain_id=?, domain_name=?, hostname=?, fqdn=?, ou=?, dn=?, object_guid=?, sid=?,
+		os=?, os_version=?, last_logon=?, dir_state=?, dir_enabled=?, dir_is_dc=?, dir_when_changed=?, dir_usn=?, dir_deleted_at=?, dir_synced_at=?,
+		field_meta=json_patch(field_meta, ?), updated_at=MAX(updated_at, ?) WHERE id=? AND project_id=?`,
+		a.Source, dom, a.DomainName, a.Hostname, a.FQDN, a.OU, a.DN, a.ObjectGUID, a.SID,
+		a.OS, a.OSVersion, nullTime(a.LastLogon), a.DirState, boolInt(a.DirEnabled), boolInt(a.DirIsDC), nullTime(a.DirWhenChanged), a.DirUSN,
+		nullTime(a.DirDeletedAt), nullTime(a.DirSyncedAt), pj, store.FormatTime(a.UpdatedAt), a.ID, a.ProjectID)
+	return affected(res, mapErr(err))
+}
+
+func (r assetRepo) ClaimOrphan(ctx context.Context, projectID, id, domainID string, at time.Time) error {
+	res, err := r.d.q.ExecContext(ctx, `UPDATE assets SET domain_id=?, authorization=?, updated_at=MAX(updated_at, ?)
+		WHERE id=? AND project_id=? AND domain_id IS NULL`, domainID, store.AuthUnauthorized, store.FormatTime(at), id, projectID)
+	return affected(res, mapErr(err))
+}
+
 func (r assetRepo) one(ctx context.Context, where string, args ...any) (store.Asset, error) {
 	a, err := scanAsset(r.d.q.QueryRowContext(ctx, `SELECT `+assetCols+` FROM assets WHERE `+where, args...))
 	if err != nil {
