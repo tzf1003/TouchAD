@@ -1,0 +1,14 @@
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+PermitRootLogin no
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+AllowUsers touchad
+PrintMotd no
+LogLevel INFO
+# 加快「客户端断开后清理」，让取消/断线类测试更快收敛
+ClientAliveInterval 5
+ClientAliveCountMax 2

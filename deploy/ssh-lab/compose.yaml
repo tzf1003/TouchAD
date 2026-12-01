@@ -1,0 +1,33 @@
+# 隔离的 OpenSSH 靶机（#28）。端口只映射到 127.0.0.1 的高位端口。
+#   ssh-target : 常规靶机（口令 / 私钥 / PTY / 取消 / TOFU）
+#   ssh-rotate : 与 ssh-target 相同镜像；专供协议层「主机密钥变更」测试在运行中轮换密钥（rotate-hostkey.sh）
+#   ssh-rotate-svc : 同上，专供服务层（TOFU → 变更阻断 → 显式替换）测试；两个包的测试并行运行，所以各用一台
+name: touchad-ssh-lab
+
+x-ssh: &ssh
+  image: touchad/ssh-lab:local
+
+services:
+  ssh-target:
+    <<: *ssh
+    build: .
+    ports:
+      - "127.0.0.1:12222:22"
+
+  ssh-rotate:
+    <<: *ssh
+    pull_policy: never
+    depends_on:
+      ssh-target:
+        condition: service_started
+    ports:
+      - "127.0.0.1:12223:22"
+
+  ssh-rotate-svc:
+    <<: *ssh
+    pull_policy: never
+    depends_on:
+      ssh-target:
+        condition: service_started
+    ports:
+      - "127.0.0.1:12224:22"

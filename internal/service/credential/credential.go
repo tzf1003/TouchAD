@@ -9,13 +9,19 @@ import (
 	"unicode/utf8"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/protocol/sshx"
 	"github.com/tzf1003/touchad/internal/secret"
 	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/store"
 )
 
-// Kind 是凭据类型。P1 只有口令；keytab 等随 Kerberos 后续需求扩展。
-const KindPassword = "password"
+// Kind 是凭据类型。keytab 等随 Kerberos 后续需求扩展。
+const (
+	KindPassword = "password"
+	// KindSSHKey 是 SSH 私钥（Phase 3，#28）。创建时 Secret 填私钥全文（PEM / OpenSSH 格式）、Passphrase 填可选口令；
+	// 落库前由 sshx 打包成「私钥+口令」信封再整体加密，Resolve 返回的就是这个信封（交给 sshx 用）。
+	KindSSHKey = "ssh_key"
+)
 
 // Info 是凭据的可展示信息：不含任何密文或明文。
 type Info struct {
@@ -35,6 +41,8 @@ type CreateInput struct {
 	Username string
 	Realm    string
 	Secret   secret.Bytes
+	// Passphrase 仅 ssh_key 使用：私钥口令（私钥未加密时为空）。
+	Passphrase secret.Bytes
 }
 
 // UpdateInput 更新凭据：nil 字段不变；Secret 非 nil 时轮换口令。
@@ -43,6 +51,8 @@ type UpdateInput struct {
 	Username *string
 	Realm    *string
 	Secret   *secret.Bytes
+	// Passphrase 仅对 ssh_key 生效，随 Secret 一起轮换。
+	Passphrase *secret.Bytes
 }
 
 // Resolved 是供协议层使用的解密结果。调用方用完必须 Secret.Zero()。
@@ -107,14 +117,22 @@ func (s *Service) Create(ctx context.Context, actor access.Actor, in CreateInput
 	if in.Kind == "" {
 		in.Kind = KindPassword
 	}
-	if in.Kind != KindPassword {
+	if in.Kind != KindPassword && in.Kind != KindSSHKey {
 		return Info{}, errs.New(errs.CodeInvalidArgument, "暂不支持的凭据类型："+in.Kind)
 	}
 	if err := validate(in.Name, in.Username); err != nil {
 		return Info{}, err
 	}
 	if in.Secret.IsEmpty() {
-		return Info{}, errs.New(errs.CodeInvalidArgument, "口令不能为空")
+		return Info{}, errs.New(errs.CodeInvalidArgument, secretLabel(in.Kind)+"不能为空")
+	}
+	if in.Kind == KindSSHKey {
+		packed, err := sshx.EncodePrivateKey(in.Secret.Reveal(), in.Passphrase.Reveal())
+		if err != nil {
+			return Info{}, err
+		}
+		defer packed.Zero()
+		in.Secret = packed // 之后落库的是信封；调用方自己的明文缓冲由调用方清零
 	}
 	id := store.NewID()
 	gr, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActCredentialCreate, TargetType: "credential", TargetID: id,
@@ -124,6 +142,13 @@ func (s *Service) Create(ctx context.Context, actor access.Actor, in CreateInput
 	}
 	info, err := s.create(ctx, id, in)
 	return info, gr.Finish(ctx, err, map[string]any{"id": id})
+}
+
+func secretLabel(kind string) string {
+	if kind == KindSSHKey {
+		return "私钥"
+	}
+	return "口令"
 }
 
 func (s *Service) create(ctx context.Context, id string, in CreateInput) (Info, error) {
@@ -183,9 +208,22 @@ func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in 
 func (s *Service) update(ctx context.Context, cur store.Credential, in UpdateInput) (Info, error) {
 	if in.Secret != nil {
 		if in.Secret.IsEmpty() {
-			return Info{}, errs.New(errs.CodeInvalidArgument, "口令不能为空")
+			return Info{}, errs.New(errs.CodeInvalidArgument, secretLabel(cur.Kind)+"不能为空")
 		}
-		sealed, err := s.vault.Seal(cur.ID, *in.Secret)
+		plain := *in.Secret
+		if cur.Kind == KindSSHKey {
+			var pass []byte
+			if in.Passphrase != nil {
+				pass = in.Passphrase.Reveal()
+			}
+			packed, err := sshx.EncodePrivateKey(plain.Reveal(), pass)
+			if err != nil {
+				return Info{}, err
+			}
+			defer packed.Zero()
+			plain = packed
+		}
+		sealed, err := s.vault.Seal(cur.ID, plain)
 		if err != nil {
 			return Info{}, s.keystoreErr(err)
 		}

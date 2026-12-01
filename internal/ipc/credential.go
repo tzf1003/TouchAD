@@ -24,10 +24,12 @@ type CredentialDTO struct {
 // CredentialCreateDTO 是新建凭据的表单。Password 只在这一次调用里经过页面，随后只留在系统钥匙串加密的库里。
 type CredentialCreateDTO struct {
 	Name     string `json:"name"`
-	Kind     string `json:"kind"` // 空取 password
+	Kind     string `json:"kind"` // 空取 password；ssh_key 时 password 字段填私钥全文
 	Username string `json:"username"`
 	Realm    string `json:"realm"`
 	Password string `json:"password"`
+	// Passphrase 仅 ssh_key：私钥口令（私钥未加密时留空），与 Password 一样只经过这一次调用。
+	Passphrase string `json:"passphrase"`
 }
 
 // CredentialUpdateDTO 是更新表单：空指针表示不改；Password 非空表示轮换口令。
@@ -36,6 +38,8 @@ type CredentialUpdateDTO struct {
 	Username *string `json:"username"`
 	Realm    *string `json:"realm"`
 	Password *string `json:"password"`
+	// Passphrase 仅 ssh_key：随 Password（私钥）一起轮换。
+	Passphrase *string `json:"passphrase"`
 }
 
 // CredentialService 管理域账号凭据。
@@ -85,7 +89,8 @@ func (s *CredentialService) Create(ctx context.Context, in CredentialCreateDTO) 
 	if err != nil {
 		return CredentialDTO{}, err
 	}
-	i, err := svc.Create(ctx, a, credential.CreateInput{Name: in.Name, Kind: in.Kind, Username: in.Username, Realm: in.Realm, Secret: secret.FromString(in.Password)})
+	i, err := svc.Create(ctx, a, credential.CreateInput{Name: in.Name, Kind: in.Kind, Username: in.Username, Realm: in.Realm,
+		Secret: secret.FromString(in.Password), Passphrase: secret.FromString(in.Passphrase)})
 	if err != nil {
 		return CredentialDTO{}, s.m.Err(err)
 	}
@@ -102,6 +107,10 @@ func (s *CredentialService) Update(ctx context.Context, id string, in Credential
 	if in.Password != nil {
 		b := secret.FromString(*in.Password)
 		u.Secret = &b
+		if in.Passphrase != nil {
+			p := secret.FromString(*in.Passphrase)
+			u.Passphrase = &p
+		}
 	}
 	i, err := svc.Update(ctx, a, id, u)
 	if err != nil {
