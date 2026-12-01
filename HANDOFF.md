@@ -23,8 +23,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 
 ## Phase 1 遗留（未完成）
 
-1. **#12 实机验证**（issue 仍开着）。CI 只验证了构建、单测与安装包存在，下面三项要在真实 Windows/macOS 上看：
-   - Windows 10 上没有 WebView2 Runtime 时的行为。MyGo 的 NSIS 安装包不引导安装运行时，缺失时首个窗口报错；`windows-latest` 预装了运行时，CI 复现不了，需要一台没有运行时的 Win10 出截图或日志（已用 `deploy/windows-lab` 的 `winlab.sh w10 up` 复现：无窗口、退出码 2、stderr panic，见 README 与 #12；窗口/导航锁定、钥匙串、生产 CSP 三项仍待真机）。
+1. **#12 实机验证**（issue 仍开着）。CI 只验证了构建、单测与安装包存在，下面两项要在真实 Windows/macOS 上看（Win10 缺 WebView2 已由 #71 处理：启动前检测 + 原生提示 + 退出码 3，安装包结束时引导，实机截图见 `deploy/windows-lab/README.md`，设计取舍见 ARCHITECTURE §12.4）：
    - 窗口与导航锁定（§2.2）、钥匙串读写、MyGo 桥接在生产 CSP（`connect-src 'self'`）下是否正常。
    - 安装包未签名时的系统提示（签名/公证本身在 #49）。
 2. **#17 目录写操作（PR 评审中）**：风险收敛为两级、「以只读启动」、目录写服务（增删改/改名/移动）与编辑界面已实现。需要在 Windows 域控上补测（`-tags winlab`，不进 CI）：删除含子树（`LDAP_SERVER_TREE_DELETE_OID`）、跨 OU 移动、`userAccountControl` 等的服务端行为。评审 6112693969 的修订已处理（确认后再判 Guard、高风险属性清单扩充、结果审计失败带 `auditFailed`、启动策略 fail-closed、乐观并发仅客户端比对的说明见 ARCHITECTURE §13.5）；Samba 集成 job 的 apt 源问题由单独的 CI PR 处理。写入重试策略未做：写入请求发出后若连接断开，结果记为 `outcome_unknown`，由操作员重新读取核对，不自动重试。

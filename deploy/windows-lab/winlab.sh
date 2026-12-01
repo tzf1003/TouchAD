@@ -552,11 +552,11 @@ w10_fetch() {
 w10_artifact() {
   local d=${WINLAB_TOUCHAD_DIR:-}
   if [ -z "$d" ]; then
-    command -v gh >/dev/null || die "设 WINLAB_TOUCHAD_DIR=<含 TouchAD.exe 与 touchad-setup-*.exe 的目录>（或装 gh 自动取最新 master 的 CI 产物）"
+    command -v gh >/dev/null || die "设 WINLAB_TOUCHAD_DIR=<含 TouchAD.exe 与 touchad-setup-*.exe 的目录>（或装 gh 自动取最新 master 的 CI 产物；WINLAB_TOUCHAD_BRANCH=<分支> 改取该分支的）"
     d=$D_OUT/touchad-artifact; rm -rf "$d"; mkdir -p "$d"
-    local rid; rid=$(gh run list --branch master --workflow CI --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+    local rid; rid=$(gh run list --branch "${WINLAB_TOUCHAD_BRANCH:-master}" --workflow CI --status success --limit 1 --json databaseId --jq '.[0].databaseId')
     gh run download "$rid" -n touchad-Windows -D "$d" >&2; d=$d/windows-amd64
-    say "使用 master 的 CI 产物（run $rid）" 
+    say "使用 ${WINLAB_TOUCHAD_BRANCH:-master} 的 CI 产物（run $rid）"
   fi
   ls "$d"/TouchAD.exe "$d"/touchad-setup-*.exe >/dev/null 2>&1 || die "$d 里缺 TouchAD.exe 或 touchad-setup-*.exe"
   echo "$d"
@@ -568,6 +568,7 @@ w10_up() {
   if running "$DC_VM" || running "$MEMBER_VM"; then warn "域环境虚拟机还在运行，内存会很紧；建议先 ./winlab.sh stop"; fi
   local art pw d=$D_CFG/w10 log=$D_LOG/$W10_VM.serial.log disk=$D_DISK/$W10_VM.qcow2 t0; t0=$(now)
   art=$(w10_artifact); pw=$(gen_pw)
+  rm -f "$D_OUT"/w10-scenario*.png   # 上一轮的截图，不要被当成这一轮的
   CLEAN_PATHS+=("$d" "$D_CFG/w10.iso"); rm -rf "$d" "$D_CFG/w10.iso"; mkdir -p "$d"
   { printf '\xef\xbb\xbf'; cat "$HERE/guest/webview2-check.ps1"; } > "$d/check.ps1"
   WL_IMAGE_NAME=$IMAGE_NAME_W10 WL_HOSTNAME=WLW10 WL_PASSWORD=$pw render_tmpl "$HERE/guest/webview2-unattend.xml.tmpl" > "$d/autounattend.xml"
@@ -582,8 +583,15 @@ w10_up() {
   while ! grep -q '^W10 READY' "$log"; do
     n=$(wc -l < "$log"); [ "$n" -gt "$seen" ] && { tail -n +"$((seen + 1))" "$log" | tr -d '\r' | grep '^W10 ' >&2 || true; seen=$n; }
     [ $(($(now) - t0)) -lt "${WINLAB_BUILD_TIMEOUT:-3600}" ] || die "超时；VNC $(V vncdisplay "$W10_VM")"
-    [ "$(grep -c 'scenario1-done' "$log")" -eq 1 ] && [ ! -f "$D_OUT/w10-scenario1.png" ] && { sleep 3; w10_shot "$D_OUT/w10-scenario1.png" || true; }
-    sleep 10
+    # 场景 1：对话框出现后截图，再发 Esc（对话框的「退出」按钮）；场景 3：向导期间周期性发 Enter，提示框出现后截图并选「否」。
+    if grep -q 'scenario1-dialog' "$log" && [ ! -f "$D_OUT/w10-scenario1.png" ]; then
+      sleep 2; w10_shot "$D_OUT/w10-scenario1.png" || true; V send-key "$W10_VM" KEY_ESC >/dev/null 2>&1 || true
+    fi
+    if grep -q 'scenario3-started' "$log" && ! grep -q 'scenario3-msgbox\|scenario3 msgbox-not-found' "$log"; then V send-key "$W10_VM" KEY_ENTER >/dev/null 2>&1 || true; fi
+    if grep -q 'scenario3-msgbox' "$log" && [ ! -f "$D_OUT/w10-scenario3.png" ]; then
+      sleep 2; w10_shot "$D_OUT/w10-scenario3.png" || true; V send-key "$W10_VM" KEY_N >/dev/null 2>&1 || true
+    fi
+    sleep 5
   done
   tail -n +"$((seen + 1))" "$log" | tr -d '\r' | grep '^W10 ' >&2 || true
   w10_shot "$D_OUT/w10-final.png" || true
