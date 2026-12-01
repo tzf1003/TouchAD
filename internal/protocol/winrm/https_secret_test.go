@@ -106,7 +106,22 @@ func TestHTTPSKillPathUsesPasswordAfterCallerZeroes(t *testing.T) {
 	orig.Zero()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(200*time.Millisecond, cancel)
+	defer cancel()
+	// 等命令已在远端跑起来（OpenShell、ExecuteCommand、首个 Receive 都到达）再取消；
+	// 固定延时在负载高时可能先于启动触发，Run 在建 shell 阶段就被取消，根本不会发 Signal（N3 偶发失败的原因）。
+	go func() {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			f.mu.Lock()
+			n := f.requests
+			f.mu.Unlock()
+			if n >= 3 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
 	_ = within(t, 15*time.Second, "Run(取消+强杀)", func() error {
 		_, err := c.Run(ctx, "x", io.Discard, io.Discard)
 		_ = err
