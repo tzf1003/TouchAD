@@ -43,7 +43,9 @@ var warmOnce sync.Once
 // 服务端回 OperationTimeout Fault）。先用宽松超时跑一次预热，后面的用例才能用短超时测取消延迟。
 func (e hostEnv) warmUp(t *testing.T) {
 	t.Helper()
+	pemText, _ := e.cert(t)
 	tg := e.target(AuthNTLM, true)
+	tg.TLS = TLSOptions{CAPEM: pemText}
 	tg.OperationTimeout = 60 * time.Second
 	c, err := New(tg)
 	if err != nil {
