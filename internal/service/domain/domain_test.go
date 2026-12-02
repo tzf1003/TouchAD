@@ -135,6 +135,7 @@ func setup(t *testing.T) env {
 	t.Cleanup(func() { _ = db.Close() })
 	rec := audit.New(db.Audit())
 	g := access.NewGuard(db, rec, nil, nil)
+	g.SetResolver(testResolver{})
 	accesstest.EnableWrites(t, db)
 	conf := &scriptedConfirm{answer: true}
 	g.SetConfirmer(conf)

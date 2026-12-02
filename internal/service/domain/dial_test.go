@@ -35,6 +35,19 @@ func (r *dialStubResolver) LookupSRV(_ context.Context, service, proto, name str
 	return "", r.srv, nil
 }
 
+// testResolver 给服务层单测用：任何主机名都解析到 TEST-NET-1 的文档地址，没有 SRV 记录。
+// 原因：Guard 在拨号前解析域名，拨号本身是假的；若解析走真实 DNS，结果取决于宿主机
+// （本机 /etc/hosts 有 dc1.lab.test，CI 没有），会在 CI 上失败。需要解析失败的用例自己注入 dialStubResolver。
+type testResolver struct{}
+
+func (testResolver) LookupHost(context.Context, string) ([]string, error) {
+	return []string{"192.0.2.10"}, nil
+}
+
+func (testResolver) LookupSRV(context.Context, string, string, string) (string, []*net.SRV, error) {
+	return "", nil, nil
+}
+
 // upnCreds 的主体名带域后缀（alice@corp.example），用来验证 realm 从凭据主体名推导到 SRV 发现与登录两端。
 type upnCreds struct{}
 
@@ -231,6 +244,7 @@ func TestPinCertificateRejectsTargetOutsideGuardList(t *testing.T) {
 
 	ds := &driftStore{Store: e.st}
 	g := access.NewGuard(ds, e.rec, nil, nil)
+	g.SetResolver(testResolver{})
 	g.SetConfirmer(e.conf)
 	svc := New(ds, g, fakeCreds{}, e.dial)
 	ds.armed = true
