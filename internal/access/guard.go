@@ -71,6 +71,9 @@ type Request struct {
 	// 第一级通过后再弹第二级（用 Reconfirm 里的文案），两级都通过才继续。#87：LDIF 导入写口令的批次用它，
 	// 第二级专门提示「不可撤销」。只对没有 Covered 的请求生效；任一级被取消即拒绝。
 	Reconfirm *Reconfirm
+	// DialDraft 是尚未保存的域配置（域测试草稿）。仅在 DomainID 为空时用于拨号判定：Guard 在 Check 时固定它的服务器与
+	// KDC 名字并写入判定记录。已保存的域（DomainID 非空）一律读存储，忽略此字段（§3.3）。
+	DialDraft *store.Domain
 	// Detail 写入审计（会脱敏）。
 	Detail any
 }
@@ -152,8 +155,9 @@ type Guard struct {
 	actions   map[string]ActionSpec
 	policy    Policy
 	confirmer Confirmer
+	resolver  Resolver // 名字解析器（SetResolver 注入；nil 时用 net.DefaultResolver）
 
-	mu sync.RWMutex // 保护 confirmer（启动后由 platform 注入）
+	mu sync.RWMutex // 保护 confirmer 与 resolver（启动后由 platform 注入）
 
 	// 同一 Action 的原生确认框同时只允许一个，被拒绝后有冷却期：
 	// 防止被注入的页面反复调用高风险方法，用连环弹窗刷屏、磨掉操作员的警惕（#50 复审）。
@@ -233,8 +237,9 @@ type Grant struct {
 	risk      Risk
 	audited   bool
 	once      sync.Once
-	confirmed bool        // 已经过原生确认（只在 check 里、返回前写入）
-	finished  atomic.Bool // Done 已调用
+	confirmed bool          // 已经过原生确认（只在 check 里、返回前写入）
+	finished  atomic.Bool   // Done 已调用
+	dial      *dialSnapshot // 拨号输入快照（仅 Dial 动作；check 中固定，AuthorizeDomainDial 只读它）
 }
 
 // RequestID 返回关联判定与结果记录的请求 ID。
@@ -399,6 +404,14 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 		}
 		gr.risk = RiskHigh
 	}
+	// 3'. 拨号输入在确认框之前固定（§3.3）：名字与端口只由存储记录或请求草稿决定，之后只用这份快照解析。
+	if spec.Dial {
+		snap, reason := g.dialSnapshotFor(ctx, req)
+		if snap == nil {
+			return deny(CodeDialUnavailable, reason)
+		}
+		gr.dial = snap
+	}
 	// 4. 风险：高风险须 Go 侧确认；MCP 永不能确认（只能走提案/审批，P6）。
 	coveredBy := ""
 	confirmLevels := 0
@@ -475,6 +488,9 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 			if coveredBy != "" {
 				d["covered_by"] = coveredBy
 			}
+		}
+		if gr.dial != nil {
+			d["dial"] = gr.dial
 		}
 		if _, err := g.rec.Append(ctx, gr.entry(store.PhaseDecision, store.ResultAllowed, d)); err != nil {
 			return nil, fmt.Errorf("access: 判定记录写入审计失败，操作未执行: %w", err)

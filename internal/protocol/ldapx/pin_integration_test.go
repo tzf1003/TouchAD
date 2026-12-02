@@ -51,7 +51,7 @@ func restartRotate(t *testing.T) {
 }
 
 func rotateEndpoint(port int, tr Transport, pins []string) Endpoint {
-	return Endpoint{Host: labHost, Addr: rotateDC.addr(port), Port: port, Transport: tr, Timeout: 10 * time.Second, TLS: TLSOptions{Pins: pins}}
+	return withAddr(Endpoint{Host: labHost, Port: port, Transport: tr, Timeout: 10 * time.Second, TLS: TLSOptions{Pins: pins}}, rotateDC.addr(port))
 }
 
 func exec_(t *testing.T, args ...string) {
@@ -162,7 +162,7 @@ func TestLabCertPinLifecycle(t *testing.T) {
 		// LDAPS：握手被客户端中止，LDAP 层一个字节都没发（代理看到的全是 TLS 记录，解析不出 LDAPMessage）。
 		p1 := newCountingProxy(t, rotateDC.addr(rotateDC.ldaps))
 		ep := rotateEndpoint(rotateDC.ldaps, TransportLDAPS, wrong)
-		ep.Addr = p1.Addr()
+		ep = withAddr(ep, p1.Addr())
 		ep.TLS.SkipVerify = true
 		ep.TLS.CAPEM = ""
 		_, stages, err := dial(t, ep, simpleAuth("alice"))
@@ -175,7 +175,7 @@ func TestLabCertPinLifecycle(t *testing.T) {
 		// StartTLS：明文阶段只有一个 StartTLS 扩展请求，之后没有 BindRequest。
 		p2 := newCountingProxy(t, rotateDC.addr(rotateDC.ldap))
 		ep2 := rotateEndpoint(rotateDC.ldap, TransportStartTLS, wrong)
-		ep2.Addr = p2.Addr()
+		ep2 = withAddr(ep2, p2.Addr())
 		ep2.TLS.SkipVerify = true
 		_, stages, err = dial(t, ep2, simpleAuth("alice"))
 		if code(err) != CodePinMismatch || reachedStage(stages, diag.StageBind) {
@@ -247,7 +247,7 @@ func TestLabCertPinLifecycle(t *testing.T) {
 // 明文 LDAP 没有 TLS，pin 不适用：取证书直接拒绝，不连网。
 func TestLabFetchCertPlaintextRefused(t *testing.T) {
 	requireLab(t, rotateDC)
-	ep := Endpoint{Host: labHost, Addr: rotateDC.addr(rotateDC.ldap), Port: rotateDC.ldap, Transport: TransportLDAP}
+	ep := withAddr(Endpoint{Host: labHost, Port: rotateDC.ldap, Transport: TransportLDAP}, rotateDC.addr(rotateDC.ldap))
 	_, err := NetDialer{}.FetchCert(context.Background(), ep)
 	if code(err) != "ldap.tls.pin_needs_tls" {
 		t.Fatalf("err = %v", err)

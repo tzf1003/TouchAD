@@ -93,6 +93,23 @@ type Domain struct {
 	UpdatedAt      time.Time
 }
 
+// EffectivePort 返回实际使用的端口：Port 为 0 时按传输与是否全局编录（UseGC）取默认值。
+// 放在 store 是因为 access.Guard 判定拨号时也要用它（§3.3），与服务层保持同一份默认值。
+func (d Domain) EffectivePort() int {
+	if d.Port != 0 {
+		return d.Port
+	}
+	switch {
+	case d.Transport == "ldaps" && d.UseGC:
+		return 3269
+	case d.Transport == "ldaps":
+		return 636
+	case d.UseGC:
+		return 3268
+	}
+	return 389
+}
+
 // Audit 的 Phase 与 Result 取值。
 const (
 	PhaseDecision = "decision" // Guard 的判定记录（动作执行前）

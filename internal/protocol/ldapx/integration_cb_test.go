@@ -21,7 +21,7 @@ func gssBindWithCB(t *testing.T, d labDC, cbFor func(*x509.Certificate) []byte) 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	sess, err := kerb.Login(ctx, kerb.Config{Realm: labRealm, Username: "alice", Password: secret.FromString(labPass),
-		KDCs: []string{d.addr(d.kdc)}, Timeout: 15 * time.Second}, nil)
+		KDCs: kdcsOf(d.addr(d.kdc)), Timeout: 15 * time.Second}, nil)
 	if err != nil {
 		t.Fatalf("取 TGT：%v", err)
 	}

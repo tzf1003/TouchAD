@@ -59,6 +59,9 @@ func (r Reporter) Report(s StageResult) {
 	}
 }
 
+// CodeAddrUnauthorized 表示没有已授权的地址可以拨号：Guard 没有放行该地址，或解析结果为空。
+const CodeAddrUnauthorized = "net.addr.unauthorized"
+
 // Error 是带阶段与错误码的结构化错误，同时携带底层原因（不对用户展示，经脱敏后写本地日志）。
 type Error struct {
 	Diagnosis

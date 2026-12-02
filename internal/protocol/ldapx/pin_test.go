@@ -58,7 +58,7 @@ func newPinServer(t *testing.T, host string) *pinServer {
 
 func (s *pinServer) endpoint(t *testing.T, tlsOpt TLSOptions) Endpoint {
 	h, p := hostPort(t, s.addr)
-	return Endpoint{Host: "dc.example.test", Addr: h, Port: p, Transport: TransportLDAPS, TLS: tlsOpt, Timeout: 2 * time.Second}
+	return withAddr(Endpoint{Host: "dc.example.test", Port: p, Transport: TransportLDAPS, TLS: tlsOpt, Timeout: 2 * time.Second}, h)
 }
 
 // otherPin 返回与 spki 必然不同、格式相同（64 位小写十六进制）的指纹，只改首位。

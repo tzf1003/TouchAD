@@ -1,13 +1,29 @@
 package winrm
 
 import (
+	"net"
+	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tzf1003/touchad/internal/dialaddr"
+	"github.com/tzf1003/touchad/internal/protocol/kerb"
 	"github.com/tzf1003/touchad/internal/secret"
 )
+
+// krbKDCs 返回测试用的单个已放行 KDC；hp 为 "ip" 或 "ip:port"（无端口时 Port 为 0，即 88）。
+// 产品代码里放行地址只能经 access.Guard 得到；测试直接构造。
+func krbKDCs(hp string) []kerb.KDC {
+	host, port, err := net.SplitHostPort(hp)
+	if err != nil {
+		host, port = hp, "0"
+	}
+	n, _ := strconv.Atoi(port)
+	return []kerb.KDC{{Addr: dialaddr.Authorized(netip.MustParseAddr(host)), Port: n}}
+}
 
 func TestTargetValidate(t *testing.T) {
 	pw := secret.FromString("x")
@@ -22,13 +38,13 @@ func TestTargetValidate(t *testing.T) {
 		{"no password", Target{Host: "h", Auth: AuthNTLM, Username: "u"}, "required"},
 		{"no host", Target{Auth: AuthNTLM, Username: "u", Password: pw}, "host is required"},
 		{"unknown auth", Target{Host: "h", Auth: "hash", Username: "u", Password: pw}, "unknown auth"},
-		{"kerberos ok", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "EXAMPLE.TEST", KDCs: []string{"10.0.0.1"}}, ""},
-		{"kerberos short host", Target{Host: "dc", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "EXAMPLE.TEST", KDCs: []string{"10.0.0.1"}}, "fully-qualified"},
+		{"kerberos ok", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "EXAMPLE.TEST", KDCs: krbKDCs("10.0.0.1")}, ""},
+		{"kerberos short host", Target{Host: "dc", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "EXAMPLE.TEST", KDCs: krbKDCs("10.0.0.1")}, "fully-qualified"},
 		{"kerberos no kdc", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "EXAMPLE.TEST"}, "realm and at least one KDC"},
-		{"kerberos realm 含换行", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "A.TEST\n[realms]", KDCs: []string{"10.0.0.1"}}, "invalid kerberos realm"},
-		{"kerberos realm 含 Unicode", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "wın.test", KDCs: []string{"10.0.0.1"}}, "invalid kerberos realm"},
-		{"kerberos kdc 含空白", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "A.TEST", KDCs: []string{"10.0.0.1 x"}}, "invalid kerberos KDC"},
-		{"kerberos https", Target{Host: "dc.example.test", HTTPS: true, Auth: AuthKerberos, Username: "u", Password: pw, Realm: "R", KDCs: []string{"k"}}, "not supported"},
+		{"kerberos realm 含换行", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "A.TEST\n[realms]", KDCs: krbKDCs("10.0.0.1")}, "区域名含非法字符"},
+		{"kerberos realm 含 Unicode", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "wın.test", KDCs: krbKDCs("10.0.0.1")}, "区域名含非法字符"},
+		{"kerberos kdc 未授权（零值）", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "A.TEST", KDCs: []kerb.KDC{{}}}, "未经授权"},
+		{"kerberos https", Target{Host: "dc.example.test", HTTPS: true, Auth: AuthKerberos, Username: "u", Password: pw, Realm: "R", KDCs: krbKDCs("10.0.0.1")}, "not supported"},
 	}
 	for _, c := range cases {
 		err := c.t.Validate()
@@ -48,7 +64,7 @@ func TestTargetDefaults(t *testing.T) {
 }
 
 func TestWriteKrb5Conf(t *testing.T) {
-	p, err := writeKrb5Conf("win.example.test", []string{"10.0.0.1", "10.0.0.2:8088"})
+	p, err := writeKrb5Conf("win.example.test", append(krbKDCs("10.0.0.1"), krbKDCs("10.0.0.2:8088")...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,18 +87,18 @@ func TestWriteKrb5ConfRejectsInjection(t *testing.T) {
 	cases := []struct {
 		name  string
 		realm string
-		kdcs  []string
+		kdcs  []kerb.KDC
 	}{
-		{"realm 含换行", "WIN.TEST\n[realms]\n", []string{"10.0.0.1"}},
-		{"realm 含花括号", "WIN.TEST}", []string{"10.0.0.1"}},
-		{"realm 为空", "  ", []string{"10.0.0.1"}},
-		{"realm 含 Unicode（大写后会变成 ASCII）", "WİN.TEST", []string{"10.0.0.1"}},
-		{"realm 含 ı（U+0131）", "wın.test", []string{"10.0.0.1"}},
-		{"realm 含 ſ（U+017F）", "ſales.test", []string{"10.0.0.1"}},
-		{"realm 含全角字符", "ＷＩＮ.TEST", []string{"10.0.0.1"}},
-		{"kdc 含 Unicode", "WIN.TEST", []string{"ｋｄｃ.test"}},
-		{"kdc 含换行", "WIN.TEST", []string{"10.0.0.1\n    kdc = 6.6.6.6"}},
-		{"kdc 含空格", "WIN.TEST", []string{"10.0.0.1 x"}},
+		{"realm 含换行", "WIN.TEST\n[realms]\n", krbKDCs("10.0.0.1")},
+		{"realm 含花括号", "WIN.TEST}", krbKDCs("10.0.0.1")},
+		{"realm 为空", "  ", krbKDCs("10.0.0.1")},
+		{"realm 含 Unicode（大写后会变成 ASCII）", "WİN.TEST", krbKDCs("10.0.0.1")},
+		{"realm 含 ı（U+0131）", "wın.test", krbKDCs("10.0.0.1")},
+		{"realm 含 ſ（U+017F）", "ſales.test", krbKDCs("10.0.0.1")},
+		{"realm 含全角字符", "ＷＩＮ.TEST", krbKDCs("10.0.0.1")},
+		{"KDC 零值（未经授权）", "WIN.TEST", []kerb.KDC{{}}},
+		{"KDC 端口越界", "WIN.TEST", []kerb.KDC{{Addr: dialaddr.Authorized(netip.MustParseAddr("10.0.0.1")), Port: 70000}}},
+		{"没有 KDC", "WIN.TEST", nil},
 	}
 	for _, c := range cases {
 		if p, err := writeKrb5Conf(c.realm, c.kdcs); err == nil {

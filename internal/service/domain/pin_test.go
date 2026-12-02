@@ -10,11 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"math/big"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
 	"github.com/tzf1003/touchad/internal/service/errs"
@@ -329,13 +331,15 @@ func TestPinsSharedAcrossPortsAndExpiryHint(t *testing.T) {
 	pins := []store.TLSPin{{Host: "dc1.lab.test", SPKISHA256: strings.Repeat("a", 64)}, {Host: "dc2.lab.test", SPKISHA256: strings.Repeat("b", 64)}}
 	for _, gc := range []bool{false, true} { // 636 与 GC 3269 同一组 pin
 		in := Input{Servers: []Server{{Host: "DC1.lab.test"}}, Transport: TransportLDAPS, UseGC: gc, TimeoutSec: 5}
-		ep := endpoint(in, in.Servers[0], pins)
+		tg := access.DialTarget{Name: "DC1.lab.test", Port: store.Domain{Transport: TransportLDAPS, UseGC: gc}.EffectivePort(), Addrs: []dialaddr.Addr{dialaddr.Authorized(netip.MustParseAddr("192.0.2.10"))}}
+		ep := endpoint(in, tg, pins)
 		if len(ep.TLS.Pins) != 1 || ep.TLS.Pins[0] != pins[0].SPKISHA256 {
 			t.Fatalf("gc=%v pins=%v", gc, ep.TLS.Pins)
 		}
 	}
 	in := Input{Servers: []Server{{Host: "dc3.lab.test"}}, Transport: TransportStartTLS, TimeoutSec: 5}
-	if ep := endpoint(in, in.Servers[0], pins); len(ep.TLS.Pins) != 0 {
+	tg := access.DialTarget{Name: "dc3.lab.test", Port: 389, Addrs: []dialaddr.Addr{dialaddr.Authorized(netip.MustParseAddr("192.0.2.10"))}}
+	if ep := endpoint(in, tg, pins); len(ep.TLS.Pins) != 0 {
 		t.Fatal("没有 pin 的主机不应带 pin")
 	}
 	now := time.Now()

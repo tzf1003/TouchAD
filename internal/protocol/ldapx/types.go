@@ -14,9 +14,10 @@ import (
 	"context"
 	"time"
 
+	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
-	"github.com/tzf1003/touchad/internal/protocol/netprobe"
+	"github.com/tzf1003/touchad/internal/protocol/kerb"
 	"github.com/tzf1003/touchad/internal/secret"
 )
 
@@ -55,9 +56,9 @@ type TLSOptions struct {
 
 // Endpoint 描述一个要连接的服务器。
 type Endpoint struct {
-	Host      string // 用于 DNS、TLS 校验与 Kerberos SPN（ldap/<Host>）
-	Addr      string // 可选：手工指定 IP（或 ip:port），跳过 DNS
-	Port      int    // 0 则按 Transport 取默认（389/636）；全局编录用 3268/3269
+	Host      string        // 仅用于 TLS 校验与 Kerberos SPN（ldap/<Host>），不参与拨号
+	Addr      dialaddr.Addr // 必填：access.Guard 放行的地址；零值时 Dial 直接失败，不发任何包
+	Port      int           // 0 则按 Transport 取默认（389/636）；全局编录用 3268/3269
 	Transport Transport
 	TLS       TLSOptions
 	Timeout   time.Duration // 单个网络阶段的超时；0 取 10 秒
@@ -72,8 +73,8 @@ type Auth struct {
 	Kind     AuthKind
 	Username string // simple：DN 或 UPN；kerberos：用户名（不含域前缀）
 	Password secret.Bytes
-	Realm    string   // kerberos
-	KDCs     []string // kerberos：显式 KDC（可选）
+	Realm    string     // kerberos
+	KDCs     []kerb.KDC // kerberos：access.Guard 放行的 KDC 地址（为空则登录失败，不做 SRV 发现）
 }
 
 // RootDSE 是 RootDSE 里 TouchAD 关心的属性。
@@ -187,10 +188,8 @@ type Dialer interface {
 	FetchCert(ctx context.Context, ep Endpoint) (certpin.Info, error)
 }
 
-// NetDialer 是基于真实网络的 Dialer。
-type NetDialer struct {
-	Resolver netprobe.Resolver // 为空用系统解析器
-}
+// NetDialer 是基于真实网络的 Dialer。它只拨 Endpoint.Addr，不解析名字（解析在 access.Guard 里完成）。
+type NetDialer struct{}
 
 func (ep Endpoint) port() int {
 	if ep.Port != 0 {

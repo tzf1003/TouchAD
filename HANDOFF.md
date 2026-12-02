@@ -1,6 +1,6 @@
 # HANDOFF：在飞状态快照
 
-> 快照时间：2026-11-30。本文只记录「此刻」的状态；合并后清理已完成项。历史以 issue、PR 与 git 记录为准。
+> 快照时间：2026-12-03。本文只记录「此刻」的状态；合并后清理已完成项。历史以 issue、PR 与 git 记录为准。
 
 ## 当前阶段
 
@@ -24,6 +24,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | `claude/phase3-ssh-connector` | #28 的 PR（Closes #28） | SSH 连接器：`internal/remote`（`Session`/`Shell`/`DeviceAuthorizer`，默认 `DenyAll`）、`protocol/sshx`、`service/sshconn`（TOFU 经原生确认框固定到 `ssh_known_hosts`；变更阻断；显式替换/遗忘为高风险）、凭据新增 `ssh_key`、迁移 `0005_ssh_known_hosts.sql`、`deploy/ssh-lab` 靶场与 CI 步骤 | 草稿；本 PR 不含 IPC/界面（#29/#30）；`winhost` 的 SSH 用例只能靠 CI 验证 |
 | `claude/password-two-level` | #93 #94 的 PR（Closes #93、Closes #94） | **凡写口令类属性一律两级原生确认**：单账号 `ResetPassword`/`ChangePassword`、`CreateUser` 的初始口令、计算机账号口令都经 `Guard` 的 `Reconfirm`（第二级文案由 `accountPasswordReconfirm` 后端生成，中英双语，不含口令；第二级取消零写入；两级之间写模式到期/切只读则拒绝写入；审计 `confirm_levels=2`）；`msLAPS-Encrypted*` 导入默认拒绝（`directory.laps_encrypted_attribute`）；写模式到期的拒绝文案改为「写模式已到期…」，不再说「全局只读」；集成用例连续重置两次后断言最早口令 52e；ARCHITECTURE/UI-DESIGN §4.3/§6/ipc/README 统一表述 | 草稿；Samba 集成测试覆盖两级确认、第二级取消保持旧口令、连续两次重置/导入后最早口令 52e、`msLAPS-Encrypted*` 预览无效；**未跑 winlab**；`CreateUser` 带初始口令时新建、`unicodePwd`、最终 UAC 在同一次 Add 里写入，两级确认通过后才发出，任一级取消不留账号；写模式到期的拒绝码为 `access.write_expired`（原为 `access.read_only`，按错误码分支的调用方需同步） |
 | `claude/phase3-winrm-session` | #27 的 PR | `internal/protocol/winrm` 产品化（HTTPS 复用 `certpin`、分阶段 `Probe`、Signal 旁路连接、N7–N10、Kerberos 超时 Fault 重建上下文、盐非默认账号诊断）；`internal/remote.Session` 统一接口；`service/remote` 会话管理（状态机、空闲回收、`remote:status`）；`ipc.RemoteService`（只读状态 + 断开）；`remoteDialer` 装配 | 草稿；**设备授权 #26 / 台账 #24 未合并**：授权器默认一律拒绝（fail closed），合并后在 `internal/app/app.go` 注入设备来源与授权器；winlab 实测输出见 PR；HTTP 上 NTLM/Kerberos 消息级加密仍用 masterzen（自有 GSS 未做，见 ARCHITECTURE §6.3） |
+| `claude/p3-4-scope-a1` | #26 的 PR（Refs #26，A1 不关闭 #26） | 设备授权 PR-A1（只收紧拨号路径）：`internal/dialaddr`、`netprobe.ConnectAddr`、ldapx/kerb/winrm 改用放行地址与 KDC（krb5 只用 IP 字面量、关闭 DNS 发现）、`access.AuthorizeDomainDial`（已保存域只用记录名；草稿名字在 Check 时固定并写入判定审计）、`service/domain` 连接/测试/证书获取先授权再拨号、archtest 拨号符号检查（A2 前的临时豁免标注「PR-A2 移除」）；不含迁移、范围检查、IPC、界面 | 草稿，CI 待跑；未跑 `-tags winlab`（无 Windows 域）；Samba 复用共享容器（未 up/down） |
 
 ## Phase 1 遗留（未完成）
 

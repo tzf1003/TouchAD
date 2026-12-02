@@ -10,10 +10,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 )
 
 // Resolver 是 DNS 解析的最小接口（*net.Resolver 满足）。
+// 仅供 Connect（按名字拨号，PR-A2 移除）使用；已授权的地址走 ConnectAddr，不经过解析器。
 type Resolver interface {
 	LookupHost(ctx context.Context, host string) ([]string, error)
 	LookupSRV(ctx context.Context, service, proto, name string) (string, []*net.SRV, error)
@@ -48,7 +50,26 @@ func Connect(ctx context.Context, r Resolver, t Target, report diag.Reporter) (*
 	}
 	_ = ips
 
-	d := net.Dialer{Timeout: t.Timeout}
+	return dialTCP(ctx, res, hostPort, t.Timeout, report)
+}
+
+// ConnectAddr 只拨已授权的地址：不做 DNS，直接 TCP 连接 addr:port。
+// 地址零值（未经 access.Guard 放行）时直接报错，不发任何包；report 可为 nil。
+func ConnectAddr(ctx context.Context, addr dialaddr.Addr, port int, timeout time.Duration, report diag.Reporter) (*Result, error) {
+	if !addr.Valid() {
+		e := diag.New(diag.StageDNS, diag.CodeAddrUnauthorized, "没有已授权的地址可以连接",
+			"连接地址必须先经过授权检查：确认资产已授权，或域的服务器、KDC 已在域设置里配置", false, nil)
+		report.Report(diag.Fail(diag.StageDNS, 0, e))
+		return nil, e
+	}
+	hostPort := net.JoinHostPort(addr.String(), strconv.Itoa(port))
+	report.Report(diag.Skipped(diag.StageDNS, "使用已授权的地址 "+hostPort))
+	return dialTCP(ctx, &Result{}, hostPort, timeout, report)
+}
+
+// dialTCP 是两条拨号路径共用的 TCP 阶段：成功返回 res（填上 Conn 与 Addr），失败返回已分类的诊断。
+func dialTCP(ctx context.Context, res *Result, hostPort string, timeout time.Duration, report diag.Reporter) (*Result, error) {
+	d := net.Dialer{Timeout: timeout}
 	start := time.Now()
 	c, derr := d.DialContext(ctx, "tcp", hostPort)
 	res.TCP = time.Since(start)
@@ -60,6 +81,11 @@ func Connect(ctx context.Context, r Resolver, t Target, report diag.Reporter) (*
 	res.Conn, res.Addr = c, hostPort
 	report.Report(diag.OK(diag.StageTCP, res.TCP, "已连接 "+hostPort))
 	return res, nil
+}
+
+// ClassifyDNS 把主机名解析失败翻译成 DNS 阶段的诊断，供 access.Guard 解析名字后的服务层使用（与 Connect 的解析失败同一套码）。
+func ClassifyDNS(err error, host string) *diag.Error {
+	return classifyDNS(err, host)
 }
 
 func resolve(ctx context.Context, r Resolver, t Target, res *Result, report diag.Reporter) (string, []string, error) {
