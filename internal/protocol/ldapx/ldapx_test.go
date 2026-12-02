@@ -58,11 +58,11 @@ func TestPlaintextBindRefusedBeforeAnyNetworkIO(t *testing.T) {
 	host, port := hostPort(t, rec.Addr())
 	for _, auth := range []Auth{
 		{Kind: AuthSimple, Username: "u", Password: secret.FromString("p")},
-		{Kind: AuthKerberos, Username: "u", Password: secret.FromString("p"), Realm: "EXAMPLE.COM", KDCs: []string{host + ":1"}},
+		{Kind: AuthKerberos, Username: "u", Password: secret.FromString("p"), Realm: "EXAMPLE.COM", KDCs: kdcsOf(host + ":1")},
 		{Kind: AuthKerberosSSPI},
 	} {
 		report, got := collect()
-		_, err := NetDialer{}.Dial(context.Background(), Endpoint{Host: "dc.example.test", Addr: host, Port: port, Transport: TransportLDAP}, auth, report)
+		_, err := NetDialer{}.Dial(context.Background(), withAddr(Endpoint{Host: "dc.example.test", Port: port, Transport: TransportLDAP}, host), auth, report)
 		if code(err) != "ldap.bind.plaintext_refused" {
 			t.Fatalf("%s: err = %v", auth.Kind, err)
 		}
@@ -92,12 +92,13 @@ func TestKerberosRequiresFQDN(t *testing.T) {
 }
 
 func TestDNSAndTCPErrors(t *testing.T) {
+	// 没有放行地址时不做 DNS：直接失败，不发任何包。
 	report, got := collect()
 	_, err := NetDialer{}.Dial(context.Background(), Endpoint{Host: "no-such-host.invalid", Transport: TransportLDAPS, Timeout: 3 * time.Second}, Auth{Kind: AuthAnonymous}, report)
-	if !strings.HasPrefix(code(err), "net.dns.") {
+	if code(err) != "net.addr.unauthorized" {
 		t.Fatalf("err = %v", err)
 	}
-	if (*got)[len(*got)-1].Stage != diag.StageDNS {
+	if (*got)[len(*got)-1].Stage != diag.StageDNS || !strings.Contains((*got)[len(*got)-1].Error.Message, "没有已授权的地址") {
 		t.Fatalf("stages = %+v", *got)
 	}
 
@@ -106,7 +107,7 @@ func TestDNSAndTCPErrors(t *testing.T) {
 	addr := ln.Addr().String()
 	ln.Close()
 	h, p := hostPort(t, addr)
-	_, err = NetDialer{}.Dial(context.Background(), Endpoint{Host: "127.0.0.1", Addr: h, Port: p, Transport: TransportLDAP}, Auth{Kind: AuthAnonymous}, nil)
+	_, err = NetDialer{}.Dial(context.Background(), withAddr(Endpoint{Host: "127.0.0.1", Port: p, Transport: TransportLDAP}, h), Auth{Kind: AuthAnonymous}, nil)
 	if code(err) != "net.tcp.refused" {
 		t.Fatalf("err = %v", err)
 	}
@@ -137,7 +138,7 @@ func TestTLSVerificationDiagnostics(t *testing.T) {
 	h, p := hostPort(t, addr)
 	dial := func(host string, tlsOpt TLSOptions) (error, []diag.StageResult) {
 		report, got := collect()
-		_, err := NetDialer{}.Dial(context.Background(), Endpoint{Host: host, Addr: h, Port: p, Transport: TransportLDAPS, TLS: tlsOpt, Timeout: 2 * time.Second}, Auth{Kind: AuthAnonymous}, report)
+		_, err := NetDialer{}.Dial(context.Background(), withAddr(Endpoint{Host: host, Port: p, Transport: TransportLDAPS, TLS: tlsOpt, Timeout: 2 * time.Second}, h), Auth{Kind: AuthAnonymous}, report)
 		return err, *got
 	}
 
@@ -188,7 +189,7 @@ func TestTLSVerificationWithIPHost(t *testing.T) {
 		t.Fatalf("ServerName = %q, %v", cfg.ServerName, e)
 	}
 	report, got := collect()
-	_, err := NetDialer{}.Dial(context.Background(), Endpoint{Host: h, Addr: h, Port: p, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: caPEM}, Timeout: 2 * time.Second}, Auth{Kind: AuthAnonymous}, report)
+	_, err := NetDialer{}.Dial(context.Background(), withAddr(Endpoint{Host: h, Port: p, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: caPEM}, Timeout: 2 * time.Second}, h), Auth{Kind: AuthAnonymous}, report)
 	if code(err) != "ldap.rootdse.failed" { // 过了 TLS，之后服务器不说 LDAP
 		t.Fatalf("IP 主机名校验应通过 TLS 阶段: %v", err)
 	}
@@ -240,7 +241,7 @@ func TestStartTLSFailureNeverFallsBackToPlaintext(t *testing.T) {
 	addr, after, bindSeen := fakeStartTLSRefuser(t)
 	h, p := hostPort(t, addr)
 	report, got := collect()
-	_, err := NetDialer{}.Dial(context.Background(), Endpoint{Host: "dc.example.test", Addr: h, Port: p, Transport: TransportStartTLS, Timeout: 2 * time.Second},
+	_, err := NetDialer{}.Dial(context.Background(), withAddr(Endpoint{Host: "dc.example.test", Port: p, Transport: TransportStartTLS, Timeout: 2 * time.Second}, h),
 		Auth{Kind: AuthSimple, Username: "u", Password: secret.FromString("hunter2")}, report)
 	if code(err) != "ldap.tls.starttls_failed" {
 		t.Fatalf("err = %v", err)
@@ -262,7 +263,7 @@ func TestContextCancelStopsDial(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := NetDialer{}.Dial(ctx, Endpoint{Host: "dc.example.test", Addr: h, Port: p, Transport: TransportLDAPS, TLS: TLSOptions{SkipVerify: true}, Timeout: 30 * time.Second}, Auth{Kind: AuthAnonymous}, nil)
+		_, err := NetDialer{}.Dial(ctx, withAddr(Endpoint{Host: "dc.example.test", Port: p, Transport: TransportLDAPS, TLS: TLSOptions{SkipVerify: true}, Timeout: 30 * time.Second}, h), Auth{Kind: AuthAnonymous}, nil)
 		done <- err
 	}()
 	time.Sleep(200 * time.Millisecond)

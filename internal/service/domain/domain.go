@@ -433,25 +433,9 @@ func toInput(d store.Domain) Input {
 		TLSSkipVerify: d.TLSSkipVerify, AllowPlaintextBind: d.AllowPlaintextBind, ReadOnly: d.ReadOnly, TimeoutSec: d.TimeoutSec}
 }
 
-func defaultPort(transport string, gc bool) int {
-	switch {
-	case transport == TransportLDAPS && gc:
-		return 3269
-	case transport == TransportLDAPS:
-		return 636
-	case gc:
-		return 3268
-	}
-	return 389
-}
-
 func toInfo(d store.Domain) Info {
 	in := toInput(d)
-	port := d.Port
-	if port == 0 {
-		port = defaultPort(d.Transport, d.UseGC)
-	}
-	return Info{ID: d.ID, Name: in.Name, DNSName: in.DNSName, BaseDN: in.BaseDN, NetBIOSName: in.NetBIOSName, Servers: in.Servers, Port: d.Port, EffectivePort: port,
+	return Info{ID: d.ID, Name: in.Name, DNSName: in.DNSName, BaseDN: in.BaseDN, NetBIOSName: in.NetBIOSName, Servers: in.Servers, Port: d.Port, EffectivePort: d.EffectivePort(),
 		Transport: in.Transport, UseGC: in.UseGC, AuthType: in.AuthType, CredentialID: in.CredentialID, Realm: in.Realm, KDCs: in.KDCs, TLSCAPEM: in.TLSCAPEM,
 		TLSSkipVerify: in.TLSSkipVerify, AllowPlaintextBind: in.AllowPlaintextBind, ReadOnly: in.ReadOnly, TimeoutSec: in.TimeoutSec,
 		TLSPins:        pinInfos(d.TLSPins, time.Now()),
@@ -564,46 +548,46 @@ func (s *Service) Discover(ctx context.Context, actor access.Actor, in Input, si
 	return s.TestDraft(ctx, actor, in, sink)
 }
 
-type authPlan struct {
-	auth ldapx.Auth
-	zero func()
-}
-
-// buildAuth 解析凭据。口令只存在于返回的 Auth 里，调用方用毕须调用 zero。
-func (s *Service) buildAuth(ctx context.Context, in Input) (authPlan, error) {
+// buildAuth 解析凭据。口令只存在于返回的 Auth 里，返回的 zero 清零口令，调用方用毕须调用。kdcs 是 Guard 放行的 KDC（AuthorizeDomainDial 的结果）：
+// Kerberos 只用它们，不再读取 Input 里的 KDC 字符串。不用结构体承载 Auth：服务层结构字段不得间接持有 dialaddr.Addr（计划 §3.5.4 (f)）。
+func (s *Service) buildAuth(ctx context.Context, in Input, kdcs []access.DialTarget) (ldapx.Auth, func(), error) {
 	if in.CredentialID == "" {
-		return authPlan{auth: ldapx.Auth{Kind: ldapx.AuthAnonymous}, zero: func() {}}, nil
+		return ldapx.Auth{Kind: ldapx.AuthAnonymous}, func() {}, nil
 	}
 	r, err := s.creds.Resolve(ctx, in.CredentialID)
 	if err != nil {
-		return authPlan{}, err
+		return ldapx.Auth{}, func() {}, err
 	}
 	zero := func() { r.Secret.Zero() }
 	a := ldapx.Auth{Kind: ldapx.AuthSimple, Username: r.Info.Username, Password: r.Secret}
 	if in.AuthType == AuthKerberos {
-		realm := in.Realm
 		user := r.Info.Username
 		if i := strings.IndexByte(user, '@'); i > 0 {
-			if realm == "" {
-				realm = user[i+1:]
-			}
 			user = user[:i]
 		}
-		a = ldapx.Auth{Kind: ldapx.AuthKerberos, Username: user, Password: r.Secret, Realm: strings.ToUpper(realm), KDCs: in.KDCs}
+		kdc, kerr := kerbKDCs(kdcs)
+		if kerr != nil {
+			zero() // 出错时调用方不会调用返回的 zero，口令在这里清零
+			return ldapx.Auth{}, func() {}, kerr
+		}
+		// realm 与判定时（dialSnapshotFor）共用 access.KerberosRealm，SRV 发现的 realm 与登录用的 realm 一致
+		a = ldapx.Auth{Kind: ldapx.AuthKerberos, Username: user, Password: r.Secret,
+			Realm: strings.ToUpper(access.KerberosRealm(in.Realm, r.Info.Username)), KDCs: kdc}
 	}
-	return authPlan{auth: a, zero: zero}, nil
+	return a, zero, nil
 }
 
-// endpoint 构造拨号目标。pins 是已保存的固定公钥：只取与 sv.Host 对应的那些——pin 跟主机走，
-// 636、GC 3269 与 389/3268 上的 StartTLS 共用同一组（明文连接没有握手，pin 不适用）。
-func endpoint(in Input, sv Server, pins []store.TLSPin) ldapx.Endpoint {
-	port := in.Port
-	if port == 0 {
-		port = defaultPort(in.Transport, in.UseGC)
-	}
-	return ldapx.Endpoint{Host: sv.Host, Addr: sv.Addr, Port: port, Transport: ldapx.Transport(in.Transport),
-		TLS:     ldapx.TLSOptions{CAPEM: in.TLSCAPEM, SkipVerify: in.TLSSkipVerify, Pins: pinsFor(pins, sv.Host), Observer: &certpin.Observer{}},
+// endpoint 构造拨号目标。t 是 Guard 放行的目标：Name 用于 TLS 校验、SPN 与 pin 键，拨号只用 t.Addrs 的第一个地址。
+// pins 是已保存的固定公钥：只取与 t.Name 对应的那些——pin 跟主机走，636、GC 3269 与 389/3268 上的 StartTLS 共用同一组
+// （明文连接没有握手，pin 不适用）。
+func endpoint(in Input, t access.DialTarget, pins []store.TLSPin) ldapx.Endpoint {
+	ep := ldapx.Endpoint{Host: t.Name, Port: t.Port, Transport: ldapx.Transport(in.Transport),
+		TLS:     ldapx.TLSOptions{CAPEM: in.TLSCAPEM, SkipVerify: in.TLSSkipVerify, Pins: pinsFor(pins, t.Name), Observer: &certpin.Observer{}},
 		Timeout: time.Duration(in.TimeoutSec) * time.Second, AllowPlaintextBind: in.AllowPlaintextBind}
+	if len(t.Addrs) > 0 {
+		ep.Addr = t.Addrs[0]
+	} // 没有放行地址时 Addr 为零值：ldapx 拨号直接失败，不发任何包（fail closed）
+	return ep
 }
 
 func stageOf(server string, r diag.StageResult) Stage {
@@ -638,6 +622,11 @@ func connectRequest(actor access.Actor, action, domainID string, in Input, pins 
 		TargetHost: in.Servers[0].Host, Plaintext: plaintext, PlaintextAllowed: in.AllowPlaintextBind,
 		Detail: map[string]any{"name": in.Name, "transport": in.Transport, "auth_type": in.AuthType, "servers": hostsOf(in.Servers),
 			"tls_skip_verify": in.TLSSkipVerify, "plaintext_bind": plaintext}}
+	if domainID == "" {
+		// 未保存的草稿：拨号的名字与端口由 Guard 从这份声明里固定（§3.3）；已保存的域一律读存储。
+		draft := fromInput(in)
+		req.DialDraft = &draft
+	}
 	if plaintext {
 		req.Risks = []string{"在明文 LDAP 连接上发送凭据（口令明文传输；Kerberos 在此只保护口令，不保护会话内容）"}
 		req.RisksEN = []string{"Send credentials over a plaintext LDAP connection (the password travels in clear text; with Kerberos only the password is protected, not the session)"}
@@ -685,18 +674,22 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 		}
 		return res, err
 	}
-	plan, err := s.buildAuth(ctx, in)
+	targets, kdcs, err := s.guard.AuthorizeDomainDial(ctx, gr)
+	if err != nil {
+		return res, err
+	}
+	auth, zero, err := s.buildAuth(ctx, in, kdcs)
 	if err != nil {
 		return res, withAuditGap(err, gr.Done(ctx, err, nil), access.ActDomainTest)
 	}
-	defer plan.zero()
+	defer zero()
 
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var lastErr, pinErr error
 	var refresh *pinRefresh
-	for _, sv := range in.Servers {
-		server := sv.Host
+	for _, t := range targets {
+		server := t.Name
 		report := func(r diag.StageResult) {
 			st := stageOf(server, r)
 			res.Stages = append(res.Stages, st)
@@ -706,15 +699,25 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 				}
 			}
 		}
-		ep := endpoint(in, sv, pins)
-		conn, derr := s.dialer.Dial(cctx, ep, plan.auth, report)
+		if t.Err != nil {
+			// 名字解析失败：报告 DNS 阶段并继续试其它服务器（与拨号失败同样处理）。
+			de := dnsDiag(t.Err)
+			report(diag.Fail(diag.StageDNS, 0, de))
+			lastErr = de
+			if cctx.Err() != nil {
+				break
+			}
+			continue
+		}
+		ep := endpoint(in, t, pins)
+		conn, derr := s.dialer.Dial(cctx, ep, auth, report)
 		if derr != nil {
 			lastErr = derr
 			if de, ok := diag.As(derr); ok && de.Code == ldapx.CodePinMismatch && pinErr == nil {
 				// 其它服务器可能还能连上，但 pin 不符是安全信号：保留第一次，最终没连上时以它为准，并给出并排对照。
 				pinErr = derr
 				if peer, ok := ep.TLS.Observer.Peer(); ok {
-					res.PinMismatch = &PinMismatch{Host: sv.Host, Pinned: pinInfos(pinsOfHost(pins, sv.Host), time.Now()), Peer: certView(peer)}
+					res.PinMismatch = &PinMismatch{Host: t.Name, Pinned: pinInfos(pinsOfHost(pins, t.Name), time.Now()), Peer: certView(peer)}
 				}
 			}
 			if cctx.Err() != nil {
@@ -734,7 +737,7 @@ func (s *Service) probe(ctx context.Context, actor access.Actor, domainID string
 		res.Discovery = toDiscovery(disc)
 		lastErr, pinErr, res.PinMismatch = nil, nil, nil
 		if peer, ok := ep.TLS.Observer.Peer(); ok && domainID != "" {
-			refresh = refreshFor(pinsOfHost(pins, sv.Host), sv.Host, peer)
+			refresh = refreshFor(pinsOfHost(pins, t.Name), t.Name, peer)
 		}
 		break
 	}

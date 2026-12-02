@@ -43,6 +43,12 @@ type ActionSpec struct {
 	MinRisk              Risk
 	// AuditAllowed：允许时是否写审计。纯读取（列表/查询）为 false 以免淹没审计；拒绝一律写审计。
 	AuditAllowed bool
+	// Dial 表示该动作由 Guard 放行目录拨号：地址与名字只能经 Grant 的 AuthorizeDomainDial 取得（§3.3）。
+	// 只有目录连接与域测试设置它；业务代码不得自行解析主机名或拨号。
+	Dial bool
+	// Remote 表示该动作是对资产的远程操作：Guard 必须先确认资产已授权（§3.2）。逐动作显式声明，不按动作名推断。
+	// Phase 1 的 PR-A1 里没有动作设置它；AuthorizeDomainDial 据此拒绝远程授权，PR-A2 起由远程动作设置。
+	Remote bool
 }
 
 // Phase 1 的动作（后续 Phase 在各自的 issue 里注册新动作）。
@@ -160,7 +166,7 @@ func DefaultActions() map[string]ActionSpec {
 		ActDomainCreate:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDomainUpdate:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDomainDelete:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActDomainTest:          {MinRisk: RiskLow, AuditAllowed: true}, // 连接测试：拨号但不改目标，记审计
+		ActDomainTest:          {MinRisk: RiskLow, AuditAllowed: true, Dial: true}, // 连接测试：拨号但不改目标，记审计
 		ActDomainTLSPin:        {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActDomainTLSPinRefresh: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		// SSH 远程（#28）：连接不改目标；主机密钥的固定/替换/移除是高风险；exec/shell 按写类、改变目标环境处理。
@@ -187,7 +193,7 @@ func DefaultActions() map[string]ActionSpec {
 		ActEnableStartReadOnly:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDisableStartReadOnly:    {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskHigh, AuditAllowed: true},
 		// 目录读取：只读，不受只读模式约束，不改目标环境。
-		ActDirectoryConnect:       {MinRisk: RiskLow, AuditAllowed: true},
+		ActDirectoryConnect:       {MinRisk: RiskLow, AuditAllowed: true, Dial: true},
 		ActDirectoryRead:          {MinRisk: RiskLow},
 		ActDirectoryReadSensitive: {MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryReadSecret:    {MinRisk: RiskHigh, AuditAllowed: true},

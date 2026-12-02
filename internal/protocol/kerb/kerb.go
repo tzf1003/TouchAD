@@ -1,32 +1,39 @@
 // Package kerb 用 gokrb5 以口令向 KDC 取 TGT，并把失败翻译成可读诊断。
 //
-// 配置全部在内存里生成，不读也不写 krb5.conf 或凭据缓存；KDC 优先用显式指定，否则按 SRV 记录发现。
+// 配置全部在内存里生成，不读也不写 krb5.conf 或凭据缓存。KDC 只接受已放行的地址（dialaddr.Addr）；
+// 名字解析与 SRV 发现只在 access.Guard 里完成，本包不做任何 DNS。
 // Initiator（gss.go）是我们自己的 SASL/GSSAPI 发起方：带 mutual-required 与 TLS channel binding，并校验 AP-REP；上层只允许 Kerberos 走 LDAPS/StartTLS（ARCHITECTURE.md §6.2）。
 package kerb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jcmturner/gokrb5/v8/client"
 	"github.com/jcmturner/gokrb5/v8/config"
 
+	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
-	"github.com/tzf1003/touchad/internal/protocol/netprobe"
 	"github.com/tzf1003/touchad/internal/secret"
 )
+
+// KDC 是一台已放行的 KDC 地址。Port 为 0 时用 Kerberos 默认端口 88。
+type KDC struct {
+	Addr dialaddr.Addr
+	Port int
+}
 
 // Config 是一次登录所需的全部信息。
 type Config struct {
 	Realm    string // 大写区域名，如 CORP.EXAMPLE.COM
 	Username string // 不带域前缀的主体名（sAMAccountName 或 UPN 的用户部分）
 	Password secret.Bytes
-	KDCs     []string // 显式 KDC，"host" 或 "host:port"；为空则按 SRV 发现
-	Resolver netprobe.Resolver
+	KDCs     []KDC // 已放行的 KDC；为空则登录失败，不做 SRV 发现
 	Timeout  time.Duration
 }
 
@@ -50,7 +57,7 @@ func Login(ctx context.Context, cfg Config, report diag.Reporter) (*Session, err
 		report.Report(diag.Fail(diag.StageKerberos, time.Since(start), e))
 		return nil, e
 	}
-	realm := strings.ToUpper(strings.TrimSpace(cfg.Realm))
+	realm := strings.TrimSpace(cfg.Realm)
 	if realm == "" {
 		return fail(diag.New(diag.StageKerberos, "ldap.kerberos.no_realm", "未配置 Kerberos 区域（Realm）",
 			"在域设置里填写大写的区域名，通常就是 DNS 域名的大写形式", false, nil))
@@ -59,17 +66,29 @@ func Login(ctx context.Context, cfg Config, report diag.Reporter) (*Session, err
 		return fail(diag.New(diag.StageKerberos, "ldap.kerberos.no_credential", "Kerberos 需要用户名和口令",
 			"为该域选择一个口令凭据", false, nil))
 	}
-	res := cfg.Resolver
-	if res == nil {
-		res = net.DefaultResolver
+	if len(cfg.KDCs) == 0 {
+		return fail(diag.New(diag.StageKerberos, "ldap.kerberos.kdc_not_found", "没有可用的 KDC",
+			"在域设置里填写 KDC 地址（通常就是域控）；KDC 只从已保存的域配置里解析", false, nil))
 	}
-	kdcs, err := discoverKDCs(ctx, res, realm, cfg.KDCs)
-	if err != nil {
-		return fail(err)
+	for _, k := range cfg.KDCs {
+		if !k.Addr.Valid() {
+			return fail(diag.New(diag.StageKerberos, diag.CodeAddrUnauthorized, "没有已授权的 KDC 地址",
+				"KDC 必须来自已保存的域配置并经过授权检查", false, nil))
+		}
 	}
-	conf, cerr := config.NewFromString(krb5Conf(realm, kdcs))
+	// Krb5Conf 先校验原始区域名再大写（见其注释）。
+	text, kerr := Krb5Conf(realm, cfg.KDCs)
+	if kerr != nil {
+		return fail(diag.New(diag.StageKerberos, "ldap.kerberos.config", "生成 Kerberos 配置失败", "检查区域名与 KDC 地址格式", false, kerr))
+	}
+	conf, cerr := config.NewFromString(text)
 	if cerr != nil {
 		return fail(diag.New(diag.StageKerberos, "ldap.kerberos.config", "生成 Kerberos 配置失败", "检查区域名与 KDC 地址格式", false, cerr))
+	}
+	realm = strings.ToUpper(realm)
+	kdcs := make([]string, 0, len(cfg.KDCs))
+	for _, k := range cfg.KDCs {
+		kdcs = append(kdcs, hostPort(k))
 	}
 
 	cl := client.NewWithPassword(cfg.Username, realm, string(cfg.Password.Reveal()), conf, client.DisablePAFXFAST(true))
@@ -90,42 +109,55 @@ func Login(ctx context.Context, cfg Config, report diag.Reporter) (*Session, err
 	return &Session{Client: cl, KDC: kdcs[0]}, nil
 }
 
-// discoverKDCs 返回 KDC 列表：显式指定优先，否则查 _kerberos._tcp.<realm> SRV。
-func discoverKDCs(ctx context.Context, r netprobe.Resolver, realm string, explicit []string) ([]string, *diag.Error) {
-	var out []string
-	for _, k := range explicit {
-		if k = strings.TrimSpace(k); k != "" {
-			out = append(out, k)
-		}
+// hostPort 返回 KDC 的 "IP:端口"（IPv6 带方括号）；端口为 0 时用 88。
+func hostPort(k KDC) string {
+	port := k.Port
+	if port == 0 {
+		port = 88
 	}
-	if len(out) > 0 {
-		return out, nil
-	}
-	_, srvs, err := r.LookupSRV(ctx, "kerberos", "tcp", strings.ToLower(realm))
-	if err != nil || len(srvs) == 0 {
-		return nil, diag.New(diag.StageKerberos, "ldap.kerberos.kdc_not_found", "找不到 "+realm+" 的 KDC",
-			"在域设置里手工填写 KDC 地址，或检查本机 DNS 是否能解析 _kerberos._tcp."+strings.ToLower(realm), false, err)
-	}
-	sort.SliceStable(srvs, func(i, j int) bool { return srvs[i].Priority < srvs[j].Priority })
-	for _, s := range srvs {
-		out = append(out, net.JoinHostPort(strings.TrimSuffix(s.Target, "."), fmt.Sprint(s.Port)))
-	}
-	return out, nil
+	return net.JoinHostPort(k.Addr.String(), strconv.Itoa(port))
 }
 
-// krb5Conf 生成内存中的 krb5.conf。udp_preference_limit=1 强制走 TCP，避免大票据在 UDP 上分片失败。
-func krb5Conf(realm string, kdcs []string) string {
+// ValidRealm 检查去掉首尾空白后的区域名：非空，只含 ASCII 可见字符，且不含 krb5.conf 的语法字符 = { } # ;（防止配置注入）。
+// 必须对原始输入调用，不能先大写：ı(U+0131)、ſ(U+017F) 大写后会变成 ASCII 的 I、S。
+func ValidRealm(realm string) error {
+	realm = strings.TrimSpace(realm)
+	if realm == "" {
+		return errors.New("kerb: 区域名为空")
+	}
+	for _, r := range realm {
+		if r <= ' ' || r >= 0x7f || strings.ContainsRune("={}#;", r) {
+			return fmt.Errorf("kerb: 区域名含非法字符 %q", r)
+		}
+	}
+	return nil
+}
+
+// Krb5Conf 生成内存中的 krb5.conf（winrm 的 Kerberos 也复用它）。区域名先校验再大写（大写化写在 ValidRealm 之后）。
+// dns_lookup_kdc 与 dns_lookup_realm 都关闭：KDC 只能是这里给出的 IP 字面量，本包不做任何 DNS。
+// udp_preference_limit=1 强制走 TCP，避免大票据在 UDP 上分片失败。
+func Krb5Conf(realm string, kdcs []KDC) (string, error) {
+	if err := ValidRealm(realm); err != nil {
+		return "", err
+	}
+	realm = strings.ToUpper(strings.TrimSpace(realm))
+	if len(kdcs) == 0 {
+		return "", errors.New("kerb: 没有 KDC")
+	}
 	var b strings.Builder
 	b.WriteString("[libdefaults]\n  default_realm = " + realm + "\n  dns_lookup_kdc = false\n  dns_lookup_realm = false\n  udp_preference_limit = 1\n  forwardable = true\n  rdns = false\n")
 	b.WriteString("[realms]\n  " + realm + " = {\n")
 	for _, k := range kdcs {
-		if !strings.Contains(k, ":") {
-			k += ":88"
+		if !k.Addr.Valid() {
+			return "", errors.New("kerb: KDC 地址未经授权")
 		}
-		b.WriteString("    kdc = " + k + "\n")
+		if k.Port < 0 || k.Port > 65535 {
+			return "", fmt.Errorf("kerb: KDC 端口越界 %d", k.Port)
+		}
+		b.WriteString("    kdc = " + hostPort(k) + "\n")
 	}
 	b.WriteString("  }\n")
-	return b.String()
+	return b.String(), nil
 }
 
 // Classify 把 gokrb5 的错误翻译成诊断。

@@ -3,22 +3,14 @@ package kerb
 import (
 	"context"
 	"errors"
-	"net"
+	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/tzf1003/touchad/internal/dialaddr"
+	"github.com/tzf1003/touchad/internal/protocol/diag"
+	"github.com/tzf1003/touchad/internal/secret"
 )
-
-type fakeResolver struct{ srvs []*net.SRV }
-
-func (f fakeResolver) LookupHost(context.Context, string) ([]string, error) {
-	return nil, errors.New("unused")
-}
-func (f fakeResolver) LookupSRV(_ context.Context, svc, proto, name string) (string, []*net.SRV, error) {
-	if svc != "kerberos" || proto != "tcp" || name != "corp.example.test" {
-		return "", nil, errors.New("no such record")
-	}
-	return "", f.srvs, nil
-}
 
 func TestClassify(t *testing.T) {
 	cases := map[string]string{
@@ -39,26 +31,79 @@ func TestClassify(t *testing.T) {
 	}
 }
 
-func TestDiscoverKDCsExplicitWinsAndSRVSorted(t *testing.T) {
-	got, derr := discoverKDCs(context.Background(), fakeResolver{}, "CORP.EXAMPLE.TEST", []string{" 10.0.0.1:88 ", ""})
-	if derr != nil || len(got) != 1 || got[0] != "10.0.0.1:88" {
-		t.Fatalf("显式 KDC：%v %v", got, derr)
+// KDC 只能是已放行的 IP 字面量；默认端口 88；关闭 DNS 发现；强制 TCP。
+func TestKrb5ConfUsesOnlyAuthorizedAddressesAndDisablesDNS(t *testing.T) {
+	kdcs := []KDC{
+		{Addr: authorized(t, "10.0.0.1")},
+		{Addr: authorized(t, "10.0.0.2"), Port: 8888},
+		{Addr: authorized(t, "2001:db8::1")},
 	}
-	r := fakeResolver{srvs: []*net.SRV{{Target: "b.corp.example.test.", Port: 88, Priority: 20}, {Target: "a.corp.example.test.", Port: 88, Priority: 10}}}
-	got, derr = discoverKDCs(context.Background(), r, "CORP.EXAMPLE.TEST", nil)
-	if derr != nil || len(got) != 2 || got[0] != "a.corp.example.test:88" {
-		t.Fatalf("SRV 排序：%v %v", got, derr)
+	c, err := Krb5Conf("CORP.EXAMPLE.TEST", kdcs)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, derr = discoverKDCs(context.Background(), fakeResolver{}, "OTHER.TEST", nil); derr == nil || derr.Code != "ldap.kerberos.kdc_not_found" {
-		t.Fatalf("没有 KDC 应报 kdc_not_found：%v", derr)
-	}
-}
-
-func TestKrb5ConfForcesTCPAndDefaultsPort(t *testing.T) {
-	c := krb5Conf("CORP.EXAMPLE.TEST", []string{"10.0.0.1", "10.0.0.2:8888"})
-	for _, want := range []string{"udp_preference_limit = 1", "default_realm = CORP.EXAMPLE.TEST", "kdc = 10.0.0.1:88", "kdc = 10.0.0.2:8888", "dns_lookup_kdc = false"} {
+	for _, want := range []string{
+		"udp_preference_limit = 1", "default_realm = CORP.EXAMPLE.TEST",
+		"dns_lookup_kdc = false", "dns_lookup_realm = false",
+		"kdc = 10.0.0.1:88", "kdc = 10.0.0.2:8888", "kdc = [2001:db8::1]:88",
+	} {
 		if !strings.Contains(c, want) {
 			t.Errorf("krb5.conf 缺少 %q：\n%s", want, c)
 		}
 	}
+}
+
+func TestKrb5ConfRejectsUnauthorizedAndUnsafeInput(t *testing.T) {
+	ok := []KDC{{Addr: authorized(t, "10.0.0.1")}}
+	cases := map[string]struct {
+		realm string
+		kdcs  []KDC
+	}{
+		"空 KDC 列表":    {"CORP.EXAMPLE.TEST", nil},
+		"零地址（未授权）":    {"CORP.EXAMPLE.TEST", []KDC{{}}},
+		"端口越界":        {"CORP.EXAMPLE.TEST", []KDC{{Addr: authorized(t, "10.0.0.1"), Port: 70000}}},
+		"区域名含换行注入":    {"CORP.EXAMPLE.TEST\n[evil]", ok},
+		"区域名含 = 语法字符": {"CORP=EVIL", ok},
+		"区域名为空":       {"", ok},
+	}
+	for name, c := range cases {
+		if _, err := Krb5Conf(c.realm, c.kdcs); err == nil {
+			t.Errorf("%s：应拒绝", name)
+		}
+	}
+}
+
+// 没有已放行的 KDC 时登录必须失败，且不做任何 SRV 或其它解析（本包已没有解析器）。
+func TestLoginWithoutAuthorizedKDCFails(t *testing.T) {
+	cfg := Config{Realm: "CORP.EXAMPLE.TEST", Username: "svc", Password: secret.FromString("x")}
+	if _, err := Login(context.Background(), cfg, nil); err == nil || codeOf(err) != "ldap.kerberos.kdc_not_found" {
+		t.Fatalf("空 KDC 应报 ldap.kerberos.kdc_not_found，实际 %v", err)
+	}
+	cfg.KDCs = []KDC{{}}
+	if _, err := Login(context.Background(), cfg, nil); err == nil || codeOf(err) != "net.addr.unauthorized" {
+		t.Fatalf("零地址 KDC 应报 net.addr.unauthorized，实际 %v", err)
+	}
+}
+
+func TestValidRealm(t *testing.T) {
+	if err := ValidRealm("CORP.EXAMPLE.TEST"); err != nil {
+		t.Fatalf("合法区域名被拒绝：%v", err)
+	}
+	for _, bad := range []string{"", "A B", "A{B", "A#B", "A;B", "A=B", "中文"} {
+		if ValidRealm(bad) == nil {
+			t.Errorf("%q 应被拒绝", bad)
+		}
+	}
+}
+
+func authorized(t *testing.T, s string) dialaddr.Addr {
+	t.Helper()
+	return dialaddr.Authorized(netip.MustParseAddr(s))
+}
+
+func codeOf(err error) string {
+	if e, ok := diag.As(err); ok {
+		return e.Code
+	}
+	return ""
 }

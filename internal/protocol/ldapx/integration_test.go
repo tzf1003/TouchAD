@@ -80,7 +80,7 @@ func simpleAuth(user string) Auth {
 }
 
 func krbAuth(user string, d labDC) Auth {
-	return Auth{Kind: AuthKerberos, Username: user, Password: secret.FromString(labPass), Realm: labRealm, KDCs: []string{d.addr(d.kdc)}}
+	return Auth{Kind: AuthKerberos, Username: user, Password: secret.FromString(labPass), Realm: labRealm, KDCs: kdcsOf(d.addr(d.kdc))}
 }
 
 func dial(t *testing.T, ep Endpoint, a Auth) (Conn, []diag.StageResult, error) {
@@ -98,7 +98,7 @@ func dial(t *testing.T, ep Endpoint, a Auth) (Conn, []diag.StageResult, error) {
 func TestLabAnonymousRootDSE(t *testing.T) {
 	d := strictDC
 	requireLab(t, d)
-	c, stages, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldap), Transport: TransportLDAP}, Auth{Kind: AuthAnonymous})
+	c, stages, err := dial(t, withAddr(Endpoint{Host: labHost, Transport: TransportLDAP}, d.addr(d.ldap)), Auth{Kind: AuthAnonymous})
 	if err != nil {
 		t.Fatalf("匿名读取 RootDSE 失败：%v", err)
 	}
@@ -121,7 +121,7 @@ func TestLabLDAPSSimpleBindAndSearch(t *testing.T) {
 	d := strictDC
 	requireLab(t, d)
 	ca := labCA(t, d)
-	c, stages, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, simpleAuth("alice"))
+	c, stages, err := dial(t, withAddr(Endpoint{Host: labHost, Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldaps)), simpleAuth("alice"))
 	if err != nil {
 		t.Fatalf("LDAPS 简单绑定失败：%v（阶段 %+v）", err, stages)
 	}
@@ -156,7 +156,7 @@ func TestLabStartTLS(t *testing.T) {
 	d := strictDC
 	requireLab(t, d)
 	ca := labCA(t, d)
-	c, _, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldap), Port: d.ldap, Transport: TransportStartTLS, TLS: TLSOptions{CAPEM: ca}}, simpleAuth("bob"))
+	c, _, err := dial(t, withAddr(Endpoint{Host: labHost, Port: d.ldap, Transport: TransportStartTLS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldap)), simpleAuth("bob"))
 	if err != nil {
 		t.Fatalf("StartTLS 失败：%v", err)
 	}
@@ -171,17 +171,17 @@ func TestLabTLSDiagnostics(t *testing.T) {
 	ca := labCA(t, d)
 
 	// 不信任靶场 CA → 证书链未知
-	_, _, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS}, simpleAuth("alice"))
+	_, _, err := dial(t, withAddr(Endpoint{Host: labHost, Port: d.ldaps, Transport: TransportLDAPS}, d.addr(d.ldaps)), simpleAuth("alice"))
 	if got := code(err); got != "ldap.tls.unknown_authority" {
 		t.Errorf("未信任 CA：期望 ldap.tls.unknown_authority，得到 %s", got)
 	}
 	// 信任 CA 但主机名不符 → 主机名不匹配
-	_, _, err = dial(t, Endpoint{Host: "wrong.example.test", Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, simpleAuth("alice"))
+	_, _, err = dial(t, withAddr(Endpoint{Host: "wrong.example.test", Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldaps)), simpleAuth("alice"))
 	if got := code(err); got != "ldap.tls.hostname_mismatch" {
 		t.Errorf("主机名不符：期望 ldap.tls.hostname_mismatch，得到 %s", got)
 	}
 	// 跳过校验可连上（高风险开关，Guard 与确认框在服务层）
-	if _, _, err = dial(t, Endpoint{Host: "wrong.example.test", Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{SkipVerify: true}}, simpleAuth("alice")); err != nil {
+	if _, _, err = dial(t, withAddr(Endpoint{Host: "wrong.example.test", Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{SkipVerify: true}}, d.addr(d.ldaps)), simpleAuth("alice")); err != nil {
 		t.Errorf("SkipVerify 应能连上：%v", err)
 	}
 }
@@ -190,7 +190,7 @@ func TestLabBindFailures(t *testing.T) {
 	d := strictDC
 	requireLab(t, d)
 	ca := labCA(t, d)
-	ep := Endpoint{Host: labHost, Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}
+	ep := withAddr(Endpoint{Host: labHost, Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldaps))
 
 	bad := simpleAuth("alice")
 	bad.Password = secret.FromString("wrong-password")
@@ -207,7 +207,7 @@ func TestLabBindFailures(t *testing.T) {
 func TestLabStrictDCRejectsPlaintextSimpleBind(t *testing.T) {
 	d := strictDC
 	requireLab(t, d)
-	_, _, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldap), Transport: TransportLDAP, AllowPlaintextBind: true}, simpleAuth("alice"))
+	_, _, err := dial(t, withAddr(Endpoint{Host: labHost, Transport: TransportLDAP, AllowPlaintextBind: true}, d.addr(d.ldap)), simpleAuth("alice"))
 	if got := code(err); got != "ldap.bind.strong_auth_required" {
 		t.Fatalf("严格 DC 明文简单绑定：期望 ldap.bind.strong_auth_required，得到 %s", got)
 	}
@@ -219,7 +219,7 @@ func TestLabLenientDCPlaintextSimpleBindRejectedClientSide(t *testing.T) {
 	requireLab(t, d)
 	proxy := newCountingProxy(t, d.addr(d.ldap))
 
-	_, _, err := dial(t, Endpoint{Host: labHost, Addr: proxy.Addr(), Transport: TransportLDAP}, simpleAuth("alice"))
+	_, _, err := dial(t, withAddr(Endpoint{Host: labHost, Transport: TransportLDAP}, proxy.Addr()), simpleAuth("alice"))
 	if got := code(err); got != "ldap.bind.plaintext_refused" {
 		t.Fatalf("期望 ldap.bind.plaintext_refused，得到 %s", got)
 	}
@@ -233,7 +233,7 @@ func TestLabLenientDCPlaintextSimpleBindRejectedClientSide(t *testing.T) {
 
 	// 对照：显式开启「允许明文绑定」后，宽松 DC 会接受，代理能看到 BindRequest——证明上面的 0 不是代理坏了。
 	proxy2 := newCountingProxy(t, d.addr(d.ldap))
-	if _, _, err := dial(t, Endpoint{Host: labHost, Addr: proxy2.Addr(), Transport: TransportLDAP, AllowPlaintextBind: true}, simpleAuth("alice")); err != nil {
+	if _, _, err := dial(t, withAddr(Endpoint{Host: labHost, Transport: TransportLDAP, AllowPlaintextBind: true}, proxy2.Addr()), simpleAuth("alice")); err != nil {
 		t.Fatalf("宽松 DC 在允许明文绑定时应接受：%v", err)
 	}
 	if proxy2.binds.Load() == 0 {
@@ -246,7 +246,7 @@ func TestLabStartTLSFailureNeverBinds(t *testing.T) {
 	d := lenientDC
 	requireLab(t, d)
 	proxy := newCountingProxy(t, d.addr(d.ldap))
-	_, _, err := dial(t, Endpoint{Host: labHost, Addr: proxy.Addr(), Transport: TransportStartTLS}, simpleAuth("alice"))
+	_, _, err := dial(t, withAddr(Endpoint{Host: labHost, Transport: TransportStartTLS}, proxy.Addr()), simpleAuth("alice"))
 	if code(err) != "ldap.tls.unknown_authority" {
 		t.Fatalf("得到 %s", code(err))
 	}
@@ -263,8 +263,8 @@ func TestLabKerberosOverTLS(t *testing.T) {
 		name string
 		ep   Endpoint
 	}{
-		{"ldaps", Endpoint{Host: labHost, Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}},
-		{"starttls", Endpoint{Host: labHost, Addr: d.addr(d.ldap), Port: d.ldap, Transport: TransportStartTLS, TLS: TLSOptions{CAPEM: ca}}},
+		{"ldaps", withAddr(Endpoint{Host: labHost, Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldaps))},
+		{"starttls", withAddr(Endpoint{Host: labHost, Port: d.ldap, Transport: TransportStartTLS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldap))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, stages, err := dial(t, tc.ep, krbAuth("alice", d))
@@ -283,7 +283,7 @@ func TestLabKerberosDiagnostics(t *testing.T) {
 	d := strictDC
 	requireLab(t, d)
 	ca := labCA(t, d)
-	ep := Endpoint{Host: labHost, Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}
+	ep := withAddr(Endpoint{Host: labHost, Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldaps))
 
 	bad := krbAuth("alice", d)
 	bad.Password = secret.FromString("wrong-password")
@@ -300,7 +300,7 @@ func TestLabKerberosPlaintextRefusedByDefault(t *testing.T) {
 	d := lenientDC
 	requireLab(t, d)
 	proxy := newCountingProxy(t, d.addr(d.ldap))
-	_, _, err := dial(t, Endpoint{Host: labHost, Addr: proxy.Addr(), Transport: TransportLDAP}, krbAuth("alice", d))
+	_, _, err := dial(t, withAddr(Endpoint{Host: labHost, Transport: TransportLDAP}, proxy.Addr()), krbAuth("alice", d))
 	if code(err) != "ldap.bind.plaintext_refused" {
 		t.Fatalf("得到 %s", code(err))
 	}
@@ -318,8 +318,8 @@ func TestLabTLSWithIPHost(t *testing.T) {
 		name string
 		ep   Endpoint
 	}{
-		{"ldaps", Endpoint{Host: "127.0.0.1", Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}},
-		{"starttls", Endpoint{Host: "127.0.0.1", Addr: d.addr(d.ldap), Port: d.ldap, Transport: TransportStartTLS, TLS: TLSOptions{CAPEM: ca}}},
+		{"ldaps", withAddr(Endpoint{Host: "127.0.0.1", Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldaps))},
+		{"starttls", withAddr(Endpoint{Host: "127.0.0.1", Port: d.ldap, Transport: TransportStartTLS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldap))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, stages, err := dial(t, tc.ep, simpleAuth("alice"))
@@ -338,7 +338,7 @@ func TestLabKerberosUnknownSPN(t *testing.T) {
 	d := strictDC
 	requireLab(t, d)
 	ca := labCA(t, d)
-	ep := Endpoint{Host: "nosuch.lab.touchad.test", Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca, SkipVerify: true}}
+	ep := withAddr(Endpoint{Host: "nosuch.lab.touchad.test", Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca, SkipVerify: true}}, d.addr(d.ldaps))
 	_, stages, err := dial(t, ep, krbAuth("alice", d))
 	if got := code(err); got != "ldap.kerberos.service_principal_unknown" {
 		t.Fatalf("得到 %s（阶段 %+v）", got, stages)
@@ -360,8 +360,8 @@ func TestLabKerberosKDCUnreachable(t *testing.T) {
 	requireLab(t, d)
 	ca := labCA(t, d)
 	a := krbAuth("alice", d)
-	a.KDCs = []string{"127.0.0.1:1"}
-	_, _, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldaps), Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, a)
+	a.KDCs = kdcsOf("127.0.0.1:1")
+	_, _, err := dial(t, withAddr(Endpoint{Host: labHost, Port: d.ldaps, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldaps)), a)
 	if got := code(err); got != "ldap.kerberos.kdc_unreachable" {
 		t.Fatalf("得到 %s", got)
 	}
@@ -371,7 +371,7 @@ func TestLabKerberosKDCUnreachable(t *testing.T) {
 func TestLabKerberosPlaintextToStrictDC(t *testing.T) {
 	d := strictDC
 	requireLab(t, d)
-	_, _, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldap), Transport: TransportLDAP, AllowPlaintextBind: true}, krbAuth("alice", d))
+	_, _, err := dial(t, withAddr(Endpoint{Host: labHost, Transport: TransportLDAP, AllowPlaintextBind: true}, d.addr(d.ldap)), krbAuth("alice", d))
 	if err == nil {
 		t.Fatal("严格 DC 不应接受明文上的 GSSAPI 绑定")
 	}
@@ -390,8 +390,8 @@ func TestLabGlobalCatalog(t *testing.T) {
 		name string
 		ep   Endpoint
 	}{
-		{"ldaps-3269", Endpoint{Host: labHost, Addr: d.addr(d.gcs), Port: d.gcs, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}},
-		{"starttls-3268", Endpoint{Host: labHost, Addr: d.addr(d.gc), Port: d.gc, Transport: TransportStartTLS, TLS: TLSOptions{CAPEM: ca}}},
+		{"ldaps-3269", withAddr(Endpoint{Host: labHost, Port: d.gcs, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.gcs))},
+		{"starttls-3268", withAddr(Endpoint{Host: labHost, Port: d.gc, Transport: TransportStartTLS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.gc))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, stages, err := dial(t, tc.ep, simpleAuth("alice"))
@@ -412,7 +412,7 @@ func TestLabSDFlagsControl(t *testing.T) {
 	d := strictDC
 	requireLab(t, d)
 	ca := labCA(t, d)
-	c, _, err := dial(t, Endpoint{Host: labHost, Addr: d.addr(d.ldaps), Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}},
+	c, _, err := dial(t, withAddr(Endpoint{Host: labHost, Transport: TransportLDAPS, TLS: TLSOptions{CAPEM: ca}}, d.addr(d.ldaps)),
 		Auth{Kind: AuthSimple, Username: "Administrator@lab.touchad.test", Password: secret.FromString("TouchAD-Lab-Admin1!")})
 	if err != nil {
 		t.Fatal(err)

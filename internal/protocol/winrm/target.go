@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
+	"github.com/tzf1003/touchad/internal/protocol/kerb"
 	"github.com/tzf1003/touchad/internal/secret"
 )
 
@@ -46,8 +47,8 @@ type Target struct {
 	Username string // NTLM/Basic：本地账号 "user"、"HOST\\user" 或 "DOMAIN\\user"；Kerberos：sAMAccountName（不带域）
 	Password secret.Bytes
 
-	Realm string   // Kerberos：大写区域名
-	KDCs  []string // Kerberos：显式 KDC "host[:port]"（必填；spike 不做 SRV 发现，#27 复用 kerb 包的发现）
+	Realm string     // Kerberos：大写区域名
+	KDCs  []kerb.KDC // Kerberos：已放行的 KDC 地址（必填；由 access.Guard 从已保存的域配置解析，本包不做 DNS）
 
 	TLS TLSOptions
 
@@ -78,9 +79,9 @@ func (t Target) Validate() error {
 			return errors.New("winrm: kerberos needs realm and at least one KDC")
 		}
 		// 区域名/KDC 会被原样写进 krb5.conf：在这里（大写化之前）就校验，不等到建连接——
-		// 先转大写再校验会让 ı(U+0131)、ſ(U+017F) 这类字符悄悄变成 ASCII 的 I、S。
-		if err := validKrb5Values(t.Realm, t.KDCs); err != nil {
-			return err
+		// 先转大写再校验会让 ı(U+0131)、ſ(U+017F) 这类字符悄悄变成 ASCII 的 I、S。Krb5Conf 对原始值校验。
+		if _, err := kerb.Krb5Conf(t.Realm, t.KDCs); err != nil {
+			return fmt.Errorf("winrm: %w", err)
 		}
 		if !strings.Contains(strings.Trim(t.Host, "."), ".") {
 			return fmt.Errorf("winrm: kerberos needs a fully-qualified host name for the HTTP/%s SPN", t.Host)

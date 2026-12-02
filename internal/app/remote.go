@@ -25,8 +25,8 @@ func (remoteDialer) Dial(ctx context.Context, spec remotesvc.DialSpec, report di
 		t := winrm.Target{
 			Host: d.Host, Addr: d.Addr, Port: d.Port, HTTPS: d.HTTPS, Auth: winrm.Auth(d.Auth),
 			Username: winrmUsername(winrm.Auth(d.Auth), spec.Username), Password: spec.Secret,
-			Realm: spec.Realm, KDCs: d.KDCs,
-			TLS: winrm.TLSOptions{CAPEM: d.CAPEM, SkipVerify: d.SkipVerify, Pins: spec.Pins, Observer: &certpin.Observer{}},
+			Realm: spec.Realm, // KDC 不再读设备记录；在 access.Guard 放行的 KDC 接入前，Kerberos 连接会报「没有可用的 KDC」
+			TLS:   winrm.TLSOptions{CAPEM: d.CAPEM, SkipVerify: d.SkipVerify, Pins: spec.Pins, Observer: &certpin.Observer{}},
 		}
 		if err := winrm.Probe(ctx, t, report); err != nil {
 			return nil, err

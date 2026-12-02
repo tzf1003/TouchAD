@@ -274,7 +274,7 @@ func pinTarget(d store.Domain, host string) (Server, error) {
 	}
 	for _, sv := range d.Servers {
 		if sameHost(sv.Host, host) {
-			return Server{Host: sv.Host, Addr: sv.Addr}, nil
+			return Server{Host: sv.Host}, nil
 		}
 	}
 	return Server{}, errs.New(CodePinNoSuchHost, "该域没有这台服务器："+clip(host))
@@ -305,8 +305,23 @@ func (s *Service) PinCertificate(ctx context.Context, actor access.Actor, id, ho
 	if err != nil {
 		return Info{}, err
 	}
-	ep := endpoint(toInput(d), sv, nil) // 不带 pin：要看的是对端现在出示的证书，不是它是否命中旧 pin
-	info, ferr := s.dialer.FetchCert(ctx, ep)
+	targets, _, err := s.guard.AuthorizeDomainDial(ctx, fg)
+	if err != nil {
+		return Info{}, err
+	}
+	// 与 pinTarget 同源（同一份已保存服务器列表）；放行列表里找不到的服务器不拨号。
+	t, ok := findTarget(targets, sv.Host)
+	var info certpin.Info
+	var ferr error
+	switch {
+	case !ok:
+		ferr = unauthorizedTarget(sv.Host)
+	case t.Err != nil:
+		ferr = dnsDiag(t.Err)
+	default:
+		// 不带 pin：要看的是对端现在出示的证书，不是它是否命中旧 pin
+		info, ferr = s.dialer.FetchCert(ctx, endpoint(toInput(d), t, nil))
+	}
 	if err := withAuditGap(ferr, fg.Done(ctx, ferr, map[string]any{"host": sv.Host}), access.ActDomainTest); err != nil {
 		return Info{}, err // 取证书的审计闭环缺失时不继续固定（固定本身是安全决定）
 	}

@@ -61,7 +61,7 @@ func requireWinlab(t *testing.T) winlabEnv {
 }
 
 func (e winlabEnv) ep(tr Transport, port int, tls bool) Endpoint {
-	ep := Endpoint{Host: e.dcHost, Addr: e.dcAddr + ":" + strconv.Itoa(port), Port: port, Transport: tr}
+	ep := withAddr(Endpoint{Host: e.dcHost, Port: port, Transport: tr}, e.dcAddr+":"+strconv.Itoa(port))
 	if tls {
 		ep.TLS = TLSOptions{CAPEM: e.ca}
 	}
@@ -73,7 +73,7 @@ func (e winlabEnv) simple(user string) Auth {
 }
 
 func (e winlabEnv) krb(user string) Auth {
-	return Auth{Kind: AuthKerberos, Username: user, Password: secret.FromString(e.pass), Realm: e.realm, KDCs: []string{e.dcAddr + ":88"}}
+	return Auth{Kind: AuthKerberos, Username: user, Password: secret.FromString(e.pass), Realm: e.realm, KDCs: kdcsOf(e.dcAddr + ":88")}
 }
 
 func wlDial(t *testing.T, ep Endpoint, a Auth) (Conn, error) {
@@ -198,7 +198,7 @@ func TestWinlabBindFailures(t *testing.T) {
 func TestWinlabPlaintextBindRefusedByDefault(t *testing.T) {
 	e := requireWinlab(t)
 	proxy := newCountingProxy(t, e.dcAddr+":389")
-	_, err := wlDial(t, Endpoint{Host: e.dcHost, Addr: proxy.Addr(), Transport: TransportLDAP}, e.simple(e.user))
+	_, err := wlDial(t, withAddr(Endpoint{Host: e.dcHost, Transport: TransportLDAP}, proxy.Addr()), e.simple(e.user))
 	if got := wlCode(err); got != "ldap.bind.plaintext_refused" {
 		t.Fatalf("期望 ldap.bind.plaintext_refused，得到 %s", got)
 	}
@@ -208,7 +208,7 @@ func TestWinlabPlaintextBindRefusedByDefault(t *testing.T) {
 	}
 	// Kerberos 在明文上同样默认拒绝
 	proxy2 := newCountingProxy(t, e.dcAddr+":389")
-	_, err = wlDial(t, Endpoint{Host: e.dcHost, Addr: proxy2.Addr(), Transport: TransportLDAP}, e.krb(e.user))
+	_, err = wlDial(t, withAddr(Endpoint{Host: e.dcHost, Transport: TransportLDAP}, proxy2.Addr()), e.krb(e.user))
 	if got := wlCode(err); got != "ldap.bind.plaintext_refused" || proxy2.conns.Load() != 0 {
 		t.Fatalf("Kerberos 明文：得到 %s conns=%d", got, proxy2.conns.Load())
 	}
@@ -220,7 +220,7 @@ func TestWinlabPlaintextBindRefusedByDefault(t *testing.T) {
 func TestWinlabPlaintextSimpleBindWhenAllowed(t *testing.T) {
 	e := requireWinlab(t)
 	proxy := newCountingProxy(t, e.dcAddr+":389")
-	_, err := wlDial(t, Endpoint{Host: e.dcHost, Addr: proxy.Addr(), Transport: TransportLDAP, AllowPlaintextBind: true}, e.simple(e.user))
+	_, err := wlDial(t, withAddr(Endpoint{Host: e.dcHost, Transport: TransportLDAP, AllowPlaintextBind: true}, proxy.Addr()), e.simple(e.user))
 	t.Logf("策略=%s：明文简单绑定（已显式允许）结果=%s err=%v binds=%d", e.policy, wlCode(err), err, proxy.binds.Load())
 	switch e.policy {
 	case "default":
@@ -238,7 +238,7 @@ func TestWinlabPlaintextSimpleBindWhenAllowed(t *testing.T) {
 func TestWinlabStartTLSFailureNeverBinds(t *testing.T) {
 	e := requireWinlab(t)
 	proxy := newCountingProxy(t, e.dcAddr+":389")
-	_, err := wlDial(t, Endpoint{Host: e.dcHost, Addr: proxy.Addr(), Transport: TransportStartTLS}, e.simple(e.user))
+	_, err := wlDial(t, withAddr(Endpoint{Host: e.dcHost, Transport: TransportStartTLS}, proxy.Addr()), e.simple(e.user))
 	if wlCode(err) != "ldap.tls.unknown_authority" {
 		t.Fatalf("得到 %s（%v）", wlCode(err), err)
 	}
@@ -317,7 +317,7 @@ func TestWinlabKerberosDiagnostics(t *testing.T) {
 		t.Errorf("SPN 错误：得到 %s（%v）", wlCode(err), err)
 	}
 	down := e.krb(e.user)
-	down.KDCs = []string{"127.0.0.1:1"}
+	down.KDCs = kdcsOf("127.0.0.1:1")
 	if _, err := wlDial(t, ep, down); wlCode(err) != "ldap.kerberos.kdc_unreachable" {
 		t.Errorf("KDC 不可达：得到 %s（%v）", wlCode(err), err)
 	}
@@ -426,7 +426,7 @@ func TestWinlabCertPin(t *testing.T) {
 	// 错误 pin 时 StartTLS 明文阶段只发一个 StartTLS 扩展请求，之后没有 BindRequest。
 	p := newCountingProxy(t, e.dcAddr+":389")
 	bad := pinEP(TransportStartTLS, 389, strings.Repeat("ab", 32))
-	bad.Addr = p.Addr()
+	bad = withAddr(bad, p.Addr())
 	if _, _, err := stagesOf(bad); wlCode(err) != CodePinMismatch {
 		t.Fatalf("得到 %s（%v）", wlCode(err), err)
 	}

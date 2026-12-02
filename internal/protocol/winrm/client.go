@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	mwinrm "github.com/masterzen/winrm"
+	"github.com/tzf1003/touchad/internal/protocol/kerb"
 	"github.com/tzf1003/touchad/internal/redact"
 	"github.com/tzf1003/touchad/internal/secret"
 )
@@ -324,48 +325,13 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// validKrb5Token 报告 s 能否安全地作为 krb5.conf 里的一个值：非空，且只含可打印的非空白 ASCII，不含 =、{、}、#、;。
-func validKrb5Token(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r <= ' ' || r >= 0x7f || strings.ContainsRune("={}#;", r) {
-			return false
-		}
-	}
-	return true
-}
-
-func validKrb5Values(realm string, kdcs []string) error {
-	if !validKrb5Token(strings.TrimSpace(realm)) {
-		return errors.New("winrm: invalid kerberos realm")
-	}
-	for _, k := range kdcs {
-		if !validKrb5Token(k) {
-			return errors.New("winrm: invalid kerberos KDC address")
-		}
-	}
-	return nil
-}
-
 // writeKrb5Conf 写一份仅含 realm/KDC 的 krb5.conf 到 0600 临时文件（底层库只接受文件路径）；不含任何口令。
-func writeKrb5Conf(realm string, kdcs []string) (string, error) {
-	// 值会被原样拼进配置文件：换行或括号等会注入额外配置项（如改写 KDC），一律拒绝；先校验再大写。
-	if err := validKrb5Values(realm, kdcs); err != nil {
-		return "", err
+// 内容与校验都来自 kerb.Krb5Conf（校验在大写化之前，防止配置注入与 ı/ſ 之类字符变成 ASCII）。
+func writeKrb5Conf(realm string, kdcs []kerb.KDC) (string, error) {
+	conf, err := kerb.Krb5Conf(realm, kdcs)
+	if err != nil {
+		return "", fmt.Errorf("winrm: %w", err)
 	}
-	realm = strings.ToUpper(strings.TrimSpace(realm))
-	var b strings.Builder
-	b.WriteString("[libdefaults]\n  default_realm = " + realm + "\n  dns_lookup_kdc = false\n  dns_lookup_realm = false\n  udp_preference_limit = 1\n  forwardable = true\n  rdns = false\n")
-	b.WriteString("[realms]\n  " + realm + " = {\n")
-	for _, k := range kdcs {
-		if !strings.Contains(k, ":") {
-			k += ":88"
-		}
-		b.WriteString("    kdc = " + k + "\n")
-	}
-	b.WriteString("  }\n")
 	f, err := os.CreateTemp("", "touchad-krb5-*.conf")
 	if err != nil {
 		return "", fmt.Errorf("winrm: write krb5.conf: %w", err)
@@ -375,7 +341,7 @@ func writeKrb5Conf(realm string, kdcs []string) (string, error) {
 		_ = os.Remove(f.Name())
 		return "", err
 	}
-	if _, err := f.WriteString(b.String()); err != nil {
+	if _, err := f.WriteString(conf); err != nil {
 		_ = os.Remove(f.Name())
 		return "", err
 	}

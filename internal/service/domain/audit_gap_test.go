@@ -46,6 +46,7 @@ func setupAuditFail(t *testing.T) (*Service, *outcomeFailRepo, string) {
 	repo := &outcomeFailRepo{AuditRepo: db.Audit()}
 	st := failStore{Store: db, repo: repo}
 	g := access.NewGuard(st, audit.New(repo), nil, nil)
+	g.SetResolver(testResolver{})
 	accesstest.EnableWrites(t, db)
 	g.SetConfirmer(&scriptedConfirm{answer: true})
 	svc := New(st, g, fakeCreds{}, &fakeDialer{})

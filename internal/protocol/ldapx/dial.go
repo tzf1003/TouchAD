@@ -33,7 +33,7 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 		return nil, e
 	}
 
-	probe, err := netprobe.Connect(ctx, d.Resolver, netprobe.Target{Host: ep.Host, Addr: ep.Addr, Port: ep.port(), Timeout: ep.timeout()}, report)
+	probe, err := netprobe.ConnectAddr(ctx, ep.Addr, ep.port(), ep.timeout(), report)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func (d NetDialer) Dial(ctx context.Context, ep Endpoint, auth Auth, report diag
 			gc, cbe = newSSPIInitiator(st, hasTLS, secure)
 		} else {
 			sess, kerr := kerb.Login(ctx, kerb.Config{Realm: auth.Realm, Username: auth.Username, Password: auth.Password,
-				KDCs: auth.KDCs, Resolver: d.Resolver, Timeout: ep.timeout()}, report)
+				KDCs: auth.KDCs, Timeout: ep.timeout()}, report)
 			if kerr != nil {
 				return fail(asDiag(kerr, diag.StageKerberos))
 			}
@@ -311,7 +311,7 @@ func (d NetDialer) FetchCert(ctx context.Context, ep Endpoint) (certpin.Info, er
 	default:
 		return certpin.Info{}, diag.New(diag.StageTLS, "ldap.tls.pin_needs_tls", "明文 LDAP 没有证书可固定", "固定证书只适用于 LDAPS 或 StartTLS", false, nil)
 	}
-	probe, err := netprobe.Connect(ctx, d.Resolver, netprobe.Target{Host: ep.Host, Addr: ep.Addr, Port: ep.port(), Timeout: ep.timeout()}, nil)
+	probe, err := netprobe.ConnectAddr(ctx, ep.Addr, ep.port(), ep.timeout(), nil)
 	if err != nil {
 		return certpin.Info{}, err
 	}

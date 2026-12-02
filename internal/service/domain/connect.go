@@ -81,24 +81,37 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 	if err != nil {
 		return Opened{}, err
 	}
-	plan, err := s.buildAuth(ctx, in)
+	targets, kdcs, err := s.guard.AuthorizeDomainDial(ctx, gr)
+	if err != nil {
+		return Opened{}, err
+	}
+	auth, zero, err := s.buildAuth(ctx, in, kdcs)
 	if err != nil {
 		return Opened{}, withAuditGap(err, gr.Done(ctx, err, nil), access.ActDirectoryConnect)
 	}
-	defer plan.zero()
+	defer zero()
 
 	var lastErr, pinErr error
 	var refresh *pinRefresh
 	var res Opened
-	for _, sv := range in.Servers {
+	for _, t := range targets {
+		if t.Err != nil {
+			// 名字解析失败：记录 DNS 阶段的错误并继续试其它服务器。
+			de := dnsDiag(t.Err)
+			lastErr = &OpenError{Err: de, Stage: diag.StageDNS, Code: de.Code}
+			if ctx.Err() != nil {
+				break
+			}
+			continue
+		}
 		var last diag.StageResult
 		report := func(r diag.StageResult) {
 			if r.Status == diag.StatusFailed {
 				last = r
 			}
 		}
-		ep := endpoint(in, sv, pins)
-		conn, derr := s.dialer.Dial(ctx, ep, plan.auth, report)
+		ep := endpoint(in, t, pins)
+		conn, derr := s.dialer.Dial(ctx, ep, auth, report)
 		if derr != nil {
 			lastErr = &OpenError{Err: derr, Stage: last.Stage, Code: errCodeOf(derr)}
 			if errCodeOf(derr) == ldapx.CodePinMismatch && pinErr == nil {
@@ -115,10 +128,10 @@ func (s *Service) Open(ctx context.Context, actor access.Actor, domainID string)
 			lastErr = &OpenError{Err: derr, Stage: diag.StageRootDSE, Code: errCodeOf(derr)}
 			continue
 		}
-		res = Opened{Conn: conn, Server: sv.Host, Secure: conn.Secure(), Root: root}
+		res = Opened{Conn: conn, Server: t.Name, Secure: conn.Secure(), Root: root}
 		lastErr, pinErr = nil, nil
 		if peer, ok := ep.TLS.Observer.Peer(); ok {
-			refresh = refreshFor(pinsOfHost(pins, sv.Host), sv.Host, peer)
+			refresh = refreshFor(pinsOfHost(pins, t.Name), t.Name, peer)
 		}
 		break
 	}

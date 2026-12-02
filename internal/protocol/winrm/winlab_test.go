@@ -30,7 +30,7 @@ func winlabTarget(t *testing.T, auth Auth, host, addr string) Target {
 	if user == "" || pass == "" || realm == "" || dcAddr == "" {
 		t.Fatal("缺少 TOUCHAD_WINLAB_* 环境变量（用 eval \"$(winlab.sh env)\"）")
 	}
-	tg := Target{Host: host, Addr: addr, Auth: auth, Username: user, Password: secret.FromString(pass), Realm: realm, KDCs: []string{dcAddr}, OperationTimeout: 3 * time.Second}
+	tg := Target{Host: host, Addr: addr, Auth: auth, Username: user, Password: secret.FromString(pass), Realm: realm, KDCs: krbKDCs(dcAddr), OperationTimeout: 3 * time.Second}
 	if auth == AuthNTLM {
 		// NetBIOS 域名（实验环境是 WINLAB，不是 DNS 域的首段）；写错时 Windows 会把账号当本地账号查，普通域用户得到 401。
 		nb := os.Getenv("TOUCHAD_WINLAB_NETBIOS")
