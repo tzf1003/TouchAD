@@ -36,11 +36,13 @@ type Resolver interface {
 //   - Port：端口；手工地址里写了端口时以它为准。
 //   - Addrs：已放行的地址，按解析顺序；拨号只用第一个。
 //   - Err：名字解析失败（*ResolveError）。失败的目标不带地址，其他目标照常返回。
+//   - Explicit：是手工填写的 KDC（而非 SRV 发现）。手工 KDC 解析失败时 kerb 登录直接报错，不静默跳过。
 type DialTarget struct {
-	Name  string
-	Port  int
-	Addrs []dialaddr.Addr
-	Err   *ResolveError
+	Name     string
+	Port     int
+	Addrs    []dialaddr.Addr
+	Err      *ResolveError
+	Explicit bool
 }
 
 // ResolveError 表示 Guard 解析某个名字失败，或解析结果里没有可放行的地址。
@@ -85,19 +87,59 @@ func snapshotOf(source string, d store.Domain) *dialSnapshot {
 }
 
 // dialSnapshotFor 在判定时固定拨号输入。已保存的域读存储（请求里的草稿被忽略）；未保存的草稿用请求声明的配置。
+// Kerberos 且域里没写 realm 时，realm 取凭据主体名（UPN）的域部分，与登录时 buildAuth 的推导一致。
 // 返回 nil 时第二个值说明原因（fail closed）。
 func (g *Guard) dialSnapshotFor(ctx context.Context, req Request) (*dialSnapshot, string) {
+	var d store.Domain
+	var source string
 	if req.DomainID != "" {
-		d, err := g.st.Domains().Get(ctx, req.DomainID)
+		saved, err := g.st.Domains().Get(ctx, req.DomainID)
 		if err != nil {
 			return nil, "读取已保存的域配置失败，连接未执行"
 		}
-		return snapshotOf("saved", d), ""
+		d, source = saved, "saved"
+	} else {
+		if req.DialDraft == nil {
+			return nil, "没有可用于拨号的域配置，连接未执行"
+		}
+		d, source = *req.DialDraft, "draft"
 	}
-	if req.DialDraft == nil {
-		return nil, "没有可用于拨号的域配置，连接未执行"
+	snap := snapshotOf(source, d)
+	if snap.Kerberos && d.Realm == "" {
+		principal, err := g.principalOf(ctx, d.CredentialID)
+		if err != nil {
+			return nil, "读取凭据失败，连接未执行"
+		}
+		snap.Realm = KerberosRealm(d.Realm, principal)
 	}
-	return snapshotOf("draft", *req.DialDraft), ""
+	return snap, ""
+}
+
+// KerberosRealm 决定 Kerberos 的 realm：域配置里写了就用它；否则取凭据主体名（UPN，如 alice@corp.example）的域部分。
+// 判定时（dialSnapshotFor，决定 SRV 发现哪个 realm）与登录时（domain.buildAuth）都用它，两边不会各取各的。
+func KerberosRealm(configured, principal string) string {
+	if configured != "" {
+		return configured
+	}
+	if i := strings.IndexByte(principal, '@'); i > 0 {
+		return principal[i+1:]
+	}
+	return ""
+}
+
+// principalOf 读取凭据的主体名。只读元数据，不解密；未绑定凭据或凭据不存在时返回空，登录阶段会以凭据错误失败。
+func (g *Guard) principalOf(ctx context.Context, credentialID string) (string, error) {
+	if credentialID == "" {
+		return "", nil
+	}
+	c, err := g.st.Credentials().Get(ctx, credentialID)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return c.Username, nil
 }
 
 // SetResolver 注入名字解析器；传 nil 恢复 net.DefaultResolver。
@@ -175,10 +217,12 @@ func resolveKDCs(ctx context.Context, r Resolver, realm string, entries []string
 	for _, e := range entries {
 		host, port, err := splitEndpoint(strings.TrimSpace(e), kerberosPort)
 		if err != nil {
-			out = append(out, DialTarget{Name: e, Port: kerberosPort, Err: &ResolveError{Host: e, Err: err}})
+			out = append(out, DialTarget{Name: e, Port: kerberosPort, Explicit: true, Err: &ResolveError{Host: e, Err: err}})
 			continue
 		}
-		out = append(out, resolveTarget(ctx, r, host, host, port))
+		t := resolveTarget(ctx, r, host, host, port)
+		t.Explicit = true
+		out = append(out, t)
 	}
 	return out
 }

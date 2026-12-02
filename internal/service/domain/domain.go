@@ -561,15 +561,18 @@ func (s *Service) buildAuth(ctx context.Context, in Input, kdcs []access.DialTar
 	zero := func() { r.Secret.Zero() }
 	a := ldapx.Auth{Kind: ldapx.AuthSimple, Username: r.Info.Username, Password: r.Secret}
 	if in.AuthType == AuthKerberos {
-		realm := in.Realm
 		user := r.Info.Username
 		if i := strings.IndexByte(user, '@'); i > 0 {
-			if realm == "" {
-				realm = user[i+1:]
-			}
 			user = user[:i]
 		}
-		a = ldapx.Auth{Kind: ldapx.AuthKerberos, Username: user, Password: r.Secret, Realm: strings.ToUpper(realm), KDCs: kerbKDCs(kdcs)}
+		kdc, kerr := kerbKDCs(kdcs)
+		if kerr != nil {
+			zero() // 出错时调用方不会调用返回的 zero，口令在这里清零
+			return ldapx.Auth{}, func() {}, kerr
+		}
+		// realm 与判定时（dialSnapshotFor）共用 access.KerberosRealm，SRV 发现的 realm 与登录用的 realm 一致
+		a = ldapx.Auth{Kind: ldapx.AuthKerberos, Username: user, Password: r.Secret,
+			Realm: strings.ToUpper(access.KerberosRealm(in.Realm, r.Info.Username)), KDCs: kdc}
 	}
 	return a, zero, nil
 }

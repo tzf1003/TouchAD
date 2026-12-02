@@ -24,18 +24,30 @@ func unauthorizedTarget(host string) *diag.Error {
 	return diag.New(diag.StageDNS, diag.CodeAddrUnauthorized, "服务器不在本次放行的列表里："+clip(host), "重新打开域设置后再试", true, nil)
 }
 
-// kerbKDCs 把 Guard 放行的 KDC 转成 kerb 的端点：每个放行的地址一条（失败转移用）；解析失败的 KDC 不参与。
-func kerbKDCs(kdcs []access.DialTarget) []kerb.KDC {
+// kerbKDCs 把 Guard 放行的 KDC 转成 kerb 的端点：每个放行的地址一条（失败转移用）。
+// SRV 发现的 KDC 解析失败时跳过，陈旧记录不应拖垮其余 KDC；全部失败才报告第一个 DNS 错误。
+// 手工填写的 KDC 解析失败直接报错：静默跳过会让管理员只看到「没有可用的 KDC」，掩盖真正的配置错误。
+func kerbKDCs(kdcs []access.DialTarget) ([]kerb.KDC, error) {
 	var out []kerb.KDC
+	var firstErr *access.ResolveError
 	for _, t := range kdcs {
 		if t.Err != nil {
+			if t.Explicit {
+				return nil, dnsDiag(t.Err)
+			}
+			if firstErr == nil {
+				firstErr = t.Err
+			}
 			continue
 		}
 		for _, a := range t.Addrs {
 			out = append(out, kerb.KDC{Addr: a, Port: t.Port})
 		}
 	}
-	return out
+	if len(out) == 0 && firstErr != nil {
+		return nil, dnsDiag(firstErr)
+	}
+	return out, nil
 }
 
 // findTarget 在 Guard 放行的目标里找到名字对应的那一台（名字经 sameHost 规范化比较）。

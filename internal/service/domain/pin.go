@@ -274,7 +274,7 @@ func pinTarget(d store.Domain, host string) (Server, error) {
 	}
 	for _, sv := range d.Servers {
 		if sameHost(sv.Host, host) {
-			return Server{Host: sv.Host, Addr: sv.Addr}, nil
+			return Server{Host: sv.Host}, nil
 		}
 	}
 	return Server{}, errs.New(CodePinNoSuchHost, "该域没有这台服务器："+clip(host))
