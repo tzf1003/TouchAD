@@ -156,6 +156,21 @@ jobs:
 
   # Windows 协议集成：windows-latest 本机起 WinRM（HTTP/HTTPS）与 OpenSSH，对 localhost 跑 -tags winhost 的真实协议测试。
   # runner 不能重启、非域成员：Kerberos/GPO/域账号类用例放到本机域实验环境（-tags winlab，不进 CI）。
+  # TEMP(#106)：临时验证 macOS 上 pin 测试连续 20 次通过；合并前删除本 job。
+  pin-flake-macos:
+    name: TEMP pin 测试 -count=20 (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: TestPinMismatch -count=20
+        run: go test -count=20 -v -run TestPinMismatch ./internal/protocol/ldapx/
+      - name: TestPinSpare / TestOtherPin -count=20
+        run: go test -count=20 -v -run 'TestPinSpare|TestOtherPin' ./internal/protocol/ldapx/
+
   winhost:
     name: Windows 协议集成（本机 WinRM / OpenSSH）
     runs-on: windows-latest
