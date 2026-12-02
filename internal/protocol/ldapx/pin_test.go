@@ -193,7 +193,7 @@ func TestSameKeyReissueStillMatches(t *testing.T) {
 	}
 }
 
-// otherPin 对任何首位都必须给出不同的指纹（固定前缀替换曾因前缀恰好相同而与真实指纹碰撞）。
+// TestOtherPinAlwaysDiffers：otherPin 对任何首位都必须给出不同的指纹；旧的固定前缀替换在前缀恰好相同时会与真实指纹碰撞。
 func TestOtherPinAlwaysDiffers(t *testing.T) {
 	for _, c := range "0123456789abcdef" {
 		spki := string(c) + strings.Repeat("5", 63)
