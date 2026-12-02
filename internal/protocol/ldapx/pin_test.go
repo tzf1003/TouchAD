@@ -61,6 +61,16 @@ func (s *pinServer) endpoint(t *testing.T, tlsOpt TLSOptions) Endpoint {
 	return Endpoint{Host: "dc.example.test", Addr: h, Port: p, Transport: TransportLDAPS, TLS: tlsOpt, Timeout: 2 * time.Second}
 }
 
+// otherPin 返回与 spki 必然不同、格式相同（64 位小写十六进制）的指纹，只改首位。
+// 不能用固定前缀替换（如 "aa"+spki[2:]）：真实指纹恰好以该前缀开头（约 1/256）时，「错误的 pin」就是真 pin，
+// 会通过 TLS 阶段并发送 bind；本测试服务器不说 LDAP，客户端只能等满 2s 超时，断言随之失败。
+func otherPin(spki string) string {
+	if spki[0] == '0' {
+		return "1" + spki[1:]
+	}
+	return "0" + spki[1:]
+}
+
 var simpleCred = Auth{Kind: AuthSimple, Username: "u", Password: secret.FromString("hunter2")}
 
 // 命中 pin：即使证书不被任何 CA 信任、主机名也对不上，也通过 TLS 阶段（之后服务器不说 LDAP，落在 rootdse）。
@@ -79,10 +89,7 @@ func TestPinMatchPassesWithoutChainOrHostnameCheck(t *testing.T) {
 // 备用 pin：集合里任何一个命中即可（轮换时先把新公钥作为备用固定）。
 func TestPinSpareKeyAccepted(t *testing.T) {
 	s := newPinServer(t, "dc.example.test")
-	spare := "00" + s.spki[2:]
-	if spare == s.spki {
-		spare = "ff" + s.spki[2:]
-	}
+	spare := otherPin(s.spki)
 	_, err := NetDialer{}.Dial(context.Background(), s.endpoint(t, TLSOptions{Pins: []string{spare, s.spki}}), Auth{Kind: AuthAnonymous}, nil)
 	if code(err) != "ldap.rootdse.failed" {
 		t.Fatalf("备用 pin 命中应通过: %v", err)
@@ -101,7 +108,7 @@ func TestPinMismatchRefusesEvenWithSkipVerifyAndSendsNoCredentials(t *testing.T)
 	} {
 		t.Run(name, func(t *testing.T) {
 			obs := &certpin.Observer{}
-			opt.Pins, opt.Observer = []string{"aa" + s.spki[2:]}, obs
+			opt.Pins, opt.Observer = []string{otherPin(s.spki)}, obs
 			report, got := collect()
 			_, err := NetDialer{}.Dial(context.Background(), s.endpoint(t, opt), simpleCred, report)
 			if code(err) != CodePinMismatch {
@@ -183,6 +190,16 @@ func TestSameKeyReissueStillMatches(t *testing.T) {
 	}
 	if !certpin.Match([]string{i1.SPKISHA256}, i2.SPKISHA256) {
 		t.Fatal("pin 应命中")
+	}
+}
+
+// TestOtherPinAlwaysDiffers：otherPin 对任何首位都必须给出不同的指纹；旧的固定前缀替换在前缀恰好相同时会与真实指纹碰撞。
+func TestOtherPinAlwaysDiffers(t *testing.T) {
+	for _, c := range "0123456789abcdef" {
+		spki := string(c) + strings.Repeat("5", 63)
+		if got := otherPin(spki); got == spki || len(got) != len(spki) {
+			t.Fatalf("otherPin(%s) = %s", spki, got)
+		}
 	}
 }
 
