@@ -23,6 +23,16 @@ func loadScopeState(ctx context.Context, st store.Store, projectID string) (map[
 	return gate, rules, nil
 }
 
+// FactVerdict 用项目当前的域门与规则判定一个事实（§2.2）。只读。
+// Guard 与资产服务的事务内写检查（如探测回填只接受已授权的目录设备）共用这一条路径，判定只有一份。
+func FactVerdict(ctx context.Context, st store.Store, projectID string, f store.ScopeFact) (Verdict, error) {
+	gate, rules, err := loadScopeState(ctx, st, projectID)
+	if err != nil {
+		return Verdict{}, err
+	}
+	return Decide(f, gate, rules), nil
+}
+
 // Change 是一次重算中授权值发生变化的资产（§2.4）。
 type Change struct {
 	Granted []string

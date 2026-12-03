@@ -23,7 +23,7 @@ func (g *Guard) judgeAsset(ctx context.Context, projectID, assetID string) (Verd
 	if err != nil {
 		return Verdict{}, store.ScopeFact{}, "", err
 	}
-	gate, rules, err := loadScopeState(ctx, g.st, projectID)
+	v, err := FactVerdict(ctx, g.st, projectID, f)
 	if err != nil {
 		return Verdict{}, f, "", err
 	}
@@ -37,7 +37,7 @@ func (g *Guard) judgeAsset(ctx context.Context, projectID, assetID string) (Verd
 			return Verdict{}, f, "", err
 		}
 	}
-	return Decide(f, gate, rules), f, DialName(f, dns), nil
+	return v, f, DialName(f, dns), nil
 }
 
 // denyDial 记录结果并返回拒绝（与 AuthorizeDomainDial 的拒绝路径一致）。
