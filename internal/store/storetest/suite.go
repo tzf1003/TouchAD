@@ -45,6 +45,7 @@ func Run(t *testing.T, newStore Factory) {
 		"SSH 已知主机固定、CAS 替换与项目隔离": testKnownHosts,
 		"资产创建不写授权列":              testAssetCreateIgnoresAuthorization,
 		"设备授权清单存储约束":             testScopes,
+		"资产写入不动授权列":              testAssetWritesKeepAuthorization,
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })
