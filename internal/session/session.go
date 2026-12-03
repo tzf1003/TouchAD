@@ -73,6 +73,7 @@ type item[C io.Closer] struct {
 	state    State
 	lastUsed time.Time
 	dialing  *dialCall[C]
+	holds    int    // 当前代际的占用数（Hold）；Sweep 跳过占用中的条目，Recycle 不看它
 	epoch    uint64 // 每次 Recycle 加一；拨号期间被回收的连接建好后不得放进池（它是按回收前的配置/pin 建的）
 }
 
@@ -205,6 +206,7 @@ func (m *Manager[C]) Get(ctx context.Context, key, fp string, dial DialFunc[C]) 
 		}
 		m.gen++
 		it.conn, it.has, it.gen, it.fp, it.lastUsed = conn, true, m.gen, fp, m.opt.Now()
+		it.holds = 0 // 旧代际的占用随旧连接失效，不带到新连接上
 		call.conn, call.gen = conn, it.gen
 		m.emitLocked(key, it, StateConnected, "", "")
 		close(call.done)
@@ -249,20 +251,26 @@ func (m *Manager[C]) Recycle(key, reason string) {
 	}
 }
 
-// RecycleWhere 回收所有 key 满足 match 的连接。
+// RecycleWhere 回收所有 key 满足 match 的连接（含正在拨号的）。占用不影响回收：撤销、锁屏、切回只读必须能强制关闭。
 func (m *Manager[C]) RecycleWhere(match func(key string) bool, reason string) int {
+	keys := m.KeysWhere(match)
+	for _, k := range keys {
+		m.Recycle(k, reason)
+	}
+	return len(keys)
+}
+
+// KeysWhere 列出满足 match 的存活条目的键（含正在拨号的）。
+func (m *Manager[C]) KeysWhere(match func(key string) bool) []string {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	var keys []string
 	for k, it := range m.items {
 		if (it.has || it.dialing != nil) && match(k) {
 			keys = append(keys, k)
 		}
 	}
-	m.mu.Unlock()
-	for _, k := range keys {
-		m.Recycle(k, reason)
-	}
-	return len(keys)
+	return keys
 }
 
 // RecycleAll 回收全部连接。
@@ -270,22 +278,38 @@ func (m *Manager[C]) RecycleAll(reason string) int {
 	return m.RecycleWhere(func(string) bool { return true }, reason)
 }
 
-// Touch 刷新 key 当前连接的空闲计时（长时间运行的操作期间调用，避免在途命令被空闲回收误杀）；没有连接时什么也不做。
-func (m *Manager[C]) Touch(key string) {
+// Hold 占用 key 上代际为 gen 的连接：占用期间 Sweep 不回收它（打开的终端或在跑的命令不算空闲）。
+// gen 已不是 key 当前的代际（已回收，或回收后又重建）时 ok=false，调用方按会话已关闭处理。
+// 返回的 release 只作用于它占用的那一代：对已回收的条目是空操作，不会减到重建后的新连接头上；release 时刷新空闲计时。
+// release 可以调用多次，只生效一次。
+func (m *Manager[C]) Hold(key string, gen uint64) (release func(), ok bool) {
 	m.mu.Lock()
-	if it := m.items[key]; it != nil && it.has {
-		it.lastUsed = m.opt.Now()
+	defer m.mu.Unlock()
+	it := m.items[key]
+	if it == nil || !it.has || it.gen != gen {
+		return nil, false
 	}
-	m.mu.Unlock()
+	it.holds++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if cur := m.items[key]; cur != nil && cur.has && cur.gen == gen && cur.holds > 0 {
+				cur.holds--
+				cur.lastUsed = m.opt.Now()
+			}
+		})
+	}, true
 }
 
-// Sweep 回收空闲超过 IdleTimeout 的连接，返回回收数。
+// Sweep 回收空闲超过 IdleTimeout 且没有占用的连接，返回回收数。
 func (m *Manager[C]) Sweep() int {
 	now := m.opt.Now()
 	var stale []string
 	m.mu.Lock()
 	for k, it := range m.items {
-		if it.has && it.dialing == nil && now.Sub(it.lastUsed) >= m.opt.IdleTimeout {
+		if it.has && it.dialing == nil && it.holds == 0 && now.Sub(it.lastUsed) >= m.opt.IdleTimeout {
 			stale = append(stale, k)
 		}
 	}
@@ -368,7 +392,7 @@ func (m *Manager[C]) Close() {
 
 func (m *Manager[C]) dropLocked(it *item[C]) {
 	var zero C
-	it.conn, it.has = zero, false
+	it.conn, it.has, it.holds = zero, false, 0
 }
 
 func (m *Manager[C]) emitLocked(key string, it *item[C], st State, reason, code string) {

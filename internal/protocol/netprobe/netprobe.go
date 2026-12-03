@@ -1,10 +1,12 @@
-// Package netprobe 做 DNS 解析与 TCP 连通性探测，并把失败翻译成可读诊断。
+// Package netprobe 做 TCP 连通性探测，并把失败翻译成可读诊断。
+//
+// 拨号只接受已授权的地址（dialaddr.Addr）：本包不做按主机名的解析与拨号（PR-A2 删除了 Connect 与 Resolver）。
+// 名字到地址的放行由 access.Guard 完成（§3.5），协议层拿到的已经是放行后的地址。
 package netprobe
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"strconv"
 	"syscall"
@@ -14,43 +16,11 @@ import (
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 )
 
-// Resolver 是 DNS 解析的最小接口（*net.Resolver 满足）。
-// 仅供 Connect（按名字拨号，PR-A2 移除）使用；已授权的地址走 ConnectAddr，不经过解析器。
-type Resolver interface {
-	LookupHost(ctx context.Context, host string) ([]string, error)
-	LookupSRV(ctx context.Context, service, proto, name string) (string, []*net.SRV, error)
-}
-
-// Target 是一个要连接的端点。Addr 非空时直接连接它（跳过 DNS），Host 仍用于 TLS 校验与 SPN。
-type Target struct {
-	Host    string
-	Addr    string // 可选 "ip:port" 或 "ip"，覆盖 DNS 结果
-	Port    int
-	Timeout time.Duration
-}
-
 // Result 是一次成功探测的结果。
 type Result struct {
-	Conn  net.Conn
-	Addr  string
-	DNS   time.Duration
-	TCP   time.Duration
-	Peers []string
-}
-
-// Connect 依次执行 dns、tcp 阶段并上报。成功返回已建立的 TCP 连接，调用方负责关闭。
-func Connect(ctx context.Context, r Resolver, t Target, report diag.Reporter) (*Result, error) {
-	if r == nil {
-		r = net.DefaultResolver
-	}
-	res := &Result{}
-	hostPort, ips, err := resolve(ctx, r, t, res, report)
-	if err != nil {
-		return nil, err
-	}
-	_ = ips
-
-	return dialTCP(ctx, res, hostPort, t.Timeout, report)
+	Conn net.Conn
+	Addr string
+	TCP  time.Duration
 }
 
 // ConnectAddr 只拨已授权的地址：不做 DNS，直接 TCP 连接 addr:port。
@@ -64,61 +34,27 @@ func ConnectAddr(ctx context.Context, addr dialaddr.Addr, port int, timeout time
 	}
 	hostPort := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 	report.Report(diag.Skipped(diag.StageDNS, "使用已授权的地址 "+hostPort))
-	return dialTCP(ctx, &Result{}, hostPort, timeout, report)
+	return dialTCP(ctx, hostPort, timeout, report)
 }
 
-// dialTCP 是两条拨号路径共用的 TCP 阶段：成功返回 res（填上 Conn 与 Addr），失败返回已分类的诊断。
-func dialTCP(ctx context.Context, res *Result, hostPort string, timeout time.Duration, report diag.Reporter) (*Result, error) {
+// dialTCP 是拨号的 TCP 阶段：成功返回已建立的连接，失败返回已分类的诊断。
+func dialTCP(ctx context.Context, hostPort string, timeout time.Duration, report diag.Reporter) (*Result, error) {
 	d := net.Dialer{Timeout: timeout}
 	start := time.Now()
 	c, derr := d.DialContext(ctx, "tcp", hostPort)
-	res.TCP = time.Since(start)
+	tcp := time.Since(start)
 	if derr != nil {
 		e := classifyDial(derr, hostPort)
-		report.Report(diag.Fail(diag.StageTCP, res.TCP, e))
+		report.Report(diag.Fail(diag.StageTCP, tcp, e))
 		return nil, e
 	}
-	res.Conn, res.Addr = c, hostPort
-	report.Report(diag.OK(diag.StageTCP, res.TCP, "已连接 "+hostPort))
-	return res, nil
+	report.Report(diag.OK(diag.StageTCP, tcp, "已连接 "+hostPort))
+	return &Result{Conn: c, Addr: hostPort, TCP: tcp}, nil
 }
 
-// ClassifyDNS 把主机名解析失败翻译成 DNS 阶段的诊断，供 access.Guard 解析名字后的服务层使用（与 Connect 的解析失败同一套码）。
+// ClassifyDNS 把主机名解析失败翻译成 DNS 阶段的诊断，供 access.Guard 解析名字后的服务层使用。
 func ClassifyDNS(err error, host string) *diag.Error {
 	return classifyDNS(err, host)
-}
-
-func resolve(ctx context.Context, r Resolver, t Target, res *Result, report diag.Reporter) (string, []string, error) {
-	port := strconv.Itoa(t.Port)
-	if t.Addr != "" {
-		hostPort := t.Addr
-		if _, _, err := net.SplitHostPort(t.Addr); err != nil {
-			hostPort = net.JoinHostPort(t.Addr, port)
-		}
-		report.Report(diag.Skipped(diag.StageDNS, "使用手工指定的地址 "+hostPort))
-		return hostPort, nil, nil
-	}
-	if ip := net.ParseIP(t.Host); ip != nil {
-		report.Report(diag.Skipped(diag.StageDNS, "主机名已是 IP 地址"))
-		return net.JoinHostPort(t.Host, port), []string{t.Host}, nil
-	}
-	start := time.Now()
-	rctx := ctx
-	if t.Timeout > 0 {
-		var cancel context.CancelFunc
-		rctx, cancel = context.WithTimeout(ctx, t.Timeout)
-		defer cancel()
-	}
-	addrs, err := r.LookupHost(rctx, t.Host)
-	res.DNS = time.Since(start)
-	if err != nil || len(addrs) == 0 {
-		e := classifyDNS(err, t.Host)
-		report.Report(diag.Fail(diag.StageDNS, res.DNS, e))
-		return "", nil, e
-	}
-	res.Peers = addrs
-	report.Report(diag.OK(diag.StageDNS, res.DNS, fmt.Sprintf("%s → %v", t.Host, addrs)))
-	return net.JoinHostPort(addrs[0], port), addrs, nil
 }
 
 func classifyDNS(err error, host string) *diag.Error {

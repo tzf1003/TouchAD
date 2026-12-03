@@ -3,13 +3,12 @@ package winrm
 import (
 	"context"
 	"crypto/tls"
-	"net"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/kerb"
+	"github.com/tzf1003/touchad/internal/protocol/netprobe"
 )
 
 // Probe 分阶段检查到目标 WinRM 的连通性并实时上报：dns → tcp → tls（仅 HTTPS）→ auth → shell。
@@ -27,42 +26,16 @@ func Probe(ctx context.Context, t Target, report diag.Reporter) error {
 		return e
 	}
 
-	// dns
-	host := t.Host
-	start := time.Now()
-	switch {
-	case t.Addr != "":
-		host = t.Addr
-		report.Report(diag.Skipped(diag.StageDNS, "使用手工指定的地址 "+t.Addr))
-	case net.ParseIP(t.Host) != nil:
-		report.Report(diag.Skipped(diag.StageDNS, "主机名已是 IP 地址"))
-	default:
-		rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		addrs, err := net.DefaultResolver.LookupHost(rctx, t.Host)
-		cancel()
-		if err != nil || len(addrs) == 0 {
-			if err == nil {
-				err = &net.DNSError{Err: "no such host", Name: t.Host, IsNotFound: true}
-			}
-			return fail(diag.StageDNS, start, err)
-		}
-		host = addrs[0]
-		report.Report(diag.OK(diag.StageDNS, time.Since(start), t.Host+" → "+addrs[0]))
-	}
-
-	// tcp
-	addr := net.JoinHostPort(host, strconv.Itoa(t.port()))
-	start = time.Now()
-	d := net.Dialer{Timeout: 10 * time.Second}
-	raw, err := d.DialContext(ctx, "tcp", addr)
+	// dns + tcp：只拨 access.Guard 放行的地址（ConnectAddr 上报 dns 跳过与 tcp 结果）；名字解析不在本包做。
+	probe, err := netprobe.ConnectAddr(ctx, t.Addr, t.port(), 10*time.Second, report)
 	if err != nil {
-		return fail(diag.StageTCP, start, err)
+		return err
 	}
-	report.Report(diag.OK(diag.StageTCP, time.Since(start), "已连接 "+addr))
+	raw := probe.Conn
 
 	// tls
 	if t.HTTPS {
-		start = time.Now()
+		start := time.Now()
 		cfg, err := tlsConfig(t)
 		if err != nil {
 			_ = raw.Close()
@@ -83,9 +56,9 @@ func Probe(ctx context.Context, t Target, report diag.Reporter) error {
 	}
 
 	// auth（Kerberos 先取票据，失败时给出精确的 KDC 诊断）
-	start = time.Now()
+	start := time.Now()
 	if t.Auth == AuthKerberos {
-		sess, err := kerb.Login(ctx, kerb.Config{Realm: t.krbRealm(), Username: t.Username, Password: t.Password, KDCs: t.KDCs, Timeout: 10 * time.Second}, nil)
+		sess, err := kerb.Login(ctx, kerb.Config{Realm: t.krbRealm(), Username: t.Username, Password: t.Password, KDCs: t.KDCs, Realms: t.Realms, DomainRealms: t.DomainRealms, Timeout: 10 * time.Second}, nil)
 		if err != nil {
 			e, ok := diag.As(err)
 			if !ok {

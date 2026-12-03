@@ -17,23 +17,25 @@ type guarded struct {
 	inner  remote.Session
 	actor  access.Actor
 	target Target
+	host   string // 连接时 Guard 解析出的拨号名，只进审计
 }
 
 var _ remote.Session = (*guarded)(nil)
 
+// request 每次操作都以资产为目标重走 Guard：会话建立之后，授权清单仍须允许这台资产。
 func (g *guarded) request(action, summary string, extra map[string]any) access.Request {
-	d := map[string]any{"host": g.target.Host, "port": g.target.Port}
+	d := map[string]any{"host": g.host, "port": g.target.Port}
 	for k, v := range extra {
 		d[k] = v
 	}
 	return access.Request{Actor: g.actor, Action: action, ProjectID: g.target.ProjectID,
-		TargetType: "ssh", TargetID: targetID(g.target), TargetHost: g.target.Host, Summary: summary, Detail: d}
+		TargetType: access.TargetAsset, TargetID: g.target.AssetID, Summary: summary, Detail: d}
 }
 
 func (g *guarded) Exec(ctx context.Context, cmd remote.Command, out remote.Streams) (remote.ExecResult, error) {
 	sum := sha256.Sum256([]byte(cmd.Line))
 	detail := map[string]any{"command_sha256": hex.EncodeToString(sum[:]), "command_len": len(cmd.Line)}
-	gr, err := g.svc.guard.Check(ctx, g.request(access.ActRemoteExec, "SSH 执行命令 @ "+g.target.addr(), detail))
+	gr, err := g.svc.guard.Check(ctx, g.request(access.ActRemoteExec, "SSH 执行命令", detail))
 	if err != nil {
 		return remote.ExecResult{}, err
 	}
@@ -49,7 +51,7 @@ func (g *guarded) Exec(ctx context.Context, cmd remote.Command, out remote.Strea
 }
 
 func (g *guarded) Shell(ctx context.Context, opts remote.ShellOptions) (remote.Shell, error) {
-	gr, err := g.svc.guard.Check(ctx, g.request(access.ActRemoteShell, "SSH 打开交互终端 @ "+g.target.addr(), map[string]any{"cols": opts.Cols, "rows": opts.Rows}))
+	gr, err := g.svc.guard.Check(ctx, g.request(access.ActRemoteShell, "SSH 打开交互终端", map[string]any{"cols": opts.Cols, "rows": opts.Rows}))
 	if err != nil {
 		return nil, err
 	}

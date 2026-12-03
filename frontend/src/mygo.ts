@@ -1040,7 +1040,7 @@ export interface ProbeState {
 
 /** RemoteStatusDTO 是一条远程会话的状态。 */
 export interface RemoteStatusDTO {
-  deviceId: string;
+  assetId: string;
   credentialId: string;
   protocol: string;
   /** idle|connecting|connected|degraded|disconnected|auth_failed|unreachable|tls_error */
@@ -1087,6 +1087,89 @@ export interface SavedQueryInputDTO {
   scope: string;
   filter: string;
   attributes: string[];
+}
+
+/** ScopeChange 是一次范围变更的请求（预览与提交共用）。只读取 Op 用到的字段。 */
+export interface ScopeChange {
+  op: string;
+  domainId?: string;
+  kind?: string;
+  effect?: string;
+  pattern?: string;
+  ruleId?: string;
+  assetId?: string;
+  authorized?: boolean;
+  note?: string;
+}
+
+/** ScopeDevice 是预览里一台受影响设备的展示字段（§4.2）。 */
+export interface ScopeDevice {
+  id: string;
+  hostname: string;
+  domain: string;
+  ou: string;
+  ip: string;
+  isDc: boolean;
+  enabled: boolean;
+  source: string;
+  /** Via 是变更后放行它的规则来源：asset | project_rule | domain_rule（只在新增授权的设备上有）。 */
+  via?: string;
+  /** Reason 是变更后不再放行的原因（只在失去授权的设备上有）。 */
+  reason?: string;
+}
+
+/**
+ * ScopePlan 是一次变更的预览：受影响设备、摘要、风险说明与阻断原因。Digest 只保证「预览之后范围没变」，
+ * 不是确认凭证；确认仍由 Guard 的两级原生框完成（§4.2）。
+ */
+export interface ScopePlan {
+  change: ScopeChange;
+  domainName?: string;
+  relax: boolean;
+  gained: ScopeDevice[];
+  lost: ScopeDevice[];
+  blocked?: string;
+  digest: string;
+  risks: string[];
+  risksEn: string[];
+  /** Sessions 是变更后将被断开的远程会话数（只在 PreviewScope 里填，不进摘要）。 */
+  sessions: number;
+}
+
+/** ScopeResult 是提交的结果：实际写入的计划与断开的会话数。 */
+export interface ScopeResult {
+  plan: ScopePlan;
+  closedSessions: number;
+}
+
+/** ScopeRule 是一条范围规则（资产的显式行不在这里列出，它们经授权操作管理）。 */
+export interface ScopeRule {
+  id: string;
+  kind: string;
+  effect: string;
+  domainId?: string;
+  domainName?: string;
+  pattern: string;
+  note?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+/** ScopeState 是范围总览：已打开的域与全部规则。 */
+export interface ScopeState {
+  openDomainIds: string[];
+  rules: ScopeRule[];
+}
+
+/** ScopeVerdict 是单台设备的判定结果（设备详情里展示「为什么在/不在范围内」）。 */
+export interface ScopeVerdict {
+  authorized: boolean;
+  reason?: string;
+  excluded: boolean;
+  ruleId?: string;
+  ruleKind?: string;
+  ruleEffect?: string;
+  rulePattern?: string;
 }
 
 /** SecretDTO 是 RevealSecret 的结果。明文只存在于这一次返回里：页面不得放进查询缓存、导出或日志。 */
@@ -1448,6 +1531,8 @@ export const LdifService = {
 
 /** AssetService 是资产台账的绑定适配层：授权与审计全部在 asset.Service（Guard），本层不做判断。 */
 export const AssetService = {
+  /** AuthorizePreview 预览显式授权或取消授权一台设备会让哪些设备获得或失去授权（只读）。结果的 digest 交给 SetAuthorized。 */
+  authorizePreview: bind<[string, boolean], ScopePlan>("AssetService.AuthorizePreview", (id: string, authorized: boolean) => [id, authorized]),
   /** Create 手工录入一台非域设备（或尚未同步的设备）。 */
   create: bind<[ManualInput], Asset>("AssetService.Create", (in_: ManualInput) => [in_]),
   /** Delete 删除手工设备（目录同步的设备不能删，只会被标记为目录中已删除）。 */
@@ -1468,6 +1553,10 @@ export const AssetService = {
   pickImportFile: bind<[], AssetFileDTO>("AssetService.PickImportFile", () => []),
   /** ReleaseImportFile 丢弃一个文件句柄（幂等）。 */
   releaseImportFile: bind<[string], void>("AssetService.ReleaseImportFile", (handle: string) => [handle]),
+  /** Scope 返回一台设备的范围判定：为什么在范围内、为什么不在（设备详情的授权原因用）。 */
+  scope: bind<[string], ScopeVerdict>("AssetService.Scope", (id: string) => [id]),
+  /** SetAuthorized 显式授权或取消授权一台设备。expectDigest 必须取自 AuthorizePreview；授权（放宽）走两级原生确认框，取消授权不弹框。 */
+  setAuthorized: bind<[string, boolean, string], Asset>("AssetService.SetAuthorized", (id: string, authorized: boolean, expectDigest: string) => [id, authorized, expectDigest]),
   /** SetFavorite 收藏或取消收藏。 */
   setFavorite: bind<[string, boolean], Asset>("AssetService.SetFavorite", (id: string, favorite: boolean) => [id, favorite]),
   /** SetNote 设置备注。 */
@@ -1485,12 +1574,23 @@ export const AssetService = {
 /**
  * AccessService 是访问控制开关的专用入口：安全设置不走通用 SettingsService。
  * 放松（开启写模式、取消审批人约束）会弹系统原生确认框，页面无法绕过。
+ * 授权清单（范围规则、域闸门）也归这里：它们是安全边界，放宽动作的两级确认由 asset.Service 经 Guard 完成。
  */
 export const AccessService = {
+  /** AddScope 新增一条范围规则（允许或排除，由 in.Effect 决定）。expectDigest 必须取自刚刚的 PreviewScope。 */
+  addScope: bind<[ScopeChange, string], ScopeResult>("AccessService.AddScope", (in_: ScopeChange, expectDigest: string) => [in_, expectDigest]),
   /** EnableWriteMode 开启限时写模式（高风险：系统原生确认框）。minutes ≤ 0 取默认 45 分钟。 */
   enableWriteMode: bind<[number], AccessStateDTO>("AccessService.EnableWriteMode", (minutes: number) => [minutes]),
+  /** ListScopes 返回范围总览：已打开的域与全部规则。 */
+  listScopes: bind<[], ScopeState>("AccessService.ListScopes", () => []),
+  /** PreviewScope 预览一次范围规则或域闸门的变更：新获授权与失去授权的设备、摘要 digest。只读，不写库。 */
+  previewScope: bind<[ScopeChange], ScopePlan>("AccessService.PreviewScope", (in_: ScopeChange) => [in_]),
+  /** RemoveScope 删除一条范围规则。expectDigest 取自 PreviewScope。 */
+  removeScope: bind<[string, string], ScopeResult>("AccessService.RemoveScope", (ruleID: string, expectDigest: string) => [ruleID, expectDigest]),
   /** SetDistinctApprover 设置「审批人须不同于发起人」（收紧低风险；取消要原生确认）。 */
   setDistinctApprover: bind<[boolean], AccessStateDTO>("AccessService.SetDistinctApprover", (on: boolean) => [on]),
+  /** SetDomainScope 打开或关闭某个域的范围闸门（打开是放宽动作，走两级原生确认框）。expectDigest 取自 PreviewScope。 */
+  setDomainScope: bind<[string, boolean, string], ScopeResult>("AccessService.SetDomainScope", (domainID: string, open: boolean, expectDigest: string) => [domainID, open, expectDigest]),
   /** SetReadOnly 回到只读（收紧，低风险，立即生效）。要开启写模式请调用 EnableWriteMode。 */
   setReadOnly: bind<[], AccessStateDTO>("AccessService.SetReadOnly", () => []),
   /** SetStartReadOnly 设置「以只读启动」（开启=收紧低风险；关闭=放松高风险，系统原生确认框）。 */
@@ -1539,8 +1639,8 @@ export const SettingsService = {
  * 页面没有任何能直接下发远程命令的入口；断开是收紧动作，不需要确认。
  */
 export const RemoteService = {
-  /** Disconnect 断开设备上的远程会话；credentialId 为空则断开该设备的全部会话。返回断开的会话数。 */
-  disconnect: bind<[string, string], number>("RemoteService.Disconnect", (deviceID: string, credentialID: string) => [deviceID, credentialID]),
+  /** Disconnect 断开资产上的远程会话；credentialId 为空则断开该资产的全部会话。返回断开的会话数。 */
+  disconnect: bind<[string, string], number>("RemoteService.Disconnect", (assetID: string, credentialID: string) => [assetID, credentialID]),
   /** Sessions 返回当前已知的远程会话（不含空闲/已回收的）。 */
   sessions: bind<[], RemoteStatusDTO[]>("RemoteService.Sessions", () => []),
 } as const;

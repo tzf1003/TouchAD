@@ -66,7 +66,7 @@ func (e hostEnv) warmUp(t *testing.T) {
 }
 
 func (e hostEnv) target(auth Auth, https bool) Target {
-	return Target{Host: "localhost", Addr: "127.0.0.1", HTTPS: https, Auth: auth, Username: e.user, Password: secret.FromString(e.pass), OperationTimeout: 5 * time.Second}
+	return Target{Host: "localhost", Addr: loopbackAddr(), HTTPS: https, Auth: auth, Username: e.user, Password: secret.FromString(e.pass), OperationTimeout: 5 * time.Second}
 }
 
 func (e hostEnv) cert(t *testing.T) (pemText string, c *x509.Certificate) {

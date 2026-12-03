@@ -17,6 +17,12 @@ const assetCols = `id, project_id, source, domain_id, domain_name, hostname, fqd
 	last_logon, note, authorization, dir_state, dir_enabled, dir_is_dc, dir_when_changed, dir_usn, dir_deleted_at, dir_synced_at,
 	field_meta, created_at, updated_at`
 
+// assetInsertCols 是 Create 的插入列，与 assetArgs 一一对应。不含 authorization：新资产的授权恒为列默认值 unauthorized，
+// 之后只有范围重算（SetAuthorization）能改它（设备授权清单 §2.4）。
+const assetInsertCols = `id, project_id, source, domain_id, domain_name, hostname, fqdn, ip, ou, dn, object_guid, sid, os, os_version,
+	last_logon, note, dir_state, dir_enabled, dir_is_dc, dir_when_changed, dir_usn, dir_deleted_at, dir_synced_at,
+	field_meta, created_at, updated_at`
+
 func nullTime(t *time.Time) any {
 	if t == nil {
 		return nil
@@ -83,12 +89,8 @@ func assetArgs(a store.Asset) ([]any, error) {
 	if a.DomainID != "" {
 		dom = a.DomainID
 	}
-	auth := a.Authorization
-	if auth == "" {
-		auth = store.AuthUnauthorized
-	}
 	return []any{a.ID, a.ProjectID, a.Source, dom, a.DomainName, a.Hostname, a.FQDN, a.IP, a.OU, a.DN, a.ObjectGUID, a.SID,
-		a.OS, a.OSVersion, nullTime(a.LastLogon), a.Note, auth, a.DirState, boolInt(a.DirEnabled), boolInt(a.DirIsDC),
+		a.OS, a.OSVersion, nullTime(a.LastLogon), a.Note, a.DirState, boolInt(a.DirEnabled), boolInt(a.DirIsDC),
 		nullTime(a.DirWhenChanged), a.DirUSN, nullTime(a.DirDeletedAt), nullTime(a.DirSyncedAt),
 		meta, store.FormatTime(a.CreatedAt), store.FormatTime(a.UpdatedAt)}, nil
 }
@@ -98,21 +100,79 @@ func (r assetRepo) Create(ctx context.Context, a store.Asset) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.d.q.ExecContext(ctx, `INSERT INTO assets (`+assetCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
+	_, err = r.d.q.ExecContext(ctx, `INSERT INTO assets (`+assetInsertCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
 	return mapErr(err)
 }
 
-func (r assetRepo) Update(ctx context.Context, a store.Asset) error {
-	args, err := assetArgs(a)
+// UpdateManual 只写手工设备的用户侧列；source 不是 manual 的行不会被改（返回 ErrNotFound）。
+// field_meta 只合并 store.ManualMetaKeys 里的键，目录键与 IP 以外的探测键不会被这里覆盖。
+func (r assetRepo) UpdateManual(ctx context.Context, a store.Asset) error {
+	patch := map[string]store.FieldMeta{}
+	for _, k := range store.ManualMetaKeys {
+		if m, ok := a.FieldMeta[k]; ok {
+			patch[k] = m
+		}
+	}
+	pj, err := jsonText(patch)
 	if err != nil {
 		return err
 	}
-	// assetArgs 的顺序与 assetCols 一致：id、project_id 在最前，created_at 在倒数第二，不随更新改变。
-	res, err := r.d.q.ExecContext(ctx, `UPDATE assets SET source=?, domain_id=?, domain_name=?, hostname=?, fqdn=?, ip=?, ou=?, dn=?, object_guid=?, sid=?,
-		os=?, os_version=?, last_logon=?, note=?, authorization=?, dir_state=?, dir_enabled=?, dir_is_dc=?, dir_when_changed=?, dir_usn=?,
-		dir_deleted_at=?, dir_synced_at=?, field_meta=?, updated_at=? WHERE id=? AND project_id=?`,
-		append(append([]any{}, args[2:len(args)-2]...), args[len(args)-1], a.ID, a.ProjectID)...)
+	res, err := r.d.q.ExecContext(ctx, `UPDATE assets SET hostname=?, fqdn=?, ip=?, os=?, os_version=?, ou=?, domain_name=?,
+		field_meta=json_patch(field_meta, ?), updated_at=MAX(updated_at, ?) WHERE id=? AND project_id=? AND source='manual'`,
+		a.Hostname, a.FQDN, a.IP, a.OS, a.OSVersion, a.OU, a.DomainName, pj, store.FormatTime(a.UpdatedAt), a.ID, a.ProjectID)
 	return affected(res, mapErr(err))
+}
+
+// SetIP 只写 IP 与它的来源标记。
+func (r assetRepo) SetIP(ctx context.Context, projectID, id, ip string, meta store.FieldMeta) error {
+	pj, err := jsonText(map[string]store.FieldMeta{"ip": meta})
+	if err != nil {
+		return err
+	}
+	res, err := r.d.q.ExecContext(ctx, `UPDATE assets SET ip=?, field_meta=json_patch(field_meta, ?), updated_at=MAX(updated_at, ?)
+		WHERE id=? AND project_id=?`, ip, pj, store.FormatTime(meta.At), id, projectID)
+	return affected(res, mapErr(err))
+}
+
+// SetAuthorization 是授权状态的唯一写入口；只能由范围重算调用（设备授权清单 §2.4）。
+func (r assetRepo) SetAuthorization(ctx context.Context, projectID, id, authorization string) error {
+	res, err := r.d.q.ExecContext(ctx, `UPDATE assets SET authorization=? WHERE id=? AND project_id=?`, authorization, id, projectID)
+	return affected(res, mapErr(err))
+}
+
+func (r assetRepo) ScopeFacts(ctx context.Context, projectID string) ([]store.ScopeFact, error) {
+	rows, err := r.d.q.QueryContext(ctx, `SELECT `+scopeFactCols+` FROM assets WHERE project_id = ? ORDER BY id`, projectID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer rows.Close()
+	var out []store.ScopeFact
+	for rows.Next() {
+		f, err := scanScopeFact(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+func (r assetRepo) ScopeFactOf(ctx context.Context, projectID, id string) (store.ScopeFact, error) {
+	return scanScopeFact(r.d.q.QueryRowContext(ctx, `SELECT `+scopeFactCols+` FROM assets WHERE id = ? AND project_id = ?`, id, projectID))
+}
+
+const scopeFactCols = `id, project_id, source, domain_id, domain_name, dir_state, dir_enabled, dir_is_dc, dn, hostname, fqdn, ip, authorization`
+
+func scanScopeFact(s interface{ Scan(...any) error }) (store.ScopeFact, error) {
+	var f store.ScopeFact
+	var dom sql.NullString
+	var enabled, isDC int
+	if err := s.Scan(&f.ID, &f.ProjectID, &f.Source, &dom, &f.DomainName, &f.DirState, &enabled, &isDC, &f.DN, &f.Hostname, &f.FQDN, &f.IP, &f.Authorization); err != nil {
+		return f, mapErr(err)
+	}
+	f.DomainID = dom.String
+	f.DirEnabled, f.DirIsDC = enabled != 0, isDC != 0
+	return f, nil
 }
 
 func (r assetRepo) UpdateDirectory(ctx context.Context, a store.Asset) error {
@@ -142,8 +202,8 @@ func (r assetRepo) UpdateDirectory(ctx context.Context, a store.Asset) error {
 }
 
 func (r assetRepo) ClaimOrphan(ctx context.Context, projectID, id, domainID string, at time.Time) error {
-	res, err := r.d.q.ExecContext(ctx, `UPDATE assets SET domain_id=?, authorization=?, updated_at=MAX(updated_at, ?)
-		WHERE id=? AND project_id=? AND domain_id IS NULL`, domainID, store.AuthUnauthorized, store.FormatTime(at), id, projectID)
+	res, err := r.d.q.ExecContext(ctx, `UPDATE assets SET domain_id=?, updated_at=MAX(updated_at, ?)
+		WHERE id=? AND project_id=? AND domain_id IS NULL`, domainID, store.FormatTime(at), id, projectID)
 	return affected(res, mapErr(err))
 }
 

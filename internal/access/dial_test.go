@@ -124,16 +124,19 @@ func TestRemoteAndNonDialGrantsAreRefused(t *testing.T) {
 	})
 	ctx := context.Background()
 	draft := store.Domain{Servers: []store.Server{{Host: "dc1.lab.test"}}, Port: 389}
-	for _, action := range []string{"test.remote", "test.nodial"} {
-		gr, err := g.Check(ctx, Request{Actor: Local("ops"), Action: action, DialDraft: &draft})
-		if err != nil {
-			t.Fatalf("%s: Check: %v", action, err)
-		}
-		_, _, err = g.AuthorizeDomainDial(ctx, gr)
-		var de *DeniedError
-		if !errors.As(err, &de) || de.Code != CodeDialNotPermitted {
-			t.Fatalf("%s: err = %v，应为 %s", action, err, CodeDialNotPermitted)
-		}
+	// 远程动作没有资产目标时在 Check 就被范围检查拒绝（§3.2）；有资产的远程 Grant 在 AuthorizeDomainDial 被拒绝，见 scope_guard_test.go。
+	_, err := g.Check(ctx, Request{Actor: Local("ops"), Action: "test.remote", DialDraft: &draft})
+	var de *DeniedError
+	if !errors.As(err, &de) || de.Code != CodeOutOfScope {
+		t.Fatalf("test.remote 无资产目标应在 Check 被拒绝为 %s，得到 %v", CodeOutOfScope, err)
+	}
+	gr, err := g.Check(ctx, Request{Actor: Local("ops"), Action: "test.nodial", DialDraft: &draft})
+	if err != nil {
+		t.Fatalf("test.nodial: Check: %v", err)
+	}
+	_, _, err = g.AuthorizeDomainDial(ctx, gr)
+	if !errors.As(err, &de) || de.Code != CodeDialNotPermitted {
+		t.Fatalf("test.nodial: err = %v，应为 %s", err, CodeDialNotPermitted)
 	}
 	if len(r.lookups) != 0 {
 		t.Fatalf("被拒绝的动作不应解析名字: %v", r.lookups)
@@ -144,8 +147,8 @@ func TestRemoteAndNonDialGrantsAreRefused(t *testing.T) {
 			denied++
 		}
 	}
-	if denied != 2 {
-		t.Fatalf("两次拒绝都应写入结果记录，得到 %d", denied)
+	if denied != 1 {
+		t.Fatalf("被拒绝的域拨号应写入结果记录，得到 %d", denied)
 	}
 }
 

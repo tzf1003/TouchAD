@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/sshx"
 	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/store"
@@ -46,33 +47,38 @@ func (s *Service) ListKnownHosts(ctx context.Context, projectID string) ([]Known
 
 // ReplaceHostKey 是主机密钥变更后的显式处置：Go 侧重新握手取得服务器当前出示的密钥（不取自页面、不发凭据），
 // 在原生确认框里并排展示旧、新指纹，确认后以 CAS 替换。这是高风险动作，只读模式下不可用。
+// 取新密钥是对资产的一次连接，先过 Guard 的范围检查（拨号名与地址由台账解析，调用方只给资产 ID）。
 func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in ConnectInput) (KnownHostInfo, error) {
 	t, err := in.Target.norm()
 	if err != nil {
 		return KnownHostInfo{}, err
 	}
-	old, err := s.st.KnownHosts().Get(ctx, t.ProjectID, t.Host, t.Port)
-	if errors.Is(err, store.ErrNotFound) {
-		return KnownHostInfo{}, errs.New(CodeNoSuchKnownHost, "该主机还没有固定的主机密钥；直接连接即可（首次连接会要求确认）")
-	}
-	if err != nil {
-		return KnownHostInfo{}, err
-	}
-
-	// 取新密钥也是对目标的连接：先过设备授权与 Guard，并写审计。
-	if ok, aerr := s.devices.Authorized(ctx, t.ProjectID, t.device()); aerr != nil || !ok {
-		return KnownHostInfo{}, s.guard.Reject(ctx, access.Request{Actor: actor, Action: access.ActRemoteSSHConnect, ProjectID: t.ProjectID,
-			TargetType: "ssh", TargetID: targetID(t), TargetHost: t.Host, Summary: "读取 SSH 主机密钥 " + t.addr()},
-			CodeDeviceNotAuthorized, "该设备未被授权为远程管理目标")
-	}
 	fg, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActRemoteSSHConnect, ProjectID: t.ProjectID,
-		TargetType: "ssh", TargetID: targetID(t), TargetHost: t.Host,
-		Summary: "读取 SSH 主机密钥指纹 " + t.addr(), Detail: map[string]any{"host": t.Host, "port": t.Port, "purpose": "hostkey_replace"}})
+		TargetType: access.TargetAsset, TargetID: t.AssetID,
+		Summary: "读取 SSH 主机密钥指纹", SummaryEN: "Read the SSH host key fingerprint",
+		Detail: map[string]any{"port": t.Port, "purpose": "hostkey_replace"}})
 	if err != nil {
 		return KnownHostInfo{}, err
 	}
-	cur, ferr := s.fetch(ctx, sshx.Endpoint{Host: t.Host, Port: t.Port, Addr: in.Addr})
-	if e := fg.Finish(ctx, ferr, map[string]any{"host": t.Host, "port": t.Port, "fingerprint": cur.Fingerprint}); ferr != nil {
+	host := normHost(fg.DialHost())
+	old, err := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.Port)
+	if errors.Is(err, store.ErrNotFound) {
+		return KnownHostInfo{}, fg.Finish(ctx, errs.New(CodeNoSuchKnownHost, "该主机还没有固定的主机密钥；直接连接即可（首次连接会要求确认）"), nil)
+	}
+	if err != nil {
+		return KnownHostInfo{}, fg.Finish(ctx, err, nil)
+	}
+	addrs, err := s.guard.AuthorizeDial(ctx, fg)
+	if err != nil {
+		return KnownHostInfo{}, fg.Finish(ctx, err, nil)
+	}
+	var cur sshx.HostKey
+	ferr := eachAddr(addrs, func(a dialaddr.Addr) error {
+		k, err := s.fetch(ctx, sshx.Endpoint{Host: host, Addr: a, Port: t.Port})
+		cur = k
+		return err
+	})
+	if e := fg.Finish(ctx, ferr, map[string]any{"host": host, "port": t.Port, "fingerprint": cur.Fingerprint}); ferr != nil {
 		return KnownHostInfo{}, ferr
 	} else if e != nil {
 		return KnownHostInfo{}, e
@@ -82,11 +88,12 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 	}
 
 	oobZH, oobEN := oobHint(cur.Type)
+	at := hostPort(host, t.Port)
 	gr, err := s.guard.Check(ctx, access.Request{
 		Actor: actor, Action: access.ActRemoteSSHHostKeyReplace, ProjectID: t.ProjectID, Risk: access.RiskHigh,
-		TargetType: "ssh", TargetID: old.ID, TargetHost: t.Host,
-		Summary:   "替换 " + t.addr() + " 已固定的 SSH 主机密钥",
-		SummaryEN: "Replace the pinned SSH host key of " + t.addr(),
+		TargetType: "ssh", TargetID: old.ID, TargetHost: host,
+		Summary:   "替换 " + at + " 已固定的 SSH 主机密钥",
+		SummaryEN: "Replace the pinned SSH host key of " + at,
 		Risks: []string{
 			"主机密钥变化可能是主机重装，也可能是中间人攻击；替换前必须在目标主机本机核实新指纹",
 			"替换后，后续连接会信任新密钥并向其发送凭据",
@@ -97,9 +104,9 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 			"After replacement, later connections trust the new key and send credentials to it.",
 			oobEN,
 		},
-		Targets: []string{t.addr(), "已固定 / pinned: " + old.Fingerprint + " (" + old.KeyType + ")", "服务器现出示 / presented: " + cur.Fingerprint + " (" + cur.Type + ")"},
+		Targets: []string{at, "已固定 / pinned: " + old.Fingerprint + " (" + old.KeyType + ")", "服务器现出示 / presented: " + cur.Fingerprint + " (" + cur.Type + ")"},
 		Digest:  cur.Fingerprint,
-		Detail:  map[string]any{"host": t.Host, "port": t.Port, "old_fingerprint": old.Fingerprint, "new_fingerprint": cur.Fingerprint},
+		Detail:  map[string]any{"host": host, "port": t.Port, "old_fingerprint": old.Fingerprint, "new_fingerprint": cur.Fingerprint},
 	})
 	if err != nil {
 		return KnownHostInfo{}, err
@@ -110,7 +117,7 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 	if errors.Is(rerr, store.ErrConflict) {
 		rerr = errs.New(CodeKnownHostChanged, "已固定的主机密钥在确认期间被改动，请重新操作")
 	}
-	if e := gr.Finish(ctx, rerr, map[string]any{"host": t.Host, "port": t.Port, "old_fingerprint": old.Fingerprint, "new_fingerprint": cur.Fingerprint}); rerr != nil {
+	if e := gr.Finish(ctx, rerr, map[string]any{"host": host, "port": t.Port, "old_fingerprint": old.Fingerprint, "new_fingerprint": cur.Fingerprint}); rerr != nil {
 		return KnownHostInfo{}, rerr
 	} else if e != nil {
 		return KnownHostInfo{}, e
@@ -136,16 +143,16 @@ func (s *Service) ForgetKnownHost(ctx context.Context, actor access.Actor, proje
 	if kh == nil {
 		return errs.New(CodeNoSuchKnownHost, "没有这条已固定的主机密钥")
 	}
-	addr := Target{Host: kh.Host, Port: kh.Port}.addr()
+	at := hostPort(kh.Host, kh.Port)
 	oobZH, oobEN := oobHint(kh.KeyType)
 	gr, err := s.guard.Check(ctx, access.Request{
 		Actor: actor, Action: access.ActRemoteSSHHostKeyForget, ProjectID: projectID, Risk: access.RiskHigh,
 		TargetType: "ssh", TargetID: kh.ID, TargetHost: kh.Host,
-		Summary:   "忘记 " + addr + " 已固定的 SSH 主机密钥",
-		SummaryEN: "Forget the pinned SSH host key of " + addr,
+		Summary:   "忘记 " + at + " 已固定的 SSH 主机密钥",
+		SummaryEN: "Forget the pinned SSH host key of " + at,
 		Risks:     []string{"忘记后，下一次连接会被当作首次连接（TOFU），不再有已固定的密钥可供比对", oobZH},
 		RisksEN:   []string{"After forgetting, the next connection is treated as a first connection (TOFU) with no pinned key to compare against.", oobEN},
-		Targets:   []string{addr, "已固定 / pinned: " + kh.Fingerprint + " (" + kh.KeyType + ")"},
+		Targets:   []string{at, "已固定 / pinned: " + kh.Fingerprint + " (" + kh.KeyType + ")"},
 		Digest:    kh.Fingerprint,
 		Detail:    map[string]any{"host": kh.Host, "port": kh.Port, "fingerprint": kh.Fingerprint},
 	})

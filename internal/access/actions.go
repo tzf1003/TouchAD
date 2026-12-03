@@ -46,8 +46,9 @@ type ActionSpec struct {
 	// Dial 表示该动作由 Guard 放行目录拨号：地址与名字只能经 Grant 的 AuthorizeDomainDial 取得（§3.3）。
 	// 只有目录连接与域测试设置它；业务代码不得自行解析主机名或拨号。
 	Dial bool
-	// Remote 表示该动作是对资产的远程操作：Guard 必须先确认资产已授权（§3.2）。逐动作显式声明，不按动作名推断。
-	// Phase 1 的 PR-A1 里没有动作设置它；AuthorizeDomainDial 据此拒绝远程授权，PR-A2 起由远程动作设置。
+	// Remote 表示该动作是对资产的远程操作：会向目标设备发包。Guard 要求 TargetType 为 TargetAsset 且资产在授权清单内
+	// （范围检查，§3.2）；AuthorizeDomainDial 拒绝它。逐动作显式声明，不按动作名推断。
+	// 漏标的后果是拨不出去（§3.1）：拨号地址只能经 AuthorizeDial 取得，而它只接受 Remote 动作的 Grant。
 	Remote bool
 }
 
@@ -115,14 +116,24 @@ const (
 )
 
 // 资产台账（#24）：台账只存在本机数据库里，同步只读目录，导入导出只读写本地文件，都不改变目标环境，
-// 故写类动作不受全局只读约束（与保存查询同理），但一律审计。授权管理状态（#26）与探测（#25）各有自己的动作，不在这里。
+// 故写类动作不受全局只读约束（与保存查询同理），但一律审计。探测（#25）有自己的动作，不在这里。
 const (
-	ActAssetRead   = "asset.read"   // 列表、详情、分组
+	ActAssetRead   = "asset.read"   // 列表、详情、分组、范围预览
 	ActAssetWrite  = "asset.write"  // 手工录入/编辑/删除设备，标签、备注、收藏
 	ActAssetSync   = "asset.sync"   // 从目录同步计算机对象（读目录 + 写台账）
 	ActAssetImport = "asset.import" // CSV 导入（预览不写库，只提交时审计）
 	ActAssetExport = "asset.export" // 导出 CSV/JSON
 )
+
+// 授权清单（#26）。放宽与收紧分开：放宽（把设备放进远程管理范围）是高风险且受只读约束；
+// 收紧（撤销授权、关闭域闸门）不受只读约束、不弹原生框，但照样写审计（设计 P3-4 §4.1、T4）。
+const (
+	ActAssetAuthorize   = "asset.authorize"   // 放宽：授权设备、新增允许规则、删除排除规则、打开域闸门
+	ActAssetDeauthorize = "asset.deauthorize" // 收紧：撤销授权、新增排除规则、删除允许规则、关闭域闸门
+)
+
+// TargetAsset 是远程动作与授权管理共用的 TargetType：TargetID 是资产 ID（设备 ID 即资产 ID）。
+const TargetAsset = "asset"
 
 // LDIF 导入导出（#19）。
 const (
@@ -169,13 +180,14 @@ func DefaultActions() map[string]ActionSpec {
 		ActDomainTest:          {MinRisk: RiskLow, AuditAllowed: true, Dial: true}, // 连接测试：拨号但不改目标，记审计
 		ActDomainTLSPin:        {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActDomainTLSPinRefresh: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
-		// SSH 远程（#28）：连接不改目标；主机密钥的固定/替换/移除是高风险；exec/shell 按写类、改变目标环境处理。
-		ActRemoteSSHConnect:        {MinRisk: RiskLow, AuditAllowed: true},
+		// SSH 远程（#28）：连接不改目标；主机密钥的固定/替换/移除是高风险。exec/shell 是写类，受全局只读与写模式时限约束，
+		// 但不受域级只读约束（T11）：域级只读只管目录写入，远程执行的范围由授权清单决定，不设 Target。
+		ActRemoteSSHConnect:        {MinRisk: RiskLow, AuditAllowed: true, Remote: true},
 		ActRemoteSSHHostKeyTrust:   {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActRemoteSSHHostKeyReplace: {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActRemoteSSHHostKeyForget:  {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
-		ActRemoteExec:              {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
-		ActRemoteShell:             {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActRemoteExec:              {Write: true, MinRisk: RiskLow, AuditAllowed: true, Remote: true},
+		ActRemoteShell:             {Write: true, MinRisk: RiskLow, AuditAllowed: true, Remote: true},
 		ActCredentialRead:          {MinRisk: RiskLow},
 		ActCredentialCreate:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActCredentialUpdate:        {Write: true, MinRisk: RiskLow, AuditAllowed: true},
@@ -207,6 +219,9 @@ func DefaultActions() map[string]ActionSpec {
 		ActAssetSync:   {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActAssetImport: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActAssetExport: {MinRisk: RiskLow, AuditAllowed: true},
+		// 授权清单：放宽受只读约束且高风险（两级原生确认）；收紧豁免只读、低风险（页面内确认）。
+		ActAssetAuthorize:   {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
+		ActAssetDeauthorize: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		// 目录写：写类 + 改变目标；风险由调用方按内容升级。
 		ActDirectoryAdd:    {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryModify: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
@@ -216,8 +231,8 @@ func DefaultActions() map[string]ActionSpec {
 		ActDirectoryImport: {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActDirectoryExport: {MinRisk: RiskLow, AuditAllowed: true},
 		// 远程管理（WinRM）：连接与只读查询不受只读模式约束；remote.exec 的注册在上面（与 SSH 共用，MinRisk 低），WinRM 服务层对每条命令把请求风险提到高风险。
-		ActRemoteConnect: {MinRisk: RiskLow, AuditAllowed: true},
-		ActRemoteQuery:   {MinRisk: RiskLow, AuditAllowed: true},
+		ActRemoteConnect: {MinRisk: RiskLow, AuditAllowed: true, Remote: true},
+		ActRemoteQuery:   {MinRisk: RiskLow, AuditAllowed: true, Remote: true},
 		// 口令：写类 + 改变目标 + 恒为高风险。
 		ActDirectoryResetPassword:  {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActDirectoryChangePassword: {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},

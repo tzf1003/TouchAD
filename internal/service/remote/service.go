@@ -9,15 +9,18 @@ import (
 	"io"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/redact"
 	"github.com/tzf1003/touchad/internal/remote"
+	"github.com/tzf1003/touchad/internal/service/credential"
 	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/session"
 	"github.com/tzf1003/touchad/internal/store"
@@ -27,10 +30,8 @@ import (
 const (
 	defaultExecTimeout = 2 * time.Minute
 	maxExecTimeout     = time.Hour
+	sweepEvery         = 30 * time.Second
 )
-
-// touchEvery：命令运行期间刷新空闲计时的间隔（变量仅为测试可缩短）。
-var touchEvery = 15 * time.Second
 
 // CodeFailed 是没有更具体结构化错误时的兜底码。
 const CodeFailed = "remote.failed"
@@ -38,31 +39,27 @@ const CodeFailed = "remote.failed"
 // CodeAuditIncomplete：动作已执行，但结果审计没能写入。
 const CodeAuditIncomplete = "remote.audit_incomplete"
 
-// Deps 是服务的外部依赖。Authorizer 为空时取 DenyAll；Pins 可为空（没有任何固定）。
+// Deps 是服务的外部依赖。Pins 可为空（没有任何固定）。拨号地址与 KDC 不在依赖里：它们只经 Guard 的 Route 取得（#26）。
 type Deps struct {
 	Devices     Devices
-	Authorizer  remote.DeviceAuthorizer
 	Credentials Credentials
 	Pins        Pins
 	Dialer      Dialer
 }
 
-// Service 是远程会话服务。
+// Service 是远程会话服务。每次连接与命令执行都先过 access.Guard（含 #26 范围检查）。
 type Service struct {
 	guard *access.Guard
 	deps  Deps
 	pool  *session.Manager[remote.Session]
 
 	mu     sync.Mutex
-	status map[string]Status // key → 最近一次状态
+	status map[string]Status // 池键 → 最近一次状态
 	notify func(Status)
 }
 
 // New 构造。idle 为空闲回收时间（0 取 5 分钟）。
 func New(guard *access.Guard, deps Deps, idle time.Duration) *Service {
-	if deps.Authorizer == nil {
-		deps.Authorizer = remote.DenyAll{}
-	}
 	s := &Service{guard: guard, deps: deps, status: map[string]Status{}}
 	s.pool = session.New[remote.Session](session.Options{IdleTimeout: idle, Classify: classify, OnStatus: s.onStatus})
 	return s
@@ -75,9 +72,9 @@ func (s *Service) SetNotify(fn func(Status)) {
 	s.mu.Unlock()
 }
 
-// Run 周期性回收空闲会话，直到 ctx 结束。
+// Run 周期性回收空闲会话，并断开已不在范围内的会话，直到 ctx 结束。
 func (s *Service) Run(ctx context.Context) {
-	t := time.NewTicker(30 * time.Second)
+	t := time.NewTicker(sweepEvery)
 	defer t.Stop()
 	for {
 		select {
@@ -85,6 +82,17 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case <-t.C:
 			s.pool.Sweep()
+			s.SweepOutOfScope(ctx)
+		}
+	}
+}
+
+// SweepOutOfScope 是范围撤销通知之外的兜底：逐个会话重新确认范围，读取失败也按不在范围内处理（fail closed）。
+func (s *Service) SweepOutOfScope(ctx context.Context) {
+	for _, key := range s.pool.KeysWhere(func(string) bool { return true }) {
+		project, asset, _, _ := splitKey(key)
+		if err := s.guard.StillInScope(ctx, project, asset); err != nil {
+			s.pool.Recycle(key, "授权已变更，已断开远程会话")
 		}
 	}
 }
@@ -95,21 +103,40 @@ func (s *Service) Close() { s.pool.Close() }
 // RecycleAll 回收全部会话（锁屏、会话超时、写模式回只读）。
 func (s *Service) RecycleAll(reason string) { s.pool.RecycleAll(reason) }
 
-// Forget 丢弃某台设备的全部会话（设备信息、授权或凭据变更时由装配层调用）。
-func (s *Service) Forget(deviceID string) {
-	s.pool.RecycleWhere(func(key string) bool { d, _, _ := splitKey(key); return d == deviceID }, "设备配置已变更，已断开远程会话")
+// RevokeAssets 断开这些资产（项目内）的全部会话。资产的授权或范围变化后由资产服务的撤销通知调用；reason 写进状态事件。
+func (s *Service) RevokeAssets(projectID string, assetIDs []string, reason string) int {
+	want := make(map[string]bool, len(assetIDs))
+	for _, id := range assetIDs {
+		want[id] = true
+	}
+	return s.pool.RecycleWhere(func(key string) bool {
+		project, asset, _, _ := splitKey(key)
+		return project == projectID && want[asset]
+	}, reason)
 }
 
-// Disconnect 断开设备上使用某凭据的会话（credentialID 为空则断开该设备的全部会话）。断开是收紧动作，不需要确认；
-// 重新连接会再次经过授权清单与 Guard。
-func (s *Service) Disconnect(deviceID, credentialID string) int {
+// CountByAssets 统计这些资产（项目内）当前的会话数，只读。授权预览用它给出「将断开 N 个会话」（§4.2）。
+func (s *Service) CountByAssets(projectID string, assetIDs []string) int {
+	want := make(map[string]bool, len(assetIDs))
+	for _, id := range assetIDs {
+		want[id] = true
+	}
+	return len(s.pool.KeysWhere(func(key string) bool {
+		project, asset, _, _ := splitKey(key)
+		return project == projectID && want[asset]
+	}))
+}
+
+// Disconnect 断开资产上使用某凭据的会话（credentialID 为空则断开该资产的全部会话）。断开是收紧动作，不需要确认；
+// 重新连接会再次经过 Guard（含范围检查）。
+func (s *Service) Disconnect(assetID, credentialID string) int {
 	return s.pool.RecycleWhere(func(key string) bool {
-		d, _, c := splitKey(key)
-		return d == deviceID && (credentialID == "" || c == credentialID)
+		_, asset, _, cred := splitKey(key)
+		return asset == assetID && (credentialID == "" || cred == credentialID)
 	}, "已手动断开")
 }
 
-// Sessions 返回已知会话的最近状态，按设备与凭据排序。
+// Sessions 返回已知会话的最近状态，按资产与凭据排序。
 func (s *Service) Sessions() []Info {
 	s.mu.Lock()
 	out := make([]Info, 0, len(s.status))
@@ -117,13 +144,13 @@ func (s *Service) Sessions() []Info {
 		if st.State == session.StateIdle {
 			continue
 		}
-		out = append(out, Info{DeviceID: st.DeviceID, CredentialID: st.CredentialID, Protocol: st.Protocol,
+		out = append(out, Info{AssetID: st.AssetID, CredentialID: st.CredentialID, Protocol: st.Protocol,
 			State: st.State, Code: st.Code, Generation: st.Generation, At: st.At})
 	}
 	s.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].DeviceID != out[j].DeviceID {
-			return out[i].DeviceID < out[j].DeviceID
+		if out[i].AssetID != out[j].AssetID {
+			return out[i].AssetID < out[j].AssetID
 		}
 		return out[i].CredentialID < out[j].CredentialID
 	})
@@ -137,22 +164,23 @@ func projectOf(d Device) string {
 	return d.ProjectID
 }
 
+// poolKey 的形式是「项目|资产|协议|端口|凭据」：同一资产换端口或凭据是不同的会话。
 func poolKey(d Device, credentialID string) string {
-	return strings.Join([]string{projectOf(d), d.ID, string(d.Protocol), credentialID}, "|")
+	return strings.Join([]string{projectOf(d), d.ID, string(d.Protocol), strconv.Itoa(d.Port), credentialID}, "|")
 }
 
-// splitKey 返回 deviceID、protocol、credentialID（ID 不含 '|'）。
-func splitKey(key string) (device string, protocol remote.Protocol, credential string) {
+// splitKey 拆出项目、资产、协议与凭据（ID 不含 '|'）；格式不对时全部返回空。
+func splitKey(key string) (project, asset string, protocol remote.Protocol, credential string) {
 	p := strings.Split(key, "|")
-	if len(p) != 4 {
-		return "", "", ""
+	if len(p) != 5 {
+		return "", "", "", ""
 	}
-	return p[1], remote.Protocol(p[2]), p[3]
+	return p[0], p[1], remote.Protocol(p[2]), p[4]
 }
 
 func (s *Service) onStatus(st session.Status) {
-	dev, proto, cred := splitKey(st.Key)
-	out := Status{DeviceID: dev, CredentialID: cred, Protocol: proto, State: st.State,
+	_, asset, proto, cred := splitKey(st.Key)
+	out := Status{AssetID: asset, CredentialID: cred, Protocol: proto, State: st.State,
 		Reason: redact.String(st.Reason), Code: st.Code, Generation: st.Generation, At: st.At}
 	s.mu.Lock()
 	s.status[st.Key] = out
@@ -181,12 +209,12 @@ func classify(err error) (session.State, string) {
 	return session.StateUnreachable, errs.Code(err)
 }
 
-// device 读取设备并检查它的协议受支持。
-func (s *Service) device(ctx context.Context, id string) (Device, error) {
+// device 读取资产的远程连接参数并检查它的协议受支持。
+func (s *Service) device(ctx context.Context, assetID string) (Device, error) {
 	if s.deps.Devices == nil {
 		return Device{}, errs.New(CodeDeviceNotFound, "设备不存在").WithHint("设备台账尚未提供设备信息")
 	}
-	d, err := s.deps.Devices.Device(ctx, id)
+	d, err := s.deps.Devices.Device(ctx, assetID)
 	if err != nil {
 		if errs.Code(err) != "" {
 			return Device{}, err
@@ -194,7 +222,7 @@ func (s *Service) device(ctx context.Context, id string) (Device, error) {
 		return Device{}, errs.Wrap(CodeDeviceNotFound, "设备不存在", err)
 	}
 	if d.ID == "" {
-		d.ID = id
+		d.ID = assetID
 	}
 	if d.Protocol == "" {
 		return Device{}, errs.New(CodeUnsupported, "设备没有可用的远程管理协议")
@@ -202,102 +230,111 @@ func (s *Service) device(ctx context.Context, id string) (Device, error) {
 	return d, nil
 }
 
-// authorize 检查设备是否在授权清单内（#26；默认 DenyAll）。未授权或检查失败一律拒绝，并写一条拒绝审计。
-func (s *Service) authorize(ctx context.Context, actor access.Actor, action string, d Device, credentialID string) error {
-	req := access.Request{Actor: actor, Action: action, ProjectID: projectOf(d), TargetType: "device", TargetID: d.ID, TargetHost: d.Host,
-		Detail: map[string]any{"device": d.Name, "protocol": d.Protocol, "credential_id": credentialID}}
-	ok, err := s.deps.Authorizer.Authorized(ctx, projectOf(d), remote.Device{AssetID: d.ID, Host: d.Host, Port: d.Port})
-	if err != nil {
-		slog.Warn("remote: 设备授权清单检查失败", "device", d.ID, "err", redact.String(err.Error()))
-		return s.guard.Reject(ctx, req, CodeAuthorizerFailed, "设备授权清单检查失败，按未授权处理")
+// credentialInfo 读取凭据信息（用户名与配置指纹）；远程管理未装配时拒绝。
+func (s *Service) credentialInfo(ctx context.Context, credentialID string) (credential.Info, error) {
+	if s.deps.Credentials == nil || s.deps.Dialer == nil {
+		return credential.Info{}, errs.New(CodeUnsupported, "远程管理尚未装配")
 	}
-	if !ok {
-		return s.guard.Reject(ctx, req, CodeDeviceUnauthorized, "设备不在授权清单内")
-	}
-	return nil
-}
-
-// fingerprint 是影响会话的配置指纹：设备连接信息、凭据更新时间与 pin 集合，任一变化都意味着旧会话应丢弃。
-func (s *Service) fingerprint(ctx context.Context, d Device, credentialID string) (string, []string, error) {
 	info, err := s.deps.Credentials.Info(ctx, credentialID)
 	if err != nil {
-		return "", nil, err
+		return credential.Info{}, mapErr(err)
 	}
+	return info, nil
+}
+
+// fingerprint 是影响会话的配置指纹：设备连接参数、拨号名、凭据更新时间与 pin 集合，任一变化都意味着旧会话应丢弃。
+// host 是 Guard 给出的拨号名（gr.DialHost()），与拨号时 TLS 校验用的名字是同一个。
+func (s *Service) fingerprint(ctx context.Context, d Device, host string, info credential.Info) (string, []string, error) {
 	var pins []string
 	if d.HTTPS && s.deps.Pins != nil {
-		if pins, err = s.deps.Pins.PinsFor(ctx, d.Host); err != nil {
+		p, err := s.deps.Pins.PinsFor(ctx, host)
+		if err != nil {
 			return "", nil, err
 		}
+		pins = p
 		sort.Strings(pins)
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%#v|%s|%s|%v", d, info.UpdatedAt.UTC().Format(time.RFC3339Nano), info.Username+"@"+info.Realm, pins)))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%#v|%s|%s|%s|%v", d, info.UpdatedAt.UTC().Format(time.RFC3339Nano), info.Username+"@"+info.Realm, host, pins)))
 	return hex.EncodeToString(sum[:8]), pins, nil
 }
 
-// lease 取得（必要时建立）会话。
-func (s *Service) lease(ctx context.Context, actor access.Actor, d Device, credentialID string, report diag.Reporter) (session.Lease[remote.Session], error) {
-	if s.deps.Credentials == nil || s.deps.Dialer == nil {
-		return session.Lease[remote.Session]{}, errs.New(CodeUnsupported, "远程管理尚未装配")
-	}
-	fp, pins, err := s.fingerprint(ctx, d, credentialID)
+// guardRoute 是一次拨号的 Route：地址与 KDC 全部经 Guard 在本次已通过检查的 Grant 上判定（#26）。
+type guardRoute struct {
+	g  *access.Guard
+	gr *access.Grant
+}
+
+func (r guardRoute) Addrs(ctx context.Context) ([]dialaddr.Addr, error) {
+	return r.g.AuthorizeDial(ctx, r.gr)
+}
+
+func (r guardRoute) KDCs(ctx context.Context, credentialRealm string) ([]access.KDCRealm, error) {
+	return r.g.AuthorizeKDC(ctx, r.gr, credentialRealm)
+}
+
+// leased 是一次取得会话的结果。dialed 表示这次调用真的拨号了（复用已有会话为 false）；pinned 表示 TLS 按 pin 校验。
+type leased struct {
+	lease  session.Lease[remote.Session]
+	dialed bool
+	pinned bool
+}
+
+// lease 取得（必要时建立）会话。gr 必须是本次操作已通过 Guard 检查的 Grant：拨号地址只经它取得。
+// 池命中时不拨号也不重新判定地址；但取得之后会再次确认范围（撤销可能发生在 Check 与 Get 之间）。
+func (s *Service) lease(ctx context.Context, gr *access.Grant, d Device, info credential.Info, credentialID string, report diag.Reporter) (leased, error) {
+	host := gr.DialHost()
+	fp, pins, err := s.fingerprint(ctx, d, host, info)
 	if err != nil {
-		return session.Lease[remote.Session]{}, mapErr(err)
+		return leased{}, mapErr(err)
 	}
-	l, err := s.pool.Get(ctx, poolKey(d, credentialID), fp, func(ctx context.Context) (remote.Session, error) {
-		return s.dial(ctx, actor, d, credentialID, pins, report)
+	key := poolKey(d, credentialID)
+	dialed := false
+	l, err := s.pool.Get(ctx, key, fp, func(ctx context.Context) (remote.Session, error) {
+		dialed = true
+		return s.dial(ctx, gr, host, d, credentialID, pins, report)
 	})
 	if err != nil {
-		return l, mapErr(err)
+		return leased{}, mapErr(err)
 	}
-	return l, nil
+	if err := s.guard.StillInScope(ctx, projectOf(d), d.ID); err != nil {
+		s.pool.Recycle(key, "授权已变更，已断开远程会话")
+		return leased{}, mapErr(err)
+	}
+	return leased{lease: l, dialed: dialed, pinned: len(pins) > 0}, nil
 }
 
-// connectRequest 构造「建立会话」的 Guard 请求。HTTPS 跳过证书校验且没有 pin 时，口令会发给任何能冒充该地址的主机：
-// 与 LDAP 同级，必须经原生确认（有 pin 时只认 pin，不受跳过校验影响，§6.1）。
-func connectRequest(actor access.Actor, d Device, credentialID, username string, pins []string) access.Request {
-	req := access.Request{Actor: actor, Action: access.ActRemoteConnect, ProjectID: projectOf(d), TargetType: "device", TargetID: d.ID, TargetHost: d.Host,
-		Summary: "连接设备 " + d.Name, SummaryEN: "Connect to device " + d.Name,
-		Detail: map[string]any{"device": d.Name, "protocol": d.Protocol, "host": d.Host, "port": d.Port, "https": d.HTTPS, "auth": d.Auth,
-			"credential_id": credentialID, "username": username, "tls_skip_verify": d.SkipVerify, "pinned": len(pins) > 0}}
-	if d.HTTPS && d.SkipVerify && len(pins) == 0 {
-		req.Risk = access.RiskHigh
-		req.Risks = []string{"跳过证书校验并向未验证身份的主机发送已保存的凭据"}
-		req.RisksEN = []string{"Skip certificate verification and send the saved credential to a host whose identity is not verified"}
-		req.Targets = []string{d.Host}
+// acquire 取得可用会话并钉住它（Hold），使命令运行期间不会被空闲回收。取到的会话已失效、或在取得之后被回收，
+// 则重建一次（此时命令尚未开始，重试安全）。返回的 release 必须调用。
+func (s *Service) acquire(ctx context.Context, gr *access.Grant, d Device, info credential.Info, credentialID string, report diag.Reporter) (leased, func(), error) {
+	key := poolKey(d, credentialID)
+	for attempt := 0; ; attempt++ {
+		lo, err := s.lease(ctx, gr, d, info, credentialID, report)
+		if err != nil {
+			return leased{}, nil, err
+		}
+		if remote.IsAlive(lo.lease.Conn) {
+			if release, ok := s.pool.Hold(key, lo.lease.Generation); ok {
+				return lo, release, nil
+			}
+		} else {
+			s.pool.Invalidate(key, lo.lease.Generation, errors.New("会话已失效"))
+		}
+		if attempt >= 1 {
+			return leased{}, nil, errs.New(CodeFailed, "远程会话已断开")
+		}
 	}
-	return req
 }
 
-func (s *Service) dial(ctx context.Context, actor access.Actor, d Device, credentialID string, pins []string, report diag.Reporter) (remote.Session, error) {
-	info, err := s.deps.Credentials.Info(ctx, credentialID)
-	if err != nil {
-		return nil, err
-	}
-	gr, err := s.guard.Check(ctx, connectRequest(actor, d, credentialID, info.Username, pins))
-	if err != nil {
-		return nil, err
-	}
+// dial 是拨号闭包：只在 pool.Get 的调用方 goroutine 里同步执行；会话在拨号期间被回收时池会再调用它一次，
+// 所以它必须幂等。凭据每次重新解析，用完即清零；地址与 KDC 经 guardRoute 从 Guard 取得。
+func (s *Service) dial(ctx context.Context, gr *access.Grant, host string, d Device, credentialID string, pins []string, report diag.Reporter) (remote.Session, error) {
 	res, err := s.deps.Credentials.Resolve(ctx, credentialID)
 	if err != nil {
-		return nil, withAuditGap(err, gr.Done(context.WithoutCancel(ctx), err, nil), access.ActRemoteConnect)
+		return nil, err
 	}
 	defer res.Secret.Zero()
-	realm := d.Realm
-	if realm == "" {
-		realm = res.Info.Realm
-	}
-	sess, derr := s.deps.Dialer.Dial(ctx, DialSpec{Device: d, Username: res.Info.Username, Realm: realm, Secret: res.Secret, Pins: pins}, report)
-	detail := map[string]any{"ok": derr == nil, "device": d.Name}
-	if aerr := gr.Done(context.WithoutCancel(ctx), derr, detail); aerr != nil && derr == nil {
-		_ = sess.Close() // 连接已建立但没能留下审计结果：不使用这条连接（fail closed）
-		return nil, withAuditGap(nil, aerr, access.ActRemoteConnect)
-	} else if aerr != nil {
-		slog.Warn("remote: 审计结果记录写入失败", "action", access.ActRemoteConnect, "err", redact.String(aerr.Error()))
-	}
-	if derr != nil {
-		return nil, derr
-	}
-	return sess, nil
+	spec := DialSpec{Device: d, Host: host, Username: res.Info.Username, CredentialRealm: res.Info.Realm, Secret: res.Secret, Pins: pins}
+	return s.deps.Dialer.Dial(ctx, spec, guardRoute{g: s.guard, gr: gr}, report)
 }
 
 func withAuditGap(opErr, auditErr error, action string) error {
@@ -311,21 +348,49 @@ func withAuditGap(opErr, auditErr error, action string) error {
 	return fmt.Errorf("%w（另：结果记录写入审计失败）", opErr)
 }
 
-// Connect 建立（或复用）到设备的会话，并经 report 上报阶段（dns/tcp/tls/auth/shell；复用已有会话时不上报）。
-// 先检查设备授权清单，再过 Guard 并写审计。
-func (s *Service) Connect(ctx context.Context, actor access.Actor, deviceID, credentialID string, report diag.Reporter) (Info, error) {
-	d, err := s.device(ctx, deviceID)
+// connectRequest 构造「建立会话」的 Guard 请求。HTTPS 跳过证书校验时，口令可能发给冒充该地址的主机：
+// 与 LDAP 同级，必须经原生确认。拨号名要 Guard 检查后才知道，所以这里不看 pin（有 pin 时 SkipVerify 实际不生效，§6.1），
+// 一律按高风险确认——多一次确认无害。
+func connectRequest(actor access.Actor, d Device, credentialID, username string) access.Request {
+	req := access.Request{Actor: actor, Action: access.ActRemoteConnect, ProjectID: projectOf(d), TargetType: access.TargetAsset, TargetID: d.ID,
+		Summary: "连接设备 " + d.Name, SummaryEN: "Connect to device " + d.Name,
+		Detail: map[string]any{"asset": d.Name, "protocol": d.Protocol, "port": d.Port, "https": d.HTTPS, "auth": d.Auth,
+			"credential_id": credentialID, "username": username, "tls_skip_verify": d.SkipVerify}}
+	if d.HTTPS && d.SkipVerify {
+		req.Risk = access.RiskHigh
+		req.Risks = []string{"跳过证书校验并向未验证身份的主机发送已保存的凭据"}
+		req.RisksEN = []string{"Skip certificate verification and send the saved credential to a host whose identity is not verified"}
+		req.Targets = []string{d.Name}
+	}
+	return req
+}
+
+// Connect 建立（或复用）到资产的会话，并经 report 上报阶段（dns/tcp/tls/auth/shell；复用已有会话时不上报）。
+// 先过 Guard（含范围检查）并写审计；拨号地址只经 Guard 给出的 Route 取得。
+func (s *Service) Connect(ctx context.Context, actor access.Actor, assetID, credentialID string, report diag.Reporter) (Info, error) {
+	d, err := s.device(ctx, assetID)
 	if err != nil {
 		return Info{}, err
 	}
-	if err := s.authorize(ctx, actor, access.ActRemoteConnect, d, credentialID); err != nil {
-		return Info{}, err
-	}
-	l, err := s.lease(ctx, actor, d, credentialID, report)
+	info, err := s.credentialInfo(ctx, credentialID)
 	if err != nil {
 		return Info{}, err
 	}
-	return Info{DeviceID: d.ID, CredentialID: credentialID, Protocol: d.Protocol, State: session.StateConnected, Generation: l.Generation, At: time.Now()}, nil
+	gr, err := s.guard.Check(ctx, connectRequest(actor, d, credentialID, info.Username))
+	if err != nil {
+		return Info{}, err
+	}
+	lo, err := s.lease(ctx, gr, d, info, credentialID, report)
+	if err != nil {
+		return Info{}, withAuditGap(err, gr.Done(context.WithoutCancel(ctx), err, map[string]any{"ok": false, "stage": "connect"}), access.ActRemoteConnect)
+	}
+	detail := map[string]any{"ok": true, "dialed": lo.dialed, "generation": lo.lease.Generation, "tls_pinned": lo.pinned}
+	if aerr := gr.Done(context.WithoutCancel(ctx), nil, detail); aerr != nil {
+		// 连接已建立但没能留下审计结果：不使用这条连接（fail closed）
+		s.pool.Recycle(poolKey(d, credentialID), "结果记录写入失败")
+		return Info{}, withAuditGap(nil, aerr, access.ActRemoteConnect)
+	}
+	return Info{AssetID: d.ID, CredentialID: credentialID, Protocol: d.Protocol, State: session.StateConnected, Generation: lo.lease.Generation, At: time.Now()}, nil
 }
 
 // countWriter 统计并转发写入。
@@ -367,7 +432,7 @@ func execRequest(actor access.Actor, d Device, req ExecRequest, timeout time.Dur
 	if intentEN == "" {
 		intentEN = "Run on device " + d.Name + ": " + oneLine(req.Spec.Line, 80)
 	}
-	detail := map[string]any{"device": d.Name, "protocol": d.Protocol, "credential_id": req.CredentialID, "powershell": req.Spec.PowerShell,
+	detail := map[string]any{"asset": d.Name, "protocol": d.Protocol, "credential_id": req.CredentialID, "powershell": req.Spec.PowerShell,
 		"command_len": len(req.Spec.Line), "command_sha256": digest, "timeout_ms": timeout.Milliseconds(), "read_only": req.ReadOnly}
 	// 审计里的命令预览：只读查询的命令由 Go 侧内置功能生成，可原样记录；操作员键入的任意命令可能内嵌口令/令牌
 	// （如 net user x Pa55），无法可靠识别，审计只记哈希、长度与程序名，完整命令只显示在原生确认框里给操作员本人看。
@@ -376,7 +441,7 @@ func execRequest(actor access.Actor, d Device, req ExecRequest, timeout time.Dur
 	} else if f := strings.Fields(req.Spec.Line); len(f) > 0 {
 		detail["command_program"] = oneLine(f[0], 64)
 	}
-	r := access.Request{Actor: actor, Action: action, ProjectID: projectOf(d), TargetType: "device", TargetID: d.ID, TargetHost: d.Host,
+	r := access.Request{Actor: actor, Action: action, ProjectID: projectOf(d), TargetType: access.TargetAsset, TargetID: d.ID,
 		Summary: intent, SummaryEN: intentEN, Digest: digest, Detail: detail}
 	if !req.ReadOnly {
 		r.Risk = access.RiskHigh // remote.exec 的注册下限是低（SSH 共用）；WinRM 的任意命令每条都走高风险原生确认
@@ -387,7 +452,7 @@ func execRequest(actor access.Actor, d Device, req ExecRequest, timeout time.Dur
 	return r
 }
 
-// Exec 在设备上执行一条命令：设备授权清单 → Guard（remote.exec 高风险原生确认；ReadOnly 查询走 remote.query）→ 取会话 →
+// Exec 在资产上执行一条命令：Guard（含 #26 范围检查；remote.exec 高风险原生确认；ReadOnly 查询走 remote.query）→ 取会话并钉住 →
 // 流式写入 stdout/stderr → 写结果审计。ctx 取消与超时会传到远端终止进程；无法确认远端进程退出时错误里带 winrm.cancel_unverified 之类的专用码。
 // 命令不会在连接失败时自动重试（命令不一定幂等）；会话在命令开始前已失效则重建一次。
 func (s *Service) Exec(ctx context.Context, actor access.Actor, req ExecRequest, stdout, stderr io.Writer) (ExecResult, error) {
@@ -401,49 +466,36 @@ func (s *Service) Exec(ctx context.Context, actor access.Actor, req ExecRequest,
 	if timeout > maxExecTimeout {
 		timeout = maxExecTimeout
 	}
-	d, err := s.device(ctx, req.DeviceID)
+	d, err := s.device(ctx, req.AssetID)
 	if err != nil {
 		return ExecResult{}, err
 	}
 	rr := execRequest(actor, d, req, timeout)
-	if err := s.authorize(ctx, actor, rr.Action, d, req.CredentialID); err != nil {
-		return ExecResult{}, err
-	}
 	gr, err := s.guard.Check(ctx, rr)
 	if err != nil {
 		return ExecResult{}, err
 	}
-	var res ExecResult
-	var lease session.Lease[remote.Session]
-	var key = poolKey(d, req.CredentialID)
-	for attempt := 0; ; attempt++ {
-		lease, err = s.lease(ctx, actor, d, req.CredentialID, nil)
-		if err != nil {
-			return res, withAuditGap(err, gr.Done(context.WithoutCancel(ctx), err, map[string]any{"stage": "connect"}), rr.Action)
-		}
-		if remote.IsAlive(lease.Conn) {
-			break
-		}
-		s.pool.Invalidate(key, lease.Generation, errors.New("会话已失效"))
-		if attempt >= 1 {
-			err = errs.New(CodeFailed, "远程会话已断开")
-			return res, withAuditGap(err, gr.Done(context.WithoutCancel(ctx), err, map[string]any{"stage": "connect"}), rr.Action)
-		}
+	info, err := s.credentialInfo(ctx, req.CredentialID)
+	if err != nil {
+		return ExecResult{}, withAuditGap(err, gr.Done(context.WithoutCancel(ctx), err, map[string]any{"ok": false, "stage": "connect"}), rr.Action)
+	}
+	lo, release, err := s.acquire(ctx, gr, d, info, req.CredentialID, nil)
+	if err != nil {
+		return ExecResult{}, withAuditGap(err, gr.Done(context.WithoutCancel(ctx), err, map[string]any{"ok": false, "stage": "connect"}), rr.Action)
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	stopTouch := s.keepAlive(runCtx, key)
 	so, se := &countWriter{w: stdout}, &countWriter{w: stderr}
 	started := time.Now()
-	er, err := lease.Conn.Exec(runCtx, req.Spec, remote.Streams{Stdout: so, Stderr: se})
-	code := er.ExitCode
-	stopTouch()
-	res = ExecResult{ExitCode: code, Duration: time.Since(started), StdoutBytes: so.n.Load(), StderrBytes: se.n.Load()}
-	if err != nil && !remote.IsAlive(lease.Conn) {
-		s.pool.Invalidate(key, lease.Generation, err)
+	er, err := lo.lease.Conn.Exec(runCtx, req.Spec, remote.Streams{Stdout: so, Stderr: se})
+	release()
+	res := ExecResult{ExitCode: er.ExitCode, Duration: time.Since(started), StdoutBytes: so.n.Load(), StderrBytes: se.n.Load()}
+	if err != nil && !remote.IsAlive(lo.lease.Conn) {
+		s.pool.Invalidate(poolKey(d, req.CredentialID), lo.lease.Generation, err)
 	}
-	detail := map[string]any{"ok": err == nil, "exit_code": code, "duration_ms": res.Duration.Milliseconds(), "stdout_bytes": res.StdoutBytes, "stderr_bytes": res.StderrBytes}
+	detail := map[string]any{"ok": err == nil, "exit_code": res.ExitCode, "duration_ms": res.Duration.Milliseconds(),
+		"stdout_bytes": res.StdoutBytes, "stderr_bytes": res.StderrBytes, "dialed": lo.dialed, "generation": lo.lease.Generation}
 	if errors.Is(err, remote.ErrCancelUnverified) {
 		detail["cancel_unverified"] = true
 	}
@@ -452,27 +504,6 @@ func (s *Service) Exec(ctx context.Context, actor access.Actor, req ExecRequest,
 		return res, withAuditGap(mapErr(err), aerr, rr.Action)
 	}
 	return res, withAuditGap(nil, aerr, rr.Action)
-}
-
-// keepAlive 在命令运行期间定期刷新空闲计时，避免长命令被空闲回收误杀；返回停止函数。
-func (s *Service) keepAlive(ctx context.Context, key string) (stop func()) {
-	done := make(chan struct{})
-	var once sync.Once
-	go func() {
-		t := time.NewTicker(touchEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				s.pool.Touch(key)
-			}
-		}
-	}()
-	return func() { once.Do(func() { close(done) }) }
 }
 
 // mapErr 把底层错误转成对用户有意义的结构化错误；已是结构化错误（含 Guard 拒绝、协议诊断）的原样返回。

@@ -52,7 +52,7 @@ func (e winEnv) pinned(_ context.Context, hk HostKey) error {
 
 func (e winEnv) dial(t *testing.T, verify HostKeyVerifier) (*Client, error) {
 	t.Helper()
-	ep := Endpoint{Host: "127.0.0.1", Port: 22, Timeout: 30 * time.Second, HostKeyAlgorithms: AlgorithmsFor(e.hostKey.Type())}
+	ep := Endpoint{Host: "127.0.0.1", Addr: loopbackAddr(), Port: 22, Timeout: 30 * time.Second, HostKeyAlgorithms: AlgorithmsFor(e.hostKey.Type())}
 	return Dial(context.Background(), ep, Auth{Kind: AuthPassword, Username: e.user, Secret: secret.FromString(e.pass)}, verify, nil)
 }
 
@@ -78,7 +78,7 @@ func TestWinHostSSHWrongHostKeyBlocksBeforeAuth(t *testing.T) {
 	var stages []diag.Stage
 	rep := diag.Reporter(func(r diag.StageResult) { stages = append(stages, r.Stage) })
 	other := winEnv{e.user, e.pass, mustOtherHostKey(t)}
-	ep := Endpoint{Host: "127.0.0.1", Port: 22, Timeout: 30 * time.Second, HostKeyAlgorithms: AlgorithmsFor(e.hostKey.Type())}
+	ep := Endpoint{Host: "127.0.0.1", Addr: loopbackAddr(), Port: 22, Timeout: 30 * time.Second, HostKeyAlgorithms: AlgorithmsFor(e.hostKey.Type())}
 	_, err := Dial(context.Background(), ep, Auth{Kind: AuthPassword, Username: e.user, Secret: secret.FromString(e.pass)}, other.pinned, rep)
 	if de, ok := diag.As(err); !ok || de.Code != CodeHostKeyChanged {
 		t.Fatalf("主机密钥不符必须阻断：%v", err)

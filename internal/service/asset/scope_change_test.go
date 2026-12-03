@@ -1,0 +1,291 @@
+package asset
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/access/accesstest"
+	"github.com/tzf1003/touchad/internal/service/errs"
+	"github.com/tzf1003/touchad/internal/store"
+)
+
+// scopeConfirm 是原生确认框的替身：answer 决定两级确认是确认还是取消；onConfirm 模拟确认等待期间别处发生的改动。
+type scopeConfirm struct {
+	answer    bool
+	calls     int
+	onConfirm func()
+}
+
+func (c *scopeConfirm) Confirm(_ context.Context, _ access.ConfirmRequest) (bool, error) {
+	c.calls++
+	if f := c.onConfirm; f != nil {
+		c.onConfirm = nil
+		f()
+	}
+	return c.answer, nil
+}
+
+// scopeEnv 造一个带确认框替身的环境；writable=false 时不开写模式（默认只读）；conf 为 nil 时不挂确认框（fail closed）。
+func scopeEnv(t *testing.T, conf *scopeConfirm, writable bool) *env {
+	t.Helper()
+	e := newEnv(t)
+	if writable {
+		accesstest.EnableWrites(t, e.db)
+	}
+	g := access.NewGuard(e.db, e.rec, nil, nil)
+	if conf != nil {
+		g.SetConfirmer(conf)
+	}
+	e.svc = New(e.db, g, e.dir)
+	e.svc.now = func() time.Time { e.now = e.now.Add(time.Minute); return e.now }
+	return e
+}
+
+// codeOf 取守卫拒绝（access.DeniedError）或业务错误（errs）的错误码。
+func codeOf(err error) string {
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) {
+		return coded.ErrorCode()
+	}
+	return errs.Code(err)
+}
+
+// seedWorkstations 放入两台工作站（OU=Workstations）并做一次全量同步。
+func seedWorkstations(t *testing.T, e *env) {
+	t.Helper()
+	ou := "OU=Workstations,DC=corp,DC=example"
+	e.dir.put(e.computer("WS01", "aaaaaaaa-0000-0000-0000-000000000011", ou))
+	e.dir.put(e.computer("WS02", "aaaaaaaa-0000-0000-0000-000000000012", ou))
+	mustSync(t, e, true)
+}
+
+func (e *env) previewScope(t *testing.T, in ScopeChange) ScopePlan {
+	t.Helper()
+	p, err := e.svc.PreviewScope(ctx(), local, in)
+	if err != nil {
+		t.Fatalf("PreviewScope(%s): %v", in.Op, err)
+	}
+	return p
+}
+
+func (e *env) applyScope(in ScopeChange, digest string) (ScopeResult, error) {
+	return e.svc.ApplyScope(ctx(), local, in, digest)
+}
+
+func (e *env) openDomain(t *testing.T) {
+	t.Helper()
+	open := ScopeChange{Op: OpDomainOpen, DomainID: e.dom.ID}
+	p := e.previewScope(t, open)
+	if _, err := e.applyScope(open, p.Digest); err != nil {
+		t.Fatalf("开域: %v", err)
+	}
+}
+
+func ouAllow(e *env, pattern string) ScopeChange {
+	return ScopeChange{Op: OpRuleAdd, Kind: store.ScopeKindOU, Effect: store.ScopeAllow, DomainID: e.dom.ID, Pattern: pattern}
+}
+
+func TestScopeOUAllowAuthorizesGatedDevicesByDigest(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, true)
+	seedWorkstations(t, e)
+
+	// 只开域的闸门：没有放行规则时设备仍不在范围内，所以预览里没有新增设备。
+	open := ScopeChange{Op: OpDomainOpen, DomainID: e.dom.ID}
+	if p := e.previewScope(t, open); !p.Relax || len(p.Gained) != 0 {
+		t.Fatalf("开域预览：relax=%v gained=%d，期望 relax 且 0 台", p.Relax, len(p.Gained))
+	}
+	e.openDomain(t)
+	if conf.calls != 2 {
+		t.Fatalf("开域是放宽动作，应走两级确认，实际确认 %d 次", conf.calls)
+	}
+
+	rule := ouAllow(e, "OU=Workstations,DC=corp,DC=example")
+	p := e.previewScope(t, rule)
+	if len(p.Gained) != 2 || p.Gained[0].Hostname != "WS01" || p.Gained[1].Hostname != "WS02" {
+		t.Fatalf("放行规则预览：gained=%+v，期望 WS01、WS02", p.Gained)
+	}
+	if _, err := e.applyScope(rule, "stale"); codeOf(err) != CodeScopeStale {
+		t.Fatalf("摘要过期应返回 %s，实际 %v", CodeScopeStale, err)
+	}
+	if conf.calls != 2 {
+		t.Fatalf("摘要过期应在弹框前拦下，确认次数 %d", conf.calls)
+	}
+
+	if _, err := e.applyScope(rule, p.Digest); err != nil {
+		t.Fatalf("放行规则提交: %v", err)
+	}
+	if conf.calls != 4 {
+		t.Fatalf("放行规则应再走两级确认，累计 %d 次", conf.calls)
+	}
+	for _, host := range []string{"WS01", "WS02"} {
+		if a := byHost(t, e, host); a.Authorization != store.AuthAuthorized {
+			t.Fatalf("%s 应已授权，实际 %q", host, a.Authorization)
+		}
+	}
+}
+
+func TestScopeDigestRecheckInsideConfirmWritesNothing(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, true)
+	seedWorkstations(t, e)
+	e.openDomain(t)
+
+	rule := ouAllow(e, "OU=Workstations,DC=corp,DC=example")
+	p := e.previewScope(t, rule)
+	conf.onConfirm = func() {
+		// 确认框等待期间，另一个会话加入了排除 WS01 的规则：事务里重算的摘要与预览不同。
+		err := e.db.Scopes().CreateHostScope(ctx(), store.HostScope{ID: store.NewID(), ProjectID: store.DefaultProjectID,
+			Kind: store.ScopeKindHostname, Effect: store.ScopeDeny, Pattern: "ws01", CreatedBy: "other", CreatedAt: store.Now()})
+		if err != nil {
+			t.Fatalf("插入排除规则: %v", err)
+		}
+	}
+	if _, err := e.applyScope(rule, p.Digest); codeOf(err) != CodeScopeStale {
+		t.Fatalf("确认期间范围变化应返回 %s，实际 %v", CodeScopeStale, err)
+	}
+	if a := byHost(t, e, "WS02"); a.Authorization == store.AuthAuthorized {
+		t.Fatal("回滚后 WS02 不应被授权")
+	}
+	state, err := e.svc.ListScopes(ctx(), local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range state.Rules {
+		if r.Kind == store.ScopeKindOU {
+			t.Fatalf("回滚后不应留下 OU 规则：%+v", r)
+		}
+	}
+}
+
+func TestAuthorizeWhileDomainClosedIsRefusedBeforeDialog(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, true)
+	seedWorkstations(t, e)
+
+	ws := byHost(t, e, "WS01")
+	set := ScopeChange{Op: OpAssetSet, AssetID: ws.ID, Authorized: true}
+	p := e.previewScope(t, set)
+	if p.Blocked == "" {
+		t.Fatal("域未开放时显式授权应被标记为仍在范围外")
+	}
+	if _, err := e.applyScope(set, p.Digest); codeOf(err) != CodeStillOutOfScope {
+		t.Fatalf("应返回 %s，实际 %v", CodeStillOutOfScope, err)
+	}
+	if conf.calls != 0 {
+		t.Fatalf("被拦住的授权不应弹出确认框，实际 %d 次", conf.calls)
+	}
+}
+
+func TestExclusionBeatsAllowAndTightenNeedsNoDialog(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, true)
+	seedWorkstations(t, e)
+	e.openDomain(t)
+	rule := ouAllow(e, "OU=Workstations,DC=corp,DC=example")
+	if _, err := e.applyScope(rule, e.previewScope(t, rule).Digest); err != nil {
+		t.Fatalf("放行规则: %v", err)
+	}
+
+	ws := byHost(t, e, "WS01")
+	deny := ScopeChange{Op: OpRuleAdd, Kind: store.ScopeKindHostname, Effect: store.ScopeDeny, Pattern: "WS01"}
+	p := e.previewScope(t, deny)
+	if p.Relax || len(p.Lost) != 1 || p.Lost[0].ID != ws.ID {
+		t.Fatalf("排除规则预览：relax=%v lost=%+v，期望收紧且只失去 WS01", p.Relax, p.Lost)
+	}
+	before := conf.calls
+	if _, err := e.applyScope(deny, p.Digest); err != nil {
+		t.Fatalf("排除规则: %v", err)
+	}
+	if conf.calls != before {
+		t.Fatalf("收紧动作不应弹出原生确认框，确认次数从 %d 变为 %d", before, conf.calls)
+	}
+	v, err := e.svc.ScopeOf(ctx(), local, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Authorized || !v.Excluded {
+		t.Fatalf("排除后 WS01 应不在范围内且标记为被排除：%+v", v)
+	}
+	if byHost(t, e, "WS02").Authorization != store.AuthAuthorized {
+		t.Fatal("排除 WS01 不应影响 WS02")
+	}
+}
+
+func TestReadOnlyRefusesRelaxButScopeReadsWork(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, false)
+	seedWorkstations(t, e)
+
+	open := ScopeChange{Op: OpDomainOpen, DomainID: e.dom.ID}
+	p := e.previewScope(t, open)
+	if _, err := e.applyScope(open, p.Digest); codeOf(err) != "access.read_only" {
+		t.Fatalf("只读模式下开域应被拒绝为 access.read_only，实际 %v", err)
+	}
+	if conf.calls != 0 {
+		t.Fatalf("只读拒绝应发生在确认框之前，实际确认 %d 次", conf.calls)
+	}
+	if _, err := e.svc.ListScopes(ctx(), local); err != nil {
+		t.Fatalf("只读下查看范围应可用: %v", err)
+	}
+}
+
+func TestDeclinedOrMissingConfirmerLeavesScopeUnchanged(t *testing.T) {
+	t.Run("declined", func(t *testing.T) {
+		conf := &scopeConfirm{answer: false}
+		e := scopeEnv(t, conf, true)
+		open := ScopeChange{Op: OpDomainOpen, DomainID: e.dom.ID}
+		if _, err := e.applyScope(open, e.previewScope(t, open).Digest); codeOf(err) != "access.confirm_declined" {
+			t.Fatalf("取消确认应返回 access.confirm_declined，实际 %v", err)
+		}
+		if state, _ := e.svc.ListScopes(ctx(), local); len(state.OpenDomainIDs) != 0 {
+			t.Fatalf("取消后域不应打开：%v", state.OpenDomainIDs)
+		}
+	})
+	t.Run("no confirmer", func(t *testing.T) {
+		e := scopeEnv(t, nil, true)
+		open := ScopeChange{Op: OpDomainOpen, DomainID: e.dom.ID}
+		if _, err := e.applyScope(open, e.previewScope(t, open).Digest); codeOf(err) != "access.confirm_required" {
+			t.Fatalf("没有确认框应失败关闭（access.confirm_required），实际 %v", err)
+		}
+	})
+}
+
+func TestScopeRuleValidation(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, true)
+	seedWorkstations(t, e)
+	e.openDomain(t)
+
+	cases := []struct {
+		name string
+		in   ScopeChange
+		code string
+	}{
+		{"OU 不在 naming_contexts 内", ouAllow(e, "OU=X,DC=other,DC=example"), errs.CodeInvalidArgument},
+		{"OU 规则缺少域", ScopeChange{Op: OpRuleAdd, Kind: store.ScopeKindOU, Effect: store.ScopeAllow, Pattern: "OU=Workstations,DC=corp,DC=example"}, errs.CodeInvalidArgument},
+		{"主机名没有字面字符", ScopeChange{Op: OpRuleAdd, Kind: store.ScopeKindHostname, Effect: store.ScopeAllow, Pattern: "*"}, errs.CodeInvalidArgument},
+		{"网段是 /0", ScopeChange{Op: OpRuleAdd, Kind: store.ScopeKindCIDR, Effect: store.ScopeAllow, Pattern: "0.0.0.0/0"}, errs.CodeInvalidArgument},
+		{"设备显式授权不能当规则加", ScopeChange{Op: OpRuleAdd, Kind: store.ScopeKindAsset, Effect: store.ScopeAllow, Pattern: "x"}, errs.CodeInvalidArgument},
+		{"域不存在", ScopeChange{Op: OpDomainOpen, DomainID: "no-such-domain"}, errs.CodeNotFound},
+		{"重复打开域", ScopeChange{Op: OpDomainOpen, DomainID: e.dom.ID}, errs.CodeConflict},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := e.svc.PreviewScope(ctx(), local, c.in); codeOf(err) != c.code {
+				t.Fatalf("期望错误码 %s，实际 %v", c.code, err)
+			}
+		})
+	}
+
+	rule := ouAllow(e, "OU=Workstations,DC=corp,DC=example")
+	if _, err := e.applyScope(rule, e.previewScope(t, rule).Digest); err != nil {
+		t.Fatalf("放行规则: %v", err)
+	}
+	if _, err := e.svc.PreviewScope(ctx(), local, rule); codeOf(err) != errs.CodeConflict {
+		t.Fatalf("同样的规则再加一次应返回 %s，实际 %v", errs.CodeConflict, err)
+	}
+}

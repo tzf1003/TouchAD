@@ -311,6 +311,7 @@ type Store interface {
 	SavedQueries() SavedQueryRepo
 	Assets() AssetRepo
 	KnownHosts() KnownHostRepo
+	Scopes() ScopeRepo
 
 	// InTx 在事务内运行 fn；fn 里只能使用传入的 Store。fn 返回错误则回滚。
 	InTx(ctx context.Context, fn func(tx Store) error) error

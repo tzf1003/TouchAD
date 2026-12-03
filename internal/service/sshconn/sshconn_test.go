@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"net"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/access/accesstest"
 	"github.com/tzf1003/touchad/internal/audit"
+	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/sshx"
 	"github.com/tzf1003/touchad/internal/remote"
@@ -26,18 +29,22 @@ import (
 	"github.com/tzf1003/touchad/internal/store/sqlite"
 )
 
-const testPassword = "s3cret-Pw-do-not-log"
+const (
+	testPassword = "s3cret-Pw-do-not-log"
+	testIP       = "10.0.0.5" // 台账登记的 IP；fixedResolver 把任何主机名都解析到它
+)
 
 var op = access.Local("tester")
 
-type allowAll struct{}
+// fixedResolver 让任何主机名都解析到台账里登记的 IP：测试不触碰真实 DNS。
+type fixedResolver struct{}
 
-func (allowAll) Authorized(context.Context, string, remote.Device) (bool, error) { return true, nil }
+func (fixedResolver) LookupHost(context.Context, string) ([]string, error) {
+	return []string{testIP}, nil
+}
 
-type errAuthz struct{}
-
-func (errAuthz) Authorized(context.Context, string, remote.Device) (bool, error) {
-	return true, errors.New("backend down") // 同时返回 true 与错误：仍须按拒绝处理
+func (fixedResolver) LookupSRV(context.Context, string, string, string) (string, []*net.SRV, error) {
+	return "", nil, errors.New("测试中不解析 SRV")
 }
 
 type fakeCreds struct {
@@ -119,12 +126,14 @@ type env struct {
 	creds *fakeCreds
 	st    store.Store
 	sess  *fakeSession
-	key   *sshx.HostKey // 服务器当前出示的主机密钥
-	dials int
+	key   *sshx.HostKey   // 服务器当前出示的主机密钥
+	dials int             // 进入协议层拨号的次数
 	eps   []sshx.Endpoint // 每次拨号收到的 Endpoint
+	asset string          // setup 登记的默认资产（主机名 "h"，已放行）
+	rule  string          // 默认资产的放行规则 ID
 }
 
-func setup(t *testing.T, devices remote.DeviceAuthorizer, writable bool) *env {
+func setup(t *testing.T, writable bool) *env {
 	t.Helper()
 	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -133,6 +142,7 @@ func setup(t *testing.T, devices remote.DeviceAuthorizer, writable bool) *env {
 	t.Cleanup(func() { _ = db.Close() })
 	rec := audit.New(db.Audit())
 	g := access.NewGuard(db, rec, nil, nil)
+	g.SetResolver(fixedResolver{})
 	if writable {
 		accesstest.EnableWrites(t, db)
 	}
@@ -140,7 +150,7 @@ func setup(t *testing.T, devices remote.DeviceAuthorizer, writable bool) *env {
 	g.SetConfirmer(e.conf)
 	hk := newHostKey(t, "h", 22)
 	e.key = &hk
-	e.svc = New(db, g, e.creds, devices)
+	e.svc = New(db, g, e.creds)
 	e.svc.dial = func(ctx context.Context, ep sshx.Endpoint, auth sshx.Auth, verify sshx.HostKeyVerifier, _ diag.Reporter) (remote.Session, error) {
 		e.dials++
 		e.eps = append(e.eps, ep)
@@ -153,11 +163,34 @@ func setup(t *testing.T, devices remote.DeviceAuthorizer, writable bool) *env {
 		return e.sess, nil
 	}
 	e.svc.fetch = func(context.Context, sshx.Endpoint) (sshx.HostKey, error) { return *e.key, nil }
+	e.asset, e.rule = e.seed(t, "h", true)
 	return e
 }
 
-func in(host string) ConnectInput {
-	return ConnectInput{Target: Target{Host: host, Port: 22}, CredentialID: "cred1"}
+// seed 在台账登记一台手工资产（主机名 host，IP testIP）；allow 为真时再放行它（资产级 allow 规则）。
+// 返回资产 ID 与规则 ID（未放行时规则 ID 为空）。
+func (e *env) seed(t *testing.T, host string, allow bool) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	asset := store.NewID()
+	if err := e.st.Assets().Create(ctx, store.Asset{ID: asset, ProjectID: store.DefaultProjectID,
+		Source: store.AssetSourceManual, Hostname: host, IP: testIP}); err != nil {
+		t.Fatal(err)
+	}
+	if !allow {
+		return asset, ""
+	}
+	rule := store.NewID()
+	if err := e.st.Scopes().CreateHostScope(ctx, store.HostScope{ID: rule, ProjectID: store.DefaultProjectID,
+		Kind: store.ScopeKindAsset, Effect: store.ScopeAllow, AssetID: asset, CreatedBy: string(op)}); err != nil {
+		t.Fatal(err)
+	}
+	return asset, rule
+}
+
+// in 构造指向资产 asset、端口 22 的连接请求。
+func in(asset string) ConnectInput {
+	return ConnectInput{Target: Target{AssetID: asset, Port: 22}, CredentialID: "cred1"}
 }
 
 func (e *env) audits(t *testing.T) []store.AuditRecord {
@@ -177,11 +210,22 @@ func codeOf(err error) string {
 	return ""
 }
 
-func TestDefaultDeniesEveryDevice(t *testing.T) {
-	e := setup(t, nil, true) // nil → remote.DenyAll
-	_, err := e.svc.Connect(context.Background(), op, in("h"))
-	if !errors.Is(err, access.ErrDenied) || codeOf(err) != CodeDeviceNotAuthorized {
-		t.Fatalf("默认实现必须拒绝：%v", err)
+// denyCode 取 Guard 拒绝的错误码（如 access.out_of_scope）；非拒绝返回空串。
+func denyCode(err error) string {
+	var de *access.DeniedError
+	if errors.As(err, &de) {
+		return de.Code
+	}
+	return ""
+}
+
+// 不在授权清单内的资产：拒绝发生在拨号与取凭据之前，并写入拒绝审计。
+func TestOutOfScopeDeniedBeforeDial(t *testing.T) {
+	e := setup(t, true)
+	outside, _ := e.seed(t, "outside.lab.test", false)
+	_, err := e.svc.Connect(context.Background(), op, in(outside))
+	if !errors.Is(err, access.ErrDenied) || denyCode(err) != access.CodeOutOfScope {
+		t.Fatalf("不在授权清单内必须拒绝：%v", err)
 	}
 	if e.dials != 0 || e.creds.resolved != 0 {
 		t.Fatalf("拒绝前不得取凭据或拨号：dials=%d resolved=%d", e.dials, e.creds.resolved)
@@ -197,34 +241,40 @@ func TestDefaultDeniesEveryDevice(t *testing.T) {
 	}
 }
 
-func TestAuthorizerErrorFailsClosed(t *testing.T) {
-	e := setup(t, errAuthz{}, true)
-	if _, err := e.svc.Connect(context.Background(), op, in("h")); codeOf(err) != CodeDeviceNotAuthorized {
-		t.Fatalf("授权检查出错必须拒绝：%v", err)
+func TestTargetValidation(t *testing.T) {
+	e := setup(t, true)
+	ctx := context.Background()
+	if _, err := e.svc.Connect(ctx, op, ConnectInput{}); codeOf(err) != CodeInvalidTarget {
+		t.Errorf("未指定资产应被拒绝：%v", err)
+	}
+	bad := in(e.asset)
+	bad.Port = 70000
+	if _, err := e.svc.Connect(ctx, op, bad); codeOf(err) != CodeInvalidTarget {
+		t.Errorf("端口越界应被拒绝：%v", err)
 	}
 	if e.dials != 0 {
-		t.Fatal("不应拨号")
+		t.Fatal("参数错误不得拨号")
 	}
 }
 
-func TestTargetValidation(t *testing.T) {
-	e := setup(t, allowAll{}, true)
-	for _, h := range []string{"", "  ", "a b", "x/y"} {
-		if _, err := e.svc.Connect(context.Background(), op, in(h)); codeOf(err) != CodeInvalidTarget {
-			t.Errorf("主机 %q 应被拒绝：%v", h, err)
-		}
+// 拨号名与地址只来自台账与 Guard 的解析，调用方无法指定（T12）。
+func TestDialTargetComesFromLedger(t *testing.T) {
+	e := setup(t, true)
+	sess, err := e.svc.Connect(context.Background(), op, in(e.asset))
+	if err != nil {
+		t.Fatal(err)
 	}
-	bad := in("h")
-	bad.Port = 70000
-	if _, err := e.svc.Connect(context.Background(), op, bad); codeOf(err) != CodeInvalidTarget {
-		t.Errorf("端口越界应被拒绝：%v", err)
+	_ = sess.Close()
+	if len(e.eps) != 1 || e.eps[0].Host != "h" || e.eps[0].Addr.String() != testIP || e.eps[0].Port != 22 {
+		t.Fatalf("拨号目标应来自台账：%+v", e.eps)
 	}
 }
 
 func TestTOFUConfirmsThenPins(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	ctx := context.Background()
-	sess, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{Host: "Host.Lab.Test.", Port: 2222}, CredentialID: "c"})
+	asset, _ := e.seed(t, "Host.Lab.Test.", true)
+	sess, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{AssetID: asset, Port: 2222}, CredentialID: "c"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,14 +297,14 @@ func TestTOFUConfirmsThenPins(t *testing.T) {
 		t.Fatalf("已知主机记录不对：%+v", hs)
 	}
 	// 第二次：已固定且一致 → 不再确认。
-	if _, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{Host: "host.lab.test", Port: 2222}, CredentialID: "c"}); err != nil {
+	if _, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{AssetID: asset, Port: 2222}, CredentialID: "c"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.conf.reqs) != 1 {
 		t.Fatal("已固定的主机不应再弹确认")
 	}
 	// 同主机不同端口是另一台服务：独立 TOFU。
-	if _, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{Host: "host.lab.test", Port: 22}, CredentialID: "c"}); err != nil {
+	if _, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{AssetID: asset, Port: 22}, CredentialID: "c"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.conf.reqs) != 2 {
@@ -263,9 +313,9 @@ func TestTOFUConfirmsThenPins(t *testing.T) {
 }
 
 func TestTOFUDeclinedStoresNothing(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	e.conf.answer = false
-	_, err := e.svc.Connect(context.Background(), op, in("h"))
+	_, err := e.svc.Connect(context.Background(), op, in(e.asset))
 	if codeOf(err) != sshx.CodeHostKeyRejected {
 		t.Fatalf("拒绝信任应返回 %s：%v", sshx.CodeHostKeyRejected, err)
 	}
@@ -278,8 +328,8 @@ func TestTOFUDeclinedStoresNothing(t *testing.T) {
 }
 
 func TestTOFUBlockedInReadOnlyKeepsDenial(t *testing.T) {
-	e := setup(t, allowAll{}, false) // 默认只读
-	_, err := e.svc.Connect(context.Background(), op, in("h"))
+	e := setup(t, false) // 默认只读
+	_, err := e.svc.Connect(context.Background(), op, in(e.asset))
 	if !errors.Is(err, access.ErrDenied) {
 		t.Fatalf("只读模式下首次固定必须被拒绝，且保留 Guard 的拒绝原因：%v", err)
 	}
@@ -292,16 +342,16 @@ func TestTOFUBlockedInReadOnlyKeepsDenial(t *testing.T) {
 }
 
 func TestChangedHostKeyBlockedWithoutPrompt(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	ctx := context.Background()
-	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
 		t.Fatal(err)
 	}
 	old := *e.key
 	nk := newHostKey(t, "h", 22)
 	e.key = &nk
 	e.conf.reqs = nil
-	_, err := e.svc.Connect(ctx, op, in("h"))
+	_, err := e.svc.Connect(ctx, op, in(e.asset))
 	if codeOf(err) != sshx.CodeHostKeyChanged {
 		t.Fatalf("主机密钥变更必须阻断：%v", err)
 	}
@@ -329,13 +379,13 @@ func TestChangedHostKeyBlockedWithoutPrompt(t *testing.T) {
 }
 
 func TestReplaceHostKeyFlow(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	ctx := context.Background()
-	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
 		t.Fatal(err)
 	}
 	// 未变：无需替换。
-	if _, err := e.svc.ReplaceHostKey(ctx, op, in("h")); codeOf(err) != CodeKnownHostUnchanged {
+	if _, err := e.svc.ReplaceHostKey(ctx, op, in(e.asset)); codeOf(err) != CodeKnownHostUnchanged {
 		t.Fatalf("指纹未变应提示无需替换：%v", err)
 	}
 	old := *e.key
@@ -345,7 +395,7 @@ func TestReplaceHostKeyFlow(t *testing.T) {
 
 	// 拒绝 → 不变。
 	e.conf.answer = false
-	if _, err := e.svc.ReplaceHostKey(ctx, op, in("h")); !errors.Is(err, access.ErrDenied) {
+	if _, err := e.svc.ReplaceHostKey(ctx, op, in(e.asset)); !errors.Is(err, access.ErrDenied) {
 		t.Fatalf("操作员拒绝应返回 Guard 拒绝：%v", err)
 	}
 	if hs, _ := e.svc.ListKnownHosts(ctx, ""); hs[0].Fingerprint != old.Fingerprint {
@@ -355,7 +405,7 @@ func TestReplaceHostKeyFlow(t *testing.T) {
 	e.conf.answer = true
 	e.conf.reqs = nil
 	e.svc.guard.SetClock(nowPlus(10)) // 越过取消冷却
-	info, err := e.svc.ReplaceHostKey(ctx, op, in("h"))
+	info, err := e.svc.ReplaceHostKey(ctx, op, in(e.asset))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,18 +416,19 @@ func TestReplaceHostKeyFlow(t *testing.T) {
 	if !strings.Contains(tg, old.Fingerprint) || !strings.Contains(tg, nk.Fingerprint) {
 		t.Fatalf("确认框须同时展示新旧指纹：%s", tg)
 	}
-	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
 		t.Fatalf("替换后应能连接：%v", err)
 	}
-	if _, err := e.svc.ReplaceHostKey(ctx, op, ConnectInput{Target: Target{Host: "unknown"}}); codeOf(err) != CodeNoSuchKnownHost {
+	other, _ := e.seed(t, "other.lab.test", true)
+	if _, err := e.svc.ReplaceHostKey(ctx, op, in(other)); codeOf(err) != CodeNoSuchKnownHost {
 		t.Fatalf("未固定的主机无从替换：%v", err)
 	}
 }
 
 func TestForgetKnownHost(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	ctx := context.Background()
-	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
 		t.Fatal(err)
 	}
 	hs, _ := e.svc.ListKnownHosts(ctx, "")
@@ -397,9 +448,9 @@ func TestForgetKnownHost(t *testing.T) {
 }
 
 func TestKnownHostsAreProjectScoped(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	ctx := context.Background()
-	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
 		t.Fatal(err)
 	}
 	if hs, err := e.svc.ListKnownHosts(ctx, "other-project"); err != nil || len(hs) != 0 {
@@ -408,9 +459,9 @@ func TestKnownHostsAreProjectScoped(t *testing.T) {
 }
 
 func TestUnsupportedCredentialKind(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	e.creds.kind = "kerberos_keytab"
-	if _, err := e.svc.Connect(context.Background(), op, in("h")); codeOf(err) != CodeCredentialKind {
+	if _, err := e.svc.Connect(context.Background(), op, in(e.asset)); codeOf(err) != CodeCredentialKind {
 		t.Fatalf("非口令/私钥凭据不能用于 SSH：%v", err)
 	}
 	if e.dials != 0 {
@@ -419,9 +470,9 @@ func TestUnsupportedCredentialKind(t *testing.T) {
 }
 
 func TestExecAndShellGuardedAndAudited(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	ctx := context.Background()
-	sess, err := e.svc.Connect(ctx, op, in("h"))
+	sess, err := e.svc.Connect(ctx, op, in(e.asset))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,9 +514,9 @@ func TestExecAndShellGuardedAndAudited(t *testing.T) {
 }
 
 func TestExecBlockedWhenReadOnlyAgain(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	ctx := context.Background()
-	sess, err := e.svc.Connect(ctx, op, in("h"))
+	sess, err := e.svc.Connect(ctx, op, in(e.asset))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,6 +534,55 @@ func TestExecBlockedWhenReadOnlyAgain(t *testing.T) {
 	}
 }
 
+// 会话建立之后撤销授权：之后的 Exec 与 Shell 都必须被 Guard 拦下，命令不到达远端。
+func TestExecBlockedWhenScopeRevoked(t *testing.T) {
+	e := setup(t, true)
+	ctx := context.Background()
+	sess, err := e.svc.Connect(ctx, op, in(e.asset))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.Scopes().DeleteHostScope(ctx, store.DefaultProjectID, e.rule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sess.Exec(ctx, remote.Command{Line: "id"}, remote.Streams{}); denyCode(err) != access.CodeOutOfScope {
+		t.Fatalf("授权撤销后，已建立的会话也不得再执行：%v", err)
+	}
+	if _, err := sess.Shell(ctx, remote.ShellOptions{}); denyCode(err) != access.CodeOutOfScope {
+		t.Fatalf("授权撤销后不得再开终端：%v", err)
+	}
+	if len(e.sess.execs) != 0 {
+		t.Fatal("被拒绝的命令不得到达远端")
+	}
+}
+
+// 只有 TCP 阶段失败才换下一个地址；握手或认证失败时凭据不得发给第二个地址。
+func TestEachAddrStopsAfterNonTCPFailure(t *testing.T) {
+	a1 := dialaddr.Authorized(netip.MustParseAddr("10.0.0.5"))
+	a2 := dialaddr.Authorized(netip.MustParseAddr("10.0.0.6"))
+	refused := diag.New(diag.StageTCP, "net.tcp.refused", "连接被拒绝", "", true, nil)
+	var tried []string
+	if err := eachAddr([]dialaddr.Addr{a1, a2}, func(a dialaddr.Addr) error {
+		tried = append(tried, a.String())
+		if a.String() == "10.0.0.5" {
+			return refused
+		}
+		return nil
+	}); err != nil || strings.Join(tried, ",") != "10.0.0.5,10.0.0.6" {
+		t.Fatalf("TCP 失败应换下一个地址：tried=%v err=%v", tried, err)
+	}
+	tried = nil
+	if err := eachAddr([]dialaddr.Addr{a1, a2}, func(a dialaddr.Addr) error {
+		tried = append(tried, a.String())
+		return sshx.ErrHostKeyRejected("SHA256:x")
+	}); err == nil || len(tried) != 1 {
+		t.Fatalf("非 TCP 失败不得换地址：tried=%v err=%v", tried, err)
+	}
+	if err := eachAddr(nil, func(dialaddr.Addr) error { return nil }); err == nil {
+		t.Fatal("没有放行地址时必须失败")
+	}
+}
+
 func nowPlus(sec int) func() time.Time {
 	t := time.Now().Add(time.Duration(sec) * time.Minute)
 	return func() time.Time { return t }
@@ -490,15 +590,15 @@ func nowPlus(sec int) func() time.Time {
 
 // 已固定的主机密钥类型必须被锁进握手算法：否则服务器同时有多把密钥时会协商出另一类型，被误报为「已变更」。
 func TestPinnedKeyTypeRestrictsHandshakeAlgorithms(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	ctx := context.Background()
-	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.eps[0].HostKeyAlgorithms) != 0 {
 		t.Fatalf("首次连接不应限制算法：%v", e.eps[0].HostKeyAlgorithms)
 	}
-	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
 		t.Fatal(err)
 	}
 	got := e.eps[1].HostKeyAlgorithms
@@ -509,9 +609,9 @@ func TestPinnedKeyTypeRestrictsHandshakeAlgorithms(t *testing.T) {
 
 // 确认框期间记录被别处改动：Replace 与 Forget 都应以专用错误码失败，而不是静默覆盖或删除。
 func TestKnownHostChangedDuringConfirmation(t *testing.T) {
-	e := setup(t, allowAll{}, true)
+	e := setup(t, true)
 	ctx := context.Background()
-	if _, err := e.svc.Connect(ctx, op, in("h")); err != nil {
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
 		t.Fatal(err)
 	}
 	rewrite := func() {
@@ -526,7 +626,7 @@ func TestKnownHostChangedDuringConfirmation(t *testing.T) {
 	nk := newHostKey(t, "h", 22)
 	e.key = &nk
 	e.conf.onAsk = rewrite
-	if _, err := e.svc.ReplaceHostKey(ctx, op, in("h")); codeOf(err) != CodeKnownHostChanged {
+	if _, err := e.svc.ReplaceHostKey(ctx, op, in(e.asset)); codeOf(err) != CodeKnownHostChanged {
 		t.Fatalf("Replace 期间记录被改动应返回 %s：%v", CodeKnownHostChanged, err)
 	}
 	e.svc.guard.SetClock(nowPlus(10))
@@ -546,11 +646,11 @@ func TestKnownHostChangedDuringConfirmation(t *testing.T) {
 	}
 }
 
-func TestAddrBracketsIPv6(t *testing.T) {
-	if got := (Target{Host: "::1", Port: 22}).addr(); got != "[::1]:22" {
+func TestHostPortBracketsIPv6(t *testing.T) {
+	if got := hostPort("::1", 22); got != "[::1]:22" {
 		t.Fatalf("IPv6 应带方括号：%s", got)
 	}
-	if got := (Target{Host: "h.example", Port: 2222}).addr(); got != "h.example:2222" {
+	if got := hostPort("h.example", 2222); got != "h.example:2222" {
 		t.Fatal(got)
 	}
 }

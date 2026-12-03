@@ -92,7 +92,7 @@ func testAssetsCRUD(t *testing.T, s store.Store) {
 	g.DirDeletedAt = &del
 	g.OS = "Windows 11"
 	g.UpdatedAt = store.Now().Add(time.Second)
-	if err := s.Assets().Update(ctx(), g); err != nil {
+	if err := s.Assets().UpdateDirectory(ctx(), g); err != nil {
 		t.Fatal(err)
 	}
 	u, _ := s.Assets().Get(ctx(), store.DefaultProjectID, a.ID)
@@ -124,7 +124,7 @@ func testAssetsCRUD(t *testing.T, s store.Store) {
 	if err := s.Assets().Delete(ctx(), store.DefaultProjectID, a.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal(err)
 	}
-	if err := s.Assets().Update(ctx(), g); !errors.Is(err, store.ErrNotFound) {
+	if err := s.Assets().UpdateDirectory(ctx(), g); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("更新不存在的资产应 ErrNotFound: %v", err)
 	}
 }
@@ -452,7 +452,7 @@ func testAssetsProjectIsolation(t *testing.T, s store.Store) {
 	up := theirs
 	up.ProjectID = pid
 	up.OS = "hijacked"
-	if err := r.Update(ctx(), up); !errors.Is(err, store.ErrNotFound) {
+	if err := r.UpdateManual(ctx(), up); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("跨项目 Update: %v", err)
 	}
 	if err := r.SetTags(ctx(), pid, theirs.ID, []string{"x"}); !errors.Is(err, store.ErrNotFound) {
@@ -536,9 +536,10 @@ func testAssetsDirectoryUpdate(t *testing.T, s store.Store) {
 	if err := r.SetNote(ctx(), store.DefaultProjectID, a.ID, "用户备注", later); err != nil {
 		t.Fatal(err)
 	}
-	cur, _ := r.Get(ctx(), store.DefaultProjectID, a.ID)
-	cur.Authorization, cur.IP, cur.UpdatedAt = store.AuthAuthorized, "10.0.0.5", later
-	if err := r.Update(ctx(), cur); err != nil {
+	if err := r.SetIP(ctx(), store.DefaultProjectID, a.ID, "10.0.0.5", store.FieldMeta{Source: store.FieldSourceManual, At: later}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetAuthorization(ctx(), store.DefaultProjectID, a.ID, store.AuthAuthorized); err != nil {
 		t.Fatal(err)
 	}
 	// 同步用旧快照写回目录字段。
@@ -571,7 +572,7 @@ func testAssetsDirectoryUpdate(t *testing.T, s store.Store) {
 		t.Fatalf("别的项目应表现为不存在: %v", err)
 	}
 
-	// 认领孤儿：只改域与授权重置；已有域的资产不是孤儿。
+	// 认领孤儿：只改域，授权状态由服务层在同一事务里清显式授权并重算；已有域的资产不是孤儿。
 	if err := s.Domains().Delete(ctx(), d.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -580,8 +581,8 @@ func testAssetsDirectoryUpdate(t *testing.T, s store.Store) {
 		t.Fatal(err)
 	}
 	c, _ := r.Get(ctx(), store.DefaultProjectID, a.ID)
-	if c.DomainID != nd.ID || c.Authorization != store.AuthUnauthorized || c.Note != "用户备注" || c.IP != "10.0.0.5" || c.OS != "Windows 11" {
-		t.Fatalf("认领应改域并重置授权，其余不动: %+v", c)
+	if c.DomainID != nd.ID || c.Authorization != store.AuthAuthorized || c.Note != "用户备注" || c.IP != "10.0.0.5" || c.OS != "Windows 11" {
+		t.Fatalf("认领应只改域，授权与其余列不动: %+v", c)
 	}
 	if err := r.ClaimOrphan(ctx(), store.DefaultProjectID, a.ID, nd.ID, later); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("已有域的资产不能被认领: %v", err)

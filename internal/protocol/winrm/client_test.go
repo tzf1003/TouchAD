@@ -113,7 +113,7 @@ func TestHTTPSPostCancelledByBaseContext(t *testing.T) {
 	host, portS, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	port, _ := strconv.Atoi(portS)
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
-	tg := Target{Host: host, HTTPS: true, Port: port, Auth: AuthBasic, Username: "u", Password: secret.FromString("p"), TLS: TLSOptions{CAPEM: pemText}, OperationTimeout: time.Minute}
+	tg := Target{Host: host, Addr: loopbackAddr(), HTTPS: true, Port: port, Auth: AuthBasic, Username: "u", Password: secret.FromString("p"), TLS: TLSOptions{CAPEM: pemText}, OperationTimeout: time.Minute}
 	base, cancel := context.WithCancel(context.Background())
 	tr, err := newHTTPSTransporter(base, tg)
 	if err != nil {
@@ -121,7 +121,11 @@ func TestHTTPSPostCancelledByBaseContext(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { _, err := tr.Post(nil, soap.NewMessage()); done <- err }()
-	<-started
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("请求未到达服务器")
+	}
 	cancel()
 	select {
 	case err := <-done:
@@ -141,7 +145,7 @@ func TestHTTPSPostRejectsUntrustedCertificate(t *testing.T) {
 	defer srv.Close()
 	host, portS, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	port, _ := strconv.Atoi(portS)
-	tg := Target{Host: host, HTTPS: true, Port: port, Auth: AuthBasic, Username: "u", Password: secret.FromString("p"), OperationTimeout: time.Minute}
+	tg := Target{Host: host, Addr: loopbackAddr(), HTTPS: true, Port: port, Auth: AuthBasic, Username: "u", Password: secret.FromString("p"), OperationTimeout: time.Minute}
 	tr, err := newHTTPSTransporter(context.Background(), tg)
 	if err != nil {
 		t.Fatal(err)

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/service/asset"
 	"github.com/tzf1003/touchad/internal/service/security"
 )
 
@@ -26,10 +27,12 @@ var AccessChangedEvent = mygo.NewEvent[AccessStateDTO]("access:changed")
 
 // AccessService 是访问控制开关的专用入口：安全设置不走通用 SettingsService。
 // 放松（开启写模式、取消审批人约束）会弹系统原生确认框，页面无法绕过。
+// 授权清单（范围规则、域闸门）也归这里：它们是安全边界，放宽动作的两级确认由 asset.Service 经 Guard 完成。
 type AccessService struct {
-	m     *Mapper
-	actor func() access.Actor
-	svc   atomic.Pointer[security.Service]
+	m      *Mapper
+	actor  func() access.Actor
+	svc    atomic.Pointer[security.Service]
+	scopes atomic.Pointer[asset.Service]
 }
 
 // NewAccessService 创建尚未装配的外壳。

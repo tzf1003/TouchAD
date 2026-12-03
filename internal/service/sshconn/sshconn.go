@@ -1,5 +1,5 @@
 // Package sshconn 是 SSH 连接器的服务层（#28，ARCHITECTURE.md §6.3）：
-// 设备授权（fail-closed）→ Guard + 审计 → 取凭据 → 带主机密钥校验的拨号 → 返回被 Guard 包装的 remote.Session。
+// Guard 范围检查（只接受资产 ID；拨号名与地址由台账与授权清单解析）→ 审计 → 取凭据 → 带主机密钥校验的拨号 → 返回被 Guard 包装的 remote.Session。
 //
 // 主机密钥采用 TOFU：首次连接时由 Go 侧原生确认框展示 SHA256 指纹，确认后才写入 ssh_known_hosts（按项目隔离）；
 // 已固定的主机密钥发生变化一律阻断并告警——没有任何「忽略并继续」的连接参数，处置只能走显式的
@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/sshx"
 	"github.com/tzf1003/touchad/internal/remote"
@@ -26,12 +27,11 @@ import (
 
 // 错误码。
 const (
-	CodeDeviceNotAuthorized = "remote.device_not_authorized"
-	CodeInvalidTarget       = "remote.invalid_target"
-	CodeCredentialKind      = "remote.credential_kind"
-	CodeNoSuchKnownHost     = "ssh.known_host.not_found"
-	CodeKnownHostChanged    = "ssh.known_host.changed"
-	CodeKnownHostUnchanged  = "ssh.known_host.unchanged"
+	CodeInvalidTarget      = "remote.invalid_target"
+	CodeCredentialKind     = "remote.credential_kind"
+	CodeNoSuchKnownHost    = "ssh.known_host.not_found"
+	CodeKnownHostChanged   = "ssh.known_host.changed"
+	CodeKnownHostUnchanged = "ssh.known_host.unchanged"
 )
 
 // Credentials 是取凭据明文的窄接口（由 *credential.Service 实现）。调用方负责 Zero 返回的 Secret。
@@ -47,34 +47,28 @@ type (
 
 // Service 是 SSH 连接器服务。
 type Service struct {
-	st      store.Store
-	guard   *access.Guard
-	creds   Credentials
-	devices remote.DeviceAuthorizer
-	dial    DialFunc
-	fetch   FetchFunc
+	st    store.Store
+	guard *access.Guard
+	creds Credentials
+	dial  DialFunc
+	fetch FetchFunc
 }
 
-// New 构造服务。devices 为 nil 时用 remote.DenyAll：#26 设备授权落地之前，任何连接都会被拒绝（fail-closed）。
-func New(st store.Store, guard *access.Guard, creds Credentials, devices remote.DeviceAuthorizer) *Service {
-	if devices == nil {
-		devices = remote.DenyAll{}
-	}
-	return &Service{st: st, guard: guard, creds: creds, devices: devices, dial: dialSSH, fetch: sshx.FetchHostKey}
+// New 构造服务。授权范围由 Guard 统一判定（资产须在授权清单内），这里不再有单独的设备门。
+func New(st store.Store, guard *access.Guard, creds Credentials) *Service {
+	return &Service{st: st, guard: guard, creds: creds, dial: dialSSH, fetch: sshx.FetchHostKey}
 }
 
-// Target 是一台 SSH 目标。
+// Target 是一台 SSH 目标。只给资产 ID：拨号名与地址由 Guard 从台账与授权清单解析（T12），调用方无法指定。
 type Target struct {
 	ProjectID string // 空取默认项目
-	AssetID   string // 资产台账 ID，可空
-	Host      string
-	Port      int // 0 取 22
+	AssetID   string // 资产台账 ID，必填
+	Port      int    // 0 取 22
 }
 
 func (t Target) norm() (Target, error) {
-	t.Host = normHost(t.Host)
-	if t.Host == "" || strings.ContainsAny(t.Host, " \t\r\n/") {
-		return t, errs.New(CodeInvalidTarget, "主机名为空或含非法字符")
+	if t.AssetID == "" {
+		return t, errs.New(CodeInvalidTarget, "必须指定资产")
 	}
 	if t.Port == 0 {
 		t.Port = 22
@@ -88,23 +82,18 @@ func (t Target) norm() (Target, error) {
 	return t, nil
 }
 
-// addr 是展示用的「主机:端口」；IPv6 字面量带方括号（[::1]:22），避免与端口混淆。
-func (t Target) addr() string { return net.JoinHostPort(t.Host, strconv.Itoa(t.Port)) }
-func (t Target) device() remote.Device {
-	return remote.Device{AssetID: t.AssetID, Host: t.Host, Port: t.Port}
-}
+// hostPort 是展示与审计用的「主机:端口」；IPv6 字面量带方括号（[::1]:22），避免与端口混淆。
+func hostPort(host string, port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
 
 // ConnectInput 是一次连接请求。
 type ConnectInput struct {
 	Target
 	CredentialID string
-	// Addr 可选，覆盖 DNS（"ip" 或 "ip:port"）；只用于实验环境与测试，不进已知主机记录。
-	Addr string
-	// Report 接收分阶段诊断（dns/tcp/handshake/hostkey/auth），可空。
+	// Report 接收分阶段诊断（tcp/handshake/hostkey/auth），可空。
 	Report diag.Reporter
 }
 
-// normHost：去空白、去末尾点、小写。已固定的主机密钥按「主机名字面值」生效，改写主机名视为新主机。
+// normHost：去空白、去末尾点、小写。已固定的主机密钥按拨号名的字面值生效。
 func normHost(h string) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
 }
@@ -115,28 +104,17 @@ func (s *Service) Connect(ctx context.Context, actor access.Actor, in ConnectInp
 	if err != nil {
 		return nil, err
 	}
-	base := access.Request{Actor: actor, Action: access.ActRemoteSSHConnect, ProjectID: t.ProjectID,
-		TargetType: "ssh", TargetID: targetID(t), TargetHost: t.Host,
-		Summary: "SSH 连接 " + t.addr(), SummaryEN: "SSH connect to " + t.addr()}
-
-	// 设备授权：先于一切连接动作；任何不确定（出错、未实现）都按拒绝处理。
-	ok, aerr := s.devices.Authorized(ctx, t.ProjectID, t.device())
-	if aerr != nil || !ok {
-		reason := "该设备未被授权为远程管理目标"
-		if aerr != nil {
-			reason = "设备授权检查失败，按拒绝处理"
-			slog.Warn("ssh: 设备授权检查失败", "host", t.Host, "port", t.Port, "err", aerr)
-		}
-		return nil, s.guard.Reject(ctx, base, CodeDeviceNotAuthorized, reason)
-	}
-
-	base.Detail = map[string]any{"host": t.Host, "port": t.Port, "credential_id": in.CredentialID}
-	gr, err := s.guard.Check(ctx, base)
+	// 范围检查在任何拨号、取凭据之前：资产不在授权清单内即拒绝，拒绝同样写审计。
+	gr, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActRemoteSSHConnect, ProjectID: t.ProjectID,
+		TargetType: access.TargetAsset, TargetID: t.AssetID,
+		Summary: "SSH 连接设备", SummaryEN: "SSH connect to device",
+		Detail: map[string]any{"port": t.Port, "credential_id": in.CredentialID}})
 	if err != nil {
 		return nil, err
 	}
-	detail := map[string]any{"host": t.Host, "port": t.Port, "credential_id": in.CredentialID}
-	sess, err := s.connect(ctx, actor, t, in, detail)
+	host := normHost(gr.DialHost())
+	detail := map[string]any{"host": host, "port": t.Port, "credential_id": in.CredentialID}
+	sess, err := s.connect(ctx, actor, gr, t, host, in, detail)
 	if ferr := gr.Finish(ctx, err, detail); err == nil && ferr != nil {
 		if sess != nil {
 			_ = sess.Close()
@@ -149,14 +127,11 @@ func (s *Service) Connect(ctx context.Context, actor access.Actor, in ConnectInp
 	return sess, nil
 }
 
-func targetID(t Target) string {
-	if t.AssetID != "" {
-		return t.AssetID
+func (s *Service) connect(ctx context.Context, actor access.Actor, gr *access.Grant, t Target, host string, in ConnectInput, detail map[string]any) (remote.Session, error) {
+	addrs, err := s.guard.AuthorizeDial(ctx, gr) // 拨号地址只能来自这里；在取凭据之前完成
+	if err != nil {
+		return nil, err
 	}
-	return t.addr()
-}
-
-func (s *Service) connect(ctx context.Context, actor access.Actor, t Target, in ConnectInput, detail map[string]any) (remote.Session, error) {
 	res, err := s.creds.Resolve(ctx, in.CredentialID)
 	if err != nil {
 		return nil, err
@@ -174,64 +149,92 @@ func (s *Service) connect(ctx context.Context, actor access.Actor, t Target, in 
 	detail["credential_kind"] = res.Info.Kind
 	detail["username"] = res.Info.Username
 
-	ep := sshx.Endpoint{Host: t.Host, Port: t.Port, Addr: in.Addr}
-	if kh, err := s.st.KnownHosts().Get(ctx, t.ProjectID, t.Host, t.Port); err == nil {
+	var algs []string
+	if kh, err := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.Port); err == nil {
 		// 已固定：只接受同类型的主机密钥，避免服务器同时有多种密钥时协商出另一种而误报「已变更」。
-		ep.HostKeyAlgorithms = sshx.AlgorithmsFor(kh.KeyType)
+		algs = sshx.AlgorithmsFor(kh.KeyType)
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
 
-	var denied error // 校验中被 Guard 拒绝（只读、未能确认……）：向上原样返回，保留拒绝原因
+	var denied error // 校验中被 Guard 拒绝（未能确认……）：向上原样返回，保留拒绝原因
 	verify := func(ctx context.Context, hk sshx.HostKey) error {
 		detail["host_key_fingerprint"] = hk.Fingerprint
 		detail["host_key_type"] = hk.Type
-		err := s.verifyHostKey(ctx, actor, t, hk)
+		err := s.verifyHostKey(ctx, actor, t, host, hk)
 		var de *access.DeniedError
 		if errors.As(err, &de) {
 			denied = err
 		}
 		return err
 	}
-	cl, err := s.dial(ctx, ep, auth, verify, in.Report)
+	var cl remote.Session
+	err = eachAddr(addrs, func(a dialaddr.Addr) error {
+		c, derr := s.dial(ctx, sshx.Endpoint{Host: host, Addr: a, Port: t.Port, HostKeyAlgorithms: algs}, auth, verify, in.Report)
+		if derr != nil {
+			return derr
+		}
+		cl = c
+		return nil
+	})
 	if err != nil {
 		if denied != nil {
 			return nil, denied
 		}
 		return nil, err
 	}
-	return &guarded{svc: s, inner: cl, actor: actor, target: t}, nil
+	return &guarded{svc: s, inner: cl, actor: actor, target: t, host: host}, nil
+}
+
+// eachAddr 依次尝试 Guard 放行的地址。只有 TCP 阶段失败（尚未握手、未发送任何凭据）才换下一个地址；
+// 认证、主机密钥等失败立即返回，凭据不会发给第二个地址上的服务。
+func eachAddr(addrs []dialaddr.Addr, try func(dialaddr.Addr) error) error {
+	if len(addrs) == 0 {
+		return errors.New("sshconn: 没有放行的拨号地址")
+	}
+	var err error
+	for _, a := range addrs {
+		if err = try(a); err == nil || !tcpStage(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func tcpStage(err error) bool {
+	de, ok := diag.As(err)
+	return ok && de.Stage == diag.StageTCP
 }
 
 // verifyHostKey 是 TOFU 的核心：已固定且一致 → 放行；已固定但不同 → 阻断并告警；未固定 → 原生确认后固定。
-func (s *Service) verifyHostKey(ctx context.Context, actor access.Actor, t Target, hk sshx.HostKey) error {
-	kh, err := s.st.KnownHosts().Get(ctx, t.ProjectID, t.Host, t.Port)
+func (s *Service) verifyHostKey(ctx context.Context, actor access.Actor, t Target, host string, hk sshx.HostKey) error {
+	kh, err := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.Port)
 	switch {
 	case err == nil:
-		return s.compare(t, kh, hk)
+		return s.compare(host, t.Port, kh, hk)
 	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}
-	if err := s.trustFirstUse(ctx, actor, t, hk); err != nil {
+	if err := s.trustFirstUse(ctx, actor, t, host, hk); err != nil {
 		if errors.Is(err, store.ErrConflict) { // 并发首连：别处刚固定了，重读后比对
-			kh, gerr := s.st.KnownHosts().Get(ctx, t.ProjectID, t.Host, t.Port)
+			kh, gerr := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.Port)
 			if gerr != nil {
 				return gerr
 			}
-			return s.compare(t, kh, hk)
+			return s.compare(host, t.Port, kh, hk)
 		}
 		return err
 	}
 	return nil
 }
 
-func (s *Service) compare(t Target, kh store.KnownHost, hk sshx.HostKey) error {
+func (s *Service) compare(host string, port int, kh store.KnownHost, hk sshx.HostKey) error {
 	if kh.KeyType == hk.Type && bytes.Equal(kh.PublicKey, hk.Blob) {
 		return nil
 	}
 	// 阻断：不弹「是否继续」——主机密钥变化可能是重装，也可能是中间人，必须带外核实后走显式替换。
-	slog.Warn("ssh: 主机密钥已变更，连接被阻断", "host", t.Host, "port", t.Port, "pinned", kh.Fingerprint, "presented", hk.Fingerprint)
-	return sshx.ErrHostKeyChanged(t.addr(), kh.Fingerprint, hk.Fingerprint)
+	slog.Warn("ssh: 主机密钥已变更，连接被阻断", "host", host, "port", port, "pinned", kh.Fingerprint, "presented", hk.Fingerprint)
+	return sshx.ErrHostKeyChanged(hostPort(host, port), kh.Fingerprint, hk.Fingerprint)
 }
 
 // oobHint 给出带外核对指纹的做法，路径按实际的主机密钥类型给出（服务器可能只启用了 rsa 或 ecdsa）。
@@ -254,13 +257,14 @@ func oobHint(keyType string) (zh, en string) {
 	return zh, en
 }
 
-func (s *Service) trustFirstUse(ctx context.Context, actor access.Actor, t Target, hk sshx.HostKey) error {
+func (s *Service) trustFirstUse(ctx context.Context, actor access.Actor, t Target, host string, hk sshx.HostKey) error {
 	oobZH, oobEN := oobHint(hk.Type)
+	at := hostPort(host, t.Port)
 	gr, err := s.guard.Check(ctx, access.Request{
 		Actor: actor, Action: access.ActRemoteSSHHostKeyTrust, ProjectID: t.ProjectID, Risk: access.RiskHigh,
-		TargetType: "ssh", TargetID: targetID(t), TargetHost: t.Host,
-		Summary:   "首次连接 " + t.addr() + "：信任并固定其 SSH 主机密钥",
-		SummaryEN: "First connection to " + t.addr() + ": trust and pin its SSH host key",
+		TargetType: "ssh", TargetID: t.AssetID, TargetHost: host,
+		Summary:   "首次连接 " + at + "：信任并固定其 SSH 主机密钥",
+		SummaryEN: "First connection to " + at + ": trust and pin its SSH host key",
 		Risks: []string{
 			"首次信任（TOFU）：此刻若连接被中间人劫持，固定下来的就是攻击者的密钥，之后的连接都会被骗",
 			"确认后，凭据会发送给出示该密钥的服务器",
@@ -271,9 +275,9 @@ func (s *Service) trustFirstUse(ctx context.Context, actor access.Actor, t Targe
 			"After you confirm, credentials will be sent to the server presenting this key.",
 			oobEN,
 		},
-		Targets: []string{t.addr(), "类型 / type: " + hk.Type, "指纹 / fingerprint: " + hk.Fingerprint},
+		Targets: []string{at, "类型 / type: " + hk.Type, "指纹 / fingerprint: " + hk.Fingerprint},
 		Digest:  hk.Fingerprint,
-		Detail:  map[string]any{"host": t.Host, "port": t.Port, "key_type": hk.Type, "fingerprint": hk.Fingerprint},
+		Detail:  map[string]any{"host": host, "port": t.Port, "key_type": hk.Type, "fingerprint": hk.Fingerprint},
 	})
 	if err != nil {
 		var de *access.DeniedError
@@ -283,9 +287,9 @@ func (s *Service) trustFirstUse(ctx context.Context, actor access.Actor, t Targe
 		return err
 	}
 	now := store.Now()
-	cerr := s.st.KnownHosts().Create(ctx, store.KnownHost{ID: store.NewID(), ProjectID: t.ProjectID, Host: t.Host, Port: t.Port,
+	cerr := s.st.KnownHosts().Create(ctx, store.KnownHost{ID: store.NewID(), ProjectID: t.ProjectID, Host: host, Port: t.Port,
 		KeyType: hk.Type, PublicKey: hk.Blob, Fingerprint: hk.Fingerprint, CreatedBy: string(actor), CreatedAt: now, UpdatedAt: now})
-	if ferr := gr.Finish(ctx, cerr, map[string]any{"host": t.Host, "port": t.Port, "key_type": hk.Type, "fingerprint": hk.Fingerprint}); cerr != nil {
+	if ferr := gr.Finish(ctx, cerr, map[string]any{"host": host, "port": t.Port, "key_type": hk.Type, "fingerprint": hk.Fingerprint}); cerr != nil {
 		return cerr
 	} else if ferr != nil {
 		return ferr

@@ -88,7 +88,7 @@ func Dial(ctx context.Context, ep Endpoint, auth Auth, verify HostKeyVerifier, r
 
 // dialSSH 做 dns/tcp 与 SSH 握手（含认证，若 cfg 里有 Auth）。ctx 取消会关闭连接。
 func dialSSH(ctx context.Context, ep Endpoint, cfg *ssh.ClientConfig, report diag.Reporter) (*ssh.Client, error) {
-	probe, err := netprobe.Connect(ctx, ep.Resolver, netprobe.Target{Host: ep.Host, Addr: ep.Addr, Port: ep.port(), Timeout: ep.timeout()}, report)
+	probe, err := netprobe.ConnectAddr(ctx, ep.Addr, ep.port(), ep.timeout(), report)
 	if err != nil {
 		return nil, fixNetHint(err)
 	}

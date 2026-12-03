@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jcmturner/gokrb5/v8/config"
+
 	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/secret"
@@ -82,6 +84,37 @@ func TestLoginWithoutAuthorizedKDCFails(t *testing.T) {
 	cfg.KDCs = []KDC{{}}
 	if _, err := Login(context.Background(), cfg, nil); err == nil || codeOf(err) != "net.addr.unauthorized" {
 		t.Fatalf("零地址 KDC 应报 net.addr.unauthorized，实际 %v", err)
+	}
+}
+
+// 取票据时 gokrb5 只用 krb5.conf 的 [realms] 找 KDC（sendKDCTCP/sendKDCUDP 调 GetKDCs）。
+// 区域没列出时必须直接报错：dns_lookup_kdc 关闭，不做 SRV 发现，也就不会向别的地址发包。
+func TestTicketRequestForUnlistedRealmFailsDirectly(t *testing.T) {
+	text, err := Krb5Conf("CORP.EXAMPLE.TEST", []KDC{{Addr: authorized(t, "10.0.0.1")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := config.NewFromString(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conf.LibDefaults.DNSLookupKDC || conf.LibDefaults.DNSLookupRealm {
+		t.Fatal("dns_lookup_kdc 与 dns_lookup_realm 必须关闭")
+	}
+	for _, tcp := range []bool{true, false} {
+		if n, kdcs, err := conf.GetKDCs("OTHER.TEST", tcp); err == nil || n != 0 || len(kdcs) != 0 {
+			t.Fatalf("未列出的区域（tcp=%v）应直接报错，实际 n=%d kdcs=%v err=%v", tcp, n, kdcs, err)
+		}
+	}
+	// 正面对照：已列出的区域解析到放行的那台 KDC。
+	n, kdcs, err := conf.GetKDCs("CORP.EXAMPLE.TEST", true)
+	if err != nil || n != 1 {
+		t.Fatalf("已列出的区域应解析到 1 台 KDC：n=%d err=%v", n, err)
+	}
+	for _, addr := range kdcs {
+		if addr != "10.0.0.1:88" {
+			t.Fatalf("KDC 应为放行地址 10.0.0.1:88，实际 %s", addr)
+		}
 	}
 }
 

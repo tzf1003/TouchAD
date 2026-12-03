@@ -194,6 +194,36 @@ func (s *AssetService) SetFavorite(ctx context.Context, id string, favorite bool
 	return out, s.m.Err(err)
 }
 
+// AuthorizePreview 预览显式授权或取消授权一台设备会让哪些设备获得或失去授权（只读）。结果的 digest 交给 SetAuthorized。
+func (s *AssetService) AuthorizePreview(ctx context.Context, id string, authorized bool) (ScopePlanDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return ScopePlanDTO{}, err
+	}
+	out, err := svc.PreviewScope(ctx, a, asset.ScopeChange{Op: asset.OpAssetSet, AssetID: id, Authorized: authorized})
+	return out, s.m.Err(err)
+}
+
+// SetAuthorized 显式授权或取消授权一台设备。expectDigest 必须取自 AuthorizePreview；授权（放宽）走两级原生确认框，取消授权不弹框。
+func (s *AssetService) SetAuthorized(ctx context.Context, id string, authorized bool, expectDigest string) (AssetDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return AssetDTO{}, err
+	}
+	out, err := svc.SetAuthorized(ctx, a, id, authorized, expectDigest)
+	return out, s.m.Err(err)
+}
+
+// Scope 返回一台设备的范围判定：为什么在范围内、为什么不在（设备详情的授权原因用）。
+func (s *AssetService) Scope(ctx context.Context, id string) (AssetScopeVerdictDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return AssetScopeVerdictDTO{}, err
+	}
+	out, err := svc.ScopeOf(ctx, a, id)
+	return out, s.m.Err(err)
+}
+
 // Sync 从目录同步计算机对象（默认增量；opts.full 强制全量）。进度经 asset:sync 事件广播。
 func (s *AssetService) Sync(ctx context.Context, domainID string, opts AssetSyncOptionsDTO) (AssetSyncResultDTO, error) {
 	svc, a, err := s.ready()

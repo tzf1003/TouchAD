@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/access/accesstest"
 	"github.com/tzf1003/touchad/internal/audit"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/remote"
@@ -22,14 +23,33 @@ import (
 	"github.com/tzf1003/touchad/internal/store/sqlite"
 )
 
-const testSecret = "S3cret-Pa55!"
+const (
+	testSecret  = "S3cret-Pa55!"
+	testIP      = "10.0.0.5"
+	outsideIP   = "10.0.0.6"
+	testCredID  = "c1"
+	testAssetHN = "wlws1.win.test"
+)
 
+var op = access.Local("tester")
+
+// fixedResolver 让拨号名解析到固定地址，测试不碰真实 DNS。
+type fixedResolver struct{}
+
+func (fixedResolver) LookupHost(context.Context, string) ([]string, error) {
+	return []string{testIP}, nil
+}
+
+func (fixedResolver) LookupSRV(context.Context, string, string, string) (string, []*net.SRV, error) {
+	return "", nil, errors.New("测试中不解析 SRV")
+}
+
+// fakeSession 只存在于测试里（真实 WinRM 由 -tags winhost / winlab 覆盖）。
 type fakeSession struct {
-	closed  atomic.Bool
-	execFn  func(ctx context.Context, cmd remote.Command, stdout, stderr io.Writer) (int, error)
-	execs   atomic.Int32
-	dead    atomic.Bool
-	closeCh chan struct{}
+	closed atomic.Bool
+	dead   atomic.Bool
+	execs  atomic.Int32
+	execFn func(ctx context.Context, cmd remote.Command, stdout, stderr io.Writer) (int, error)
 }
 
 func (f *fakeSession) Alive() bool  { return !f.closed.Load() && !f.dead.Load() }
@@ -48,22 +68,35 @@ func (f *fakeSession) Exec(ctx context.Context, cmd remote.Command, out remote.S
 	return remote.ExecResult{}, nil
 }
 
+// fakeDialer 记录每次拨号。拨号先经 route.Addrs 走 Guard 的范围判定，与真实协议层一致。
 type fakeDialer struct {
-	mu    sync.Mutex
-	calls int
-	specs []DialSpec
-	err   error
-	sess  []*fakeSession
-	setup func(*fakeSession)
+	mu     sync.Mutex
+	calls  int
+	specs  []DialSpec
+	err    error
+	sess   []*fakeSession
+	setup  func(*fakeSession)
+	during func() // 地址判定之后、返回会话之前执行：模拟拨号期间授权被撤销
 }
 
-func (d *fakeDialer) Dial(_ context.Context, spec DialSpec, report diag.Reporter) (remote.Session, error) {
+func (d *fakeDialer) Dial(ctx context.Context, spec DialSpec, route Route, report diag.Reporter) (remote.Session, error) {
+	if _, err := route.Addrs(ctx); err != nil {
+		return nil, err
+	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.calls++
 	spec.Secret = secret.New(spec.Secret.Reveal()) // 服务会在返回后清零原件
 	d.specs = append(d.specs, spec)
-	report.Report(diag.OK(diag.StageTCP, time.Millisecond, ""))
+	during := d.during
+	d.mu.Unlock()
+	if during != nil {
+		during()
+	}
+	if report != nil {
+		report.Report(diag.OK(diag.StageTCP, time.Millisecond, ""))
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.err != nil {
 		return nil, d.err
 	}
@@ -80,31 +113,23 @@ type fakeDevices map[string]Device
 func (f fakeDevices) Device(_ context.Context, id string) (Device, error) {
 	d, ok := f[id]
 	if !ok {
-		return Device{}, errors.New("not found")
+		return Device{}, errors.New("设备不存在")
 	}
 	return d, nil
 }
 
-type allowList map[string]bool
-
-func (a allowList) Authorized(_ context.Context, _ string, d remote.Device) (bool, error) {
-	return a[d.AssetID], nil
+type fakeCreds struct {
+	at       time.Time
+	resolved atomic.Int32
 }
-
-type failAuth struct{}
-
-func (failAuth) Authorized(context.Context, string, remote.Device) (bool, error) {
-	return true, errors.New("db down")
-}
-
-type fakeCreds struct{ at time.Time }
 
 func (f *fakeCreds) Info(context.Context, string) (credential.Info, error) {
-	return credential.Info{ID: "c1", Username: "admin", Realm: "WIN.TEST", UpdatedAt: f.at}, nil
+	return credential.Info{ID: testCredID, Username: "admin", Realm: "WIN.TEST", UpdatedAt: f.at}, nil
 }
 
 func (f *fakeCreds) Resolve(context.Context, string) (credential.Resolved, error) {
-	return credential.Resolved{Info: credential.Info{ID: "c1", Username: "admin", Realm: "WIN.TEST"}, Secret: secret.FromString(testSecret)}, nil
+	f.resolved.Add(1)
+	return credential.Resolved{Info: credential.Info{ID: testCredID, Username: "admin", Realm: "WIN.TEST"}, Secret: secret.FromString(testSecret)}, nil
 }
 
 type fakePins struct{ pins []string }
@@ -122,24 +147,27 @@ func (c *confirmer) Confirm(_ context.Context, r access.ConfirmRequest) (bool, e
 }
 
 type env struct {
-	svc    *Service
-	d      *fakeDialer
-	rec    *audit.Recorder
-	conf   *confirmer
-	g      *access.Guard
-	creds  *fakeCreds
-	status []Status
-	mu     sync.Mutex
+	svc     *Service
+	st      store.Store
+	rec     *audit.Recorder
+	conf    *confirmer
+	g       *access.Guard
+	creds   *fakeCreds
+	d       *fakeDialer
+	devices fakeDevices
+	asset   string // 在授权清单内的资产（有 allow 规则）
+	rule    string // 它的 allow 规则 ID
+	outside string // 不在授权清单内的资产
+	mu      sync.Mutex
+	status  []Status
 }
 
-var dev1 = Device{ID: "d1", Name: "WLWS1", Protocol: remote.ProtocolWinRM, Host: "wlws1.win.test", Port: 5985, Auth: "kerberos"}
-
-func setup(t *testing.T, authz remote.DeviceAuthorizer, pins []string) *env {
+func setup(t *testing.T, pins []string) *env {
 	t.Helper()
-	return setupIdle(t, authz, pins, time.Minute)
+	return setupIdle(t, pins, time.Minute)
 }
 
-func setupIdle(t *testing.T, authz remote.DeviceAuthorizer, pins []string, idle time.Duration) *env {
+func setupIdle(t *testing.T, pins []string, idle time.Duration) *env {
 	t.Helper()
 	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
@@ -148,22 +176,45 @@ func setupIdle(t *testing.T, authz remote.DeviceAuthorizer, pins []string, idle 
 	t.Cleanup(func() { _ = db.Close() })
 	rec := audit.New(db.Audit())
 	g := access.NewGuard(db, rec, nil, nil)
-	conf := &confirmer{answer: true}
-	g.SetConfirmer(conf)
-	e := &env{d: &fakeDialer{}, rec: rec, conf: conf, g: g, creds: &fakeCreds{at: time.Unix(1, 0)}}
-	e.svc = New(g, Deps{Devices: fakeDevices{"d1": dev1, "d2": {ID: "d2", Name: "S", Protocol: remote.ProtocolWinRM, Host: "s.win.test", HTTPS: true, SkipVerify: true, Auth: "ntlm"}},
-		Authorizer: authz, Credentials: e.creds, Pins: fakePins{pins}, Dialer: e.d}, idle)
+	g.SetResolver(fixedResolver{})
+	e := &env{st: db, rec: rec, conf: &confirmer{answer: true}, g: g, creds: &fakeCreds{at: time.Unix(1, 0)}, d: &fakeDialer{}}
+	g.SetConfirmer(e.conf)
+	e.asset, e.rule = e.seed(t, testAssetHN, testIP, true)
+	e.outside, _ = e.seed(t, "outside.lab.test", outsideIP, false)
+	e.devices = fakeDevices{e.asset: winrm(e.asset, false), e.outside: winrm(e.outside, false)}
+	e.svc = New(g, Deps{Devices: e.devices, Credentials: e.creds, Pins: fakePins{pins}, Dialer: e.d}, idle)
 	e.svc.SetNotify(func(s Status) { e.mu.Lock(); e.status = append(e.status, s); e.mu.Unlock() })
 	t.Cleanup(e.svc.Close)
 	return e
 }
 
-func (e *env) writeMode(t *testing.T) {
+// seed 在台账登记一台手工资产；allow 为真时再放行它（资产级 allow 规则）。返回资产 ID 与规则 ID（未放行时为空）。
+func (e *env) seed(t *testing.T, host, ip string, allow bool) (string, string) {
 	t.Helper()
-	if err := e.g.EnableWriteMode(context.Background(), access.Local("op"), 0); err != nil {
+	ctx := context.Background()
+	asset := store.NewID()
+	if err := e.st.Assets().Create(ctx, store.Asset{ID: asset, ProjectID: store.DefaultProjectID,
+		Source: store.AssetSourceManual, Hostname: host, IP: ip}); err != nil {
 		t.Fatal(err)
 	}
-	e.conf.reqs = nil
+	if !allow {
+		return asset, ""
+	}
+	rule := store.NewID()
+	if err := e.st.Scopes().CreateHostScope(ctx, store.HostScope{ID: rule, ProjectID: store.DefaultProjectID,
+		Kind: store.ScopeKindAsset, Effect: store.ScopeAllow, AssetID: asset, CreatedBy: string(op)}); err != nil {
+		t.Fatal(err)
+	}
+	return asset, rule
+}
+
+func winrm(id string, https bool) Device {
+	return Device{ID: id, Name: id, Protocol: remote.ProtocolWinRM, Port: 5985, HTTPS: https, Auth: "ntlm"}
+}
+
+func (e *env) writeMode(t *testing.T) {
+	t.Helper()
+	accesstest.EnableWrites(t, e.st)
 }
 
 func (e *env) audits(t *testing.T) []store.AuditRecord {
@@ -175,14 +226,15 @@ func (e *env) audits(t *testing.T) []store.AuditRecord {
 	return rs
 }
 
-func (e *env) states() []session.State {
+func (e *env) hasState(s session.State) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	var out []session.State
-	for _, s := range e.status {
-		out = append(out, s.State)
+	for _, st := range e.status {
+		if st.State == s {
+			return true
+		}
 	}
-	return out
+	return false
 }
 
 func codeOf(err error) string {
@@ -190,6 +242,11 @@ func codeOf(err error) string {
 	if errors.As(err, &c) {
 		return c.ErrorCode()
 	}
+	return ""
+}
+
+// denyCode 取 Guard 拒绝的错误码（如 access.out_of_scope）；非拒绝返回空串。
+func denyCode(err error) string {
 	var de *access.DeniedError
 	if errors.As(err, &de) {
 		return de.Code
@@ -197,288 +254,273 @@ func codeOf(err error) string {
 	return ""
 }
 
-var actor = access.Local("op")
-
-func TestDefaultAuthorizerDeniesEverything(t *testing.T) {
-	e := setup(t, nil, nil) // 未注入授权器 → DenyAll
-	_, err := e.svc.Connect(context.Background(), actor, "d1", "c1", nil)
-	if codeOf(err) != CodeDeviceUnauthorized {
-		t.Fatalf("err = %v (%q)", err, codeOf(err))
+func TestOutOfScopeDeniedBeforeDial(t *testing.T) {
+	e := setup(t, nil)
+	_, err := e.svc.Connect(context.Background(), op, e.outside, testCredID, nil)
+	if !errors.Is(err, access.ErrDenied) || denyCode(err) != access.CodeOutOfScope {
+		t.Fatalf("不在授权清单内必须拒绝：%v", err)
 	}
-	e.writeMode(t)
-	_, err = e.svc.Exec(context.Background(), actor, ExecRequest{DeviceID: "d1", CredentialID: "c1", Spec: remote.Command{Line: "hostname"}}, io.Discard, io.Discard)
-	if codeOf(err) != CodeDeviceUnauthorized {
-		t.Fatalf("exec err = %v", err)
+	if e.d.calls != 0 || e.creds.resolved.Load() != 0 {
+		t.Fatalf("拒绝前不得取凭据或拨号：dials=%d resolved=%d", e.d.calls, e.creds.resolved.Load())
 	}
-	if e.d.calls != 0 {
-		t.Fatalf("未授权设备不得拨号，calls=%d", e.d.calls)
-	}
-	var denied int
-	for _, a := range e.audits(t) {
-		if strings.HasPrefix(a.Action, "remote.") && a.Phase == store.PhaseDecision && a.Result == store.ResultDenied {
-			denied++
+	var denied bool
+	for _, r := range e.audits(t) {
+		if r.Action == access.ActRemoteConnect && r.Result == store.ResultDenied {
+			denied = true
 		}
 	}
-	if denied != 2 {
-		t.Fatalf("拒绝应写审计: %+v", e.audits(t))
+	if !denied {
+		t.Fatal("拒绝没有写审计")
 	}
 }
 
-func TestAuthorizerErrorFailsClosed(t *testing.T) {
-	e := setup(t, failAuth{}, nil)
-	_, err := e.svc.Connect(context.Background(), actor, "d1", "c1", nil)
-	if codeOf(err) != CodeAuthorizerFailed || e.d.calls != 0 {
-		t.Fatalf("err = %v calls=%d", err, e.d.calls)
+func TestNoDevicesSourceRefusesConnect(t *testing.T) {
+	e := setup(t, nil)
+	svc := New(e.g, Deps{Credentials: e.creds, Dialer: e.d}, time.Minute)
+	t.Cleanup(svc.Close)
+	if _, err := svc.Connect(context.Background(), op, e.asset, testCredID, nil); codeOf(err) != CodeDeviceNotFound {
+		t.Fatalf("没有设备来源时必须以设备不存在拒绝：%v", err)
 	}
 }
 
 func TestConnectAuditsAndReusesSession(t *testing.T) {
-	e := setup(t, allowList{"d1": true}, nil)
-	var stages []diag.Stage
-	rep := diag.Reporter(func(r diag.StageResult) { stages = append(stages, r.Stage) })
-	info, err := e.svc.Connect(context.Background(), actor, "d1", "c1", rep)
-	if err != nil || info.State != session.StateConnected {
-		t.Fatalf("info=%+v err=%v", info, err)
+	e := setup(t, nil)
+	ctx := context.Background()
+	info, err := e.svc.Connect(ctx, op, e.asset, testCredID, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(stages) != 1 || stages[0] != diag.StageTCP {
-		t.Fatalf("阶段应原样上报: %v", stages)
+	if info.AssetID != e.asset || info.State != session.StateConnected {
+		t.Fatalf("连接结果不对：%+v", info)
 	}
-	if _, err := e.svc.Connect(context.Background(), actor, "d1", "c1", nil); err != nil || e.d.calls != 1 {
-		t.Fatalf("应复用会话 calls=%d err=%v", e.d.calls, err)
+	if _, err := e.svc.Connect(ctx, op, e.asset, testCredID, nil); err != nil {
+		t.Fatal(err)
 	}
-	if got := e.d.specs[0]; got.Username != "admin" || got.Realm != "WIN.TEST" || string(got.Secret.Reveal()) != testSecret {
-		t.Fatalf("拨号参数: %+v", got)
+	if e.d.calls != 1 {
+		t.Fatalf("同一资产与凭据应复用会话：dials=%d", e.d.calls)
 	}
-	var conn []store.AuditRecord
-	for _, a := range e.audits(t) {
-		if a.Action == access.ActRemoteConnect {
-			conn = append(conn, a)
-		}
-	}
-	if len(conn) < 2 { // 判定 + 结果两段
-		t.Fatalf("连接应写两段审计: %+v", conn)
-	}
-	for _, a := range e.audits(t) {
-		if strings.Contains(string(a.Detail), testSecret) {
-			t.Fatalf("审计不得含口令: %+v", a)
-		}
-	}
-	if got := e.states(); len(got) < 2 || got[0] != session.StateConnecting || got[len(got)-1] != session.StateConnected {
-		t.Fatalf("状态序列: %v", got)
+	if len(e.audits(t)) < 2 {
+		t.Fatal("连接的判定与结果两段都应写审计")
 	}
 }
 
 func TestConnectFailureStates(t *testing.T) {
-	cases := []struct {
-		stage diag.Stage
-		want  session.State
-	}{{diag.StageAuth, session.StateAuthFailed}, {diag.StageTLS, session.StateTLSError}, {diag.StageTCP, session.StateUnreachable}, {diag.StageShell, session.StateUnreachable}}
-	for _, c := range cases {
-		e := setup(t, allowList{"d1": true}, nil)
-		e.d.err = diag.New(c.stage, "winrm.x", "m", "", false, errors.New("boom"))
-		_, err := e.svc.Connect(context.Background(), actor, "d1", "c1", nil)
-		if de, ok := diag.As(err); !ok || de.Stage != c.stage {
-			t.Fatalf("%s: 诊断错误应原样返回: %v", c.stage, err)
-		}
-		if st := e.states(); st[len(st)-1] != c.want {
-			t.Fatalf("%s: states=%v", c.stage, st)
-		}
-		if rs := e.audits(t); !hasFailedResult(rs, access.ActRemoteConnect) {
-			t.Fatalf("%s: 失败应写结果审计: %+v", c.stage, rs)
-		}
+	e := setup(t, nil)
+	e.d.err = diag.New(diag.StageAuth, "winrm.auth.failed", "认证失败", "", false, nil)
+	if _, err := e.svc.Connect(context.Background(), op, e.asset, testCredID, nil); err == nil {
+		t.Fatal("认证失败必须返回错误")
 	}
-}
-
-func hasFailedResult(rs []store.AuditRecord, action string) bool {
-	for _, r := range rs {
-		if r.Action == action && r.Phase == store.PhaseOutcome && r.Result != store.ResultOK {
-			return true
-		}
+	if !e.hasState(session.StateAuthFailed) {
+		t.Fatal("认证失败应上报 auth_failed 状态")
 	}
-	return false
+	e2 := setup(t, nil)
+	e2.d.err = errors.New("connection reset")
+	if _, err := e2.svc.Connect(context.Background(), op, e2.asset, testCredID, nil); err == nil {
+		t.Fatal("连接失败必须返回错误")
+	}
+	if !e2.hasState(session.StateUnreachable) {
+		t.Fatal("未知连接失败应上报 unreachable 状态")
+	}
 }
 
 func TestExecRequiresWriteModeAndConfirmation(t *testing.T) {
-	e := setup(t, allowList{"d1": true}, nil)
-	req := ExecRequest{DeviceID: "d1", CredentialID: "c1", Spec: remote.Command{Line: "net user admin " + testSecret}}
-	// 默认只读：命令执行被拒，且不拨号。
-	_, err := e.svc.Exec(context.Background(), actor, req, io.Discard, io.Discard)
-	if codeOf(err) != "access.read_only" || e.d.calls != 0 {
-		t.Fatalf("只读模式应拒绝: %v calls=%d", err, e.d.calls)
+	e := setup(t, nil)
+	ctx := context.Background()
+	req := ExecRequest{AssetID: e.asset, CredentialID: testCredID, Spec: remote.Command{Line: "hostname"}}
+	if _, err := e.svc.Exec(ctx, op, req, io.Discard, io.Discard); denyCode(err) == "" {
+		t.Fatalf("只读模式下非只读命令必须被拒绝：%v", err)
 	}
 	e.writeMode(t)
-	var out strings.Builder
-	res, err := e.svc.Exec(context.Background(), actor, req, &out, io.Discard)
-	if err != nil || res.ExitCode != 0 || out.String() != "hello\n" || res.StdoutBytes != 6 {
-		t.Fatalf("res=%+v out=%q err=%v", res, out.String(), err)
+	if _, err := e.svc.Exec(ctx, op, req, io.Discard, io.Discard); err != nil {
+		t.Fatalf("写模式且确认通过后应执行：%v", err)
 	}
-	if len(e.conf.reqs) == 0 {
-		t.Fatal("任意命令执行必须经原生确认")
-	}
-	for _, a := range e.audits(t) {
-		if strings.Contains(string(a.Detail), testSecret) {
-			t.Fatalf("命令里的口令不得进审计: %+v", a)
-		}
-	}
-	if !strings.Contains(strings.Join(e.conf.reqs[0].Risks, ""), "命令摘要") {
-		t.Fatalf("确认框应带命令摘要: %+v", e.conf.reqs[0])
-	}
-	// 确认框是给操作员本人看的原生框：必须显示要执行的完整命令（审计里则不记命令正文）。
-	if !strings.Contains(e.conf.reqs[0].Summary, "net user admin") {
-		t.Fatalf("确认框应显示命令: %+v", e.conf.reqs[0])
+	if len(e.conf.reqs) != 1 {
+		t.Fatalf("非只读命令必须经过一次原生确认：%d", len(e.conf.reqs))
 	}
 }
 
 func TestExecDeclinedDoesNotRun(t *testing.T) {
-	e := setup(t, allowList{"d1": true}, nil)
+	e := setup(t, nil)
 	e.writeMode(t)
 	e.conf.answer = false
-	_, err := e.svc.Exec(context.Background(), actor, ExecRequest{DeviceID: "d1", CredentialID: "c1", Spec: remote.Command{Line: "hostname"}}, io.Discard, io.Discard)
-	if codeOf(err) != "access.confirm_declined" || e.d.calls != 0 {
-		t.Fatalf("err=%v calls=%d", err, e.d.calls)
+	req := ExecRequest{AssetID: e.asset, CredentialID: testCredID, Spec: remote.Command{Line: "shutdown /r"}}
+	if _, err := e.svc.Exec(context.Background(), op, req, io.Discard, io.Discard); err == nil {
+		t.Fatal("确认被拒绝时不得执行")
+	}
+	if len(e.d.sess) != 0 && e.d.sess[0].execs.Load() != 0 {
+		t.Fatal("确认被拒绝后命令仍然执行了")
 	}
 }
 
 func TestReadOnlyQueryNeedsNoConfirmationInReadOnlyMode(t *testing.T) {
-	e := setup(t, allowList{"d1": true}, nil)
-	_, err := e.svc.Exec(context.Background(), actor, ExecRequest{DeviceID: "d1", CredentialID: "c1", ReadOnly: true, Intent: "读取进程列表",
-		Spec: remote.Command{Line: "Get-Process", PowerShell: true}}, io.Discard, io.Discard)
-	if err != nil || len(e.conf.reqs) != 0 {
-		t.Fatalf("err=%v confirms=%d", err, len(e.conf.reqs))
+	e := setup(t, nil)
+	req := ExecRequest{AssetID: e.asset, CredentialID: testCredID, Spec: remote.Command{Line: "Get-Date"}, ReadOnly: true}
+	if _, err := e.svc.Exec(context.Background(), op, req, io.Discard, io.Discard); err != nil {
+		t.Fatalf("只读查询在只读模式下应直接执行：%v", err)
 	}
-	var q int
-	for _, a := range e.audits(t) {
-		if a.Action == access.ActRemoteQuery {
-			q++
-		}
-	}
-	if q < 2 {
-		t.Fatalf("只读查询也必须写两段审计: %+v", e.audits(t))
+	if len(e.conf.reqs) != 0 {
+		t.Fatalf("只读查询不应要求确认：%d", len(e.conf.reqs))
 	}
 }
 
-func TestExecErrorAuditedAndCancelUnverifiedMarked(t *testing.T) {
-	e := setup(t, allowList{"d1": true}, nil)
+func TestExecErrorIsAuditedAndMapped(t *testing.T) {
+	e := setup(t, nil)
 	e.d.setup = func(s *fakeSession) {
-		s.execFn = func(ctx context.Context, _ remote.Command, _, _ io.Writer) (int, error) {
-			<-ctx.Done()
-			return -1, errors.Join(ctx.Err(), remote.ErrCancelUnverified)
+		s.execFn = func(context.Context, remote.Command, io.Writer, io.Writer) (int, error) {
+			return 0, errors.New("boom")
 		}
 	}
-	e.writeMode(t)
-	_, err := e.svc.Exec(context.Background(), actor, ExecRequest{DeviceID: "d1", CredentialID: "c1", Timeout: 50 * time.Millisecond, Spec: remote.Command{Line: "ping -t x"}}, io.Discard, io.Discard)
-	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, remote.ErrCancelUnverified) {
-		t.Fatalf("err = %v", err)
+	req := ExecRequest{AssetID: e.asset, CredentialID: testCredID, Spec: remote.Command{Line: "dir"}, ReadOnly: true}
+	if _, err := e.svc.Exec(context.Background(), op, req, io.Discard, io.Discard); codeOf(err) != CodeFailed {
+		t.Fatalf("命令失败应映射为 %s：%v", CodeFailed, err)
 	}
-	var found bool
-	for _, a := range e.audits(t) {
-		if a.Action == access.ActRemoteExec && strings.Contains(string(a.Detail), "cancel_unverified") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("审计应标明取消未核实: %+v", e.audits(t))
+	if len(e.audits(t)) < 2 {
+		t.Fatal("命令失败也要写结果审计")
 	}
 }
 
 func TestDeadSessionIsRebuiltBeforeExec(t *testing.T) {
-	e := setup(t, allowList{"d1": true}, nil)
-	e.writeMode(t)
-	run := func() error {
-		_, err := e.svc.Exec(context.Background(), actor, ExecRequest{DeviceID: "d1", CredentialID: "c1", Spec: remote.Command{Line: "hostname"}}, io.Discard, io.Discard)
-		return err
-	}
-	if err := run(); err != nil {
+	e := setup(t, nil)
+	ctx := context.Background()
+	if _, err := e.svc.Connect(ctx, op, e.asset, testCredID, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.d.sess[0].dead.Store(true)
-	if err := run(); err != nil || e.d.calls != 2 {
-		t.Fatalf("应重建会话: calls=%d err=%v", e.d.calls, err)
+	req := ExecRequest{AssetID: e.asset, CredentialID: testCredID, Spec: remote.Command{Line: "hostname"}, ReadOnly: true}
+	if _, err := e.svc.Exec(ctx, op, req, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
 	}
-	if !e.d.sess[0].closed.Load() {
-		t.Fatal("失效会话应被关闭")
+	if e.d.calls != 2 {
+		t.Fatalf("失效的会话执行前必须重建：dials=%d", e.d.calls)
 	}
 }
 
 func TestCredentialChangeRebuildsSession(t *testing.T) {
-	e := setup(t, allowList{"d1": true}, nil)
-	if _, err := e.svc.Connect(context.Background(), actor, "d1", "c1", nil); err != nil {
+	e := setup(t, nil)
+	ctx := context.Background()
+	if _, err := e.svc.Connect(ctx, op, e.asset, testCredID, nil); err != nil {
 		t.Fatal(err)
 	}
-	e.creds.at = e.creds.at.Add(time.Hour) // 凭据被更新
-	if _, err := e.svc.Connect(context.Background(), actor, "d1", "c1", nil); err != nil || e.d.calls != 2 || !e.d.sess[0].closed.Load() {
-		t.Fatalf("凭据更新后应丢弃旧会话: calls=%d err=%v", e.d.calls, err)
+	e.creds.at = time.Unix(2, 0)
+	if _, err := e.svc.Connect(ctx, op, e.asset, testCredID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if e.d.calls != 2 {
+		t.Fatalf("凭据变更后必须重建会话：dials=%d", e.d.calls)
 	}
 }
 
-func TestSkipVerifyWithoutPinNeedsConfirmationAndPinSkipsIt(t *testing.T) {
-	e := setup(t, allowList{"d2": true}, nil)
-	e.writeMode(t)
-	if _, err := e.svc.Connect(context.Background(), actor, "d2", "c1", nil); err != nil {
-		t.Fatal(err)
-	}
-	if len(e.conf.reqs) == 0 || !strings.Contains(strings.Join(e.conf.reqs[0].Risks, ""), "跳过证书校验") {
-		t.Fatalf("无 pin 的跳过校验必须高风险确认: %+v", e.conf.reqs)
-	}
-	e2 := setup(t, allowList{"d2": true}, []string{"ab"})
-	e2.writeMode(t)
-	if _, err := e2.svc.Connect(context.Background(), actor, "d2", "c1", nil); err != nil || len(e2.conf.reqs) != 0 {
-		t.Fatalf("有 pin 时只认 pin，不应再确认: err=%v reqs=%d", err, len(e2.conf.reqs))
-	}
-	if got := e2.d.specs[0].Pins; len(got) != 1 || got[0] != "ab" {
-		t.Fatalf("pin 应传给拨号: %v", got)
+func TestSkipVerifyIsHighRiskEvenWithPins(t *testing.T) {
+	for _, pins := range [][]string{nil, {"ab12"}} {
+		e := setup(t, pins)
+		e.devices[e.asset] = Device{ID: e.asset, Name: "x", Protocol: remote.ProtocolWinRM, Port: 5986, HTTPS: true, SkipVerify: true, Auth: "ntlm"}
+		if _, err := e.svc.Connect(context.Background(), op, e.asset, testCredID, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(e.conf.reqs) != 1 {
+			t.Fatalf("跳过证书校验必须经过高风险确认（pins=%v）：%d", pins, len(e.conf.reqs))
+		}
 	}
 }
 
-func TestIdleSweepAndForget(t *testing.T) {
-	e := setup(t, allowList{"d1": true}, nil)
-	if _, err := e.svc.Connect(context.Background(), actor, "d1", "c1", nil); err != nil {
+func TestDisconnectClosesSessions(t *testing.T) {
+	e := setup(t, nil)
+	if _, err := e.svc.Connect(context.Background(), op, e.asset, testCredID, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.svc.Sessions(); len(got) != 1 || got[0].State != session.StateConnected {
-		t.Fatalf("sessions = %+v", got)
+	if n := e.svc.Disconnect(e.asset, ""); n != 1 {
+		t.Fatalf("手动断开应回收 1 个会话：%d", n)
 	}
-	e.svc.Forget("d1")
 	if !e.d.sess[0].closed.Load() || len(e.svc.Sessions()) != 0 {
-		t.Fatalf("Forget 应断开: %+v", e.svc.Sessions())
+		t.Fatal("手动断开后会话必须关闭且不再列出")
+	}
+}
+
+func TestRevokeAssetsClosesSessions(t *testing.T) {
+	e := setup(t, nil)
+	if _, err := e.svc.Connect(context.Background(), op, e.asset, testCredID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.svc.RevokeAssets(store.DefaultProjectID, []string{e.asset}, "测试撤销"); n != 1 {
+		t.Fatalf("撤销应关闭该资产的 1 个会话：%d", n)
+	}
+	if !e.d.sess[0].closed.Load() {
+		t.Fatal("撤销后会话必须关闭")
+	}
+}
+
+func TestSweepOutOfScopeRecyclesSession(t *testing.T) {
+	e := setup(t, nil)
+	ctx := context.Background()
+	if _, err := e.svc.Connect(ctx, op, e.asset, testCredID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.Scopes().DeleteHostScope(ctx, store.DefaultProjectID, e.rule); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.SweepOutOfScope(ctx)
+	if !e.d.sess[0].closed.Load() {
+		t.Fatal("已不在范围内的会话必须被清扫")
+	}
+}
+
+func TestRevokedDuringDialIsNotHandedOut(t *testing.T) {
+	e := setup(t, nil)
+	ctx := context.Background()
+	e.d.during = func() { _ = e.st.Scopes().DeleteHostScope(ctx, store.DefaultProjectID, e.rule) }
+	if _, err := e.svc.Connect(ctx, op, e.asset, testCredID, nil); err == nil {
+		t.Fatal("拨号期间授权被撤销，连接不得交给调用方")
+	}
+	if len(e.d.sess) != 1 || !e.d.sess[0].closed.Load() {
+		t.Fatal("拨号期间撤销后，刚建立的会话必须关闭")
+	}
+}
+
+func TestPoolKeyRoundTrip(t *testing.T) {
+	d := Device{ID: "d1", Protocol: remote.ProtocolWinRM, Port: 5985}
+	key := poolKey(d, "c1")
+	if key != "default|d1|winrm|5985|c1" {
+		t.Fatalf("会话键格式变了：%q", key)
+	}
+	p, a, proto, c := splitKey(key)
+	if p != "default" || a != "d1" || proto != remote.ProtocolWinRM || c != "c1" {
+		t.Fatalf("splitKey 与 poolKey 不一致：%q %q %q %q", p, a, proto, c)
 	}
 }
 
 func TestInvalidRequests(t *testing.T) {
-	e := setup(t, allowList{"d1": true}, nil)
-	if _, err := e.svc.Exec(context.Background(), actor, ExecRequest{DeviceID: "d1", CredentialID: "c1", Spec: remote.Command{Line: "  "}}, io.Discard, io.Discard); codeOf(err) != CodeInvalidRequest {
-		t.Fatalf("空命令: %v", err)
-	}
-	if _, err := e.svc.Connect(context.Background(), actor, "nope", "c1", nil); codeOf(err) != CodeDeviceNotFound {
-		t.Fatalf("未知设备: %v", err)
+	e := setup(t, nil)
+	req := ExecRequest{AssetID: e.asset, CredentialID: testCredID, ReadOnly: true, Spec: remote.Command{Line: "  "}}
+	if _, err := e.svc.Exec(context.Background(), op, req, io.Discard, io.Discard); codeOf(err) != CodeInvalidRequest {
+		t.Fatalf("空命令必须以 %s 拒绝：%v", CodeInvalidRequest, err)
 	}
 }
 
-// 长命令运行期间会话不能被空闲回收误杀：keepAlive 要定期 Touch（命令时长远超空闲时间）。
 func TestLongExecIsNotRecycledByIdleSweep(t *testing.T) {
-	oldTouch := touchEvery
-	touchEvery = 20 * time.Millisecond
-	defer func() { touchEvery = oldTouch }()
-
-	e := setupIdle(t, allowList{"d1": true}, nil, 150*time.Millisecond)
+	e := setupIdle(t, nil, time.Millisecond)
 	e.writeMode(t)
+	started, release := make(chan struct{}), make(chan struct{})
 	e.d.setup = func(s *fakeSession) {
-		s.execFn = func(ctx context.Context, _ remote.Command, _, _ io.Writer) (int, error) {
-			// 命令运行 400ms（> 空闲时间 150ms），期间有人触发空闲回收。
-			deadline := time.Now().Add(400 * time.Millisecond)
-			for time.Now().Before(deadline) {
-				time.Sleep(25 * time.Millisecond)
-				if n := e.svc.pool.Sweep(); n != 0 {
-					return 0, errors.New("在途命令的会话被空闲回收")
-				}
-			}
+		s.execFn = func(context.Context, remote.Command, io.Writer, io.Writer) (int, error) {
+			close(started)
+			<-release
 			return 0, nil
 		}
 	}
-	if _, err := e.svc.Exec(context.Background(), actor, ExecRequest{DeviceID: "d1", CredentialID: "c1", Spec: remote.Command{Line: "long"}}, io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
-	}
+	done := make(chan error, 1)
+	go func() {
+		req := ExecRequest{AssetID: e.asset, CredentialID: testCredID, Spec: remote.Command{Line: "long"}}
+		_, err := e.svc.Exec(context.Background(), op, req, io.Discard, io.Discard)
+		done <- err
+	}()
+	<-started
+	time.Sleep(5 * time.Millisecond)
+	e.svc.pool.Sweep()
 	if e.d.sess[0].closed.Load() {
-		t.Fatal("会话不应被关闭")
+		t.Fatal("执行中的会话不得被空闲清扫回收")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

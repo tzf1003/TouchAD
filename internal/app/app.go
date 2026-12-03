@@ -150,10 +150,11 @@ func (a *App) Start(ctx context.Context) error {
 	a.Directory.SetNotify(ipc.BroadcastDirectory)
 	queries := directory.NewQueries(db, a.Guard)
 	a.Domain.OnChange(a.Directory.Forget) // 域配置变更/删除时回收对应的目录连接
-	// 远程会话（#27）：设备台账（#24）与设备授权清单（#26）还没有实现——默认没有设备来源、授权器一律拒绝（fail closed），
-	// 所以此时任何连接与命令都会被拒绝并留审计；#24/#26 合并后在这里注入 Devices 与 Authorizer。
+	// 远程会话（#27）：范围由 access.Guard 按授权清单判定（#26）。Devices 还没有来源（设备台账 #24、连接配置 #27 未合并），
+	// 在此之前 Devices 为 nil，任何连接都以「设备不存在」拒绝（fail closed）。
 	a.Remote = remotesvc.New(a.Guard, remotesvc.Deps{Credentials: a.Credentials, Dialer: remoteDialer{}}, 0)
 	a.Remote.SetNotify(ipc.BroadcastRemote)
+	a.Domain.OnChange(func(string) { a.Remote.SweepOutOfScope(context.Background()) }) // 域配置变化后，立即断开已不在范围内的会话
 	a.AuditLog = auditlog.New(a.Guard, a.Audit)
 	actor := func() access.Actor { return a.Operator }
 
@@ -165,8 +166,11 @@ func (a *App) Start(ctx context.Context) error {
 	ipc.AttachDirectory(a.DirectoryIP, a.Directory, queries, actor)
 	ipc.AttachLdif(a.LdifIP, a.Directory, a.deps.Files, actor)
 	ipc.AttachObjects(a.Objects, a.Directory, actor)
-	ipc.AttachAssets(a.Assets, asset.New(db, a.Guard, a.Directory), a.deps.Files, actor)
+	assets := asset.New(db, a.Guard, a.Directory)
+	assets.SetRevoker(remoteRevoker{s: a.Remote}) // 资产失去授权或地址变化时断开它的远程会话（plan §3.5）
+	ipc.AttachAssets(a.Assets, assets, a.deps.Files, actor)
 	ipc.AttachAccess(a.Access, a.Security, actor)
+	ipc.AttachAccessScope(a.Access, assets) // 授权清单（范围规则与域闸门）由资产服务执行，挂在访问控制入口下
 	ipc.AttachCredential(a.Credential, a.Credentials, actor)
 	ipc.AttachAudit(a.AuditSvc, a.AuditLog, actor)
 	ipc.AttachSettings(a.SettingsIP, a.Settings, actor)

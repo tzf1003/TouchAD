@@ -163,24 +163,62 @@ func TestIdleSweep(t *testing.T) {
 	}
 }
 
-// Touch 刷新空闲计时：长时间运行的操作期间连接不应被空闲回收误杀。
-func TestTouchDefersIdleSweep(t *testing.T) {
+// Hold 期间连接不被空闲回收；release 时刷新空闲计时，之后空闲满期才回收。
+func TestHoldDefersIdleSweep(t *testing.T) {
 	now := time.Unix(1000, 0)
 	var mu sync.Mutex
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
 	m := newMgr(&recorder{}, clock)
 	l, _ := m.Get(context.Background(), "k", "fp", func(context.Context) (*fakeConn, error) { return &fakeConn{}, nil })
-	advance(50 * time.Second)
-	m.Touch("k")
-	m.Touch("nope") // 未知 key 无副作用
+	gen, _ := m.Generation("k")
+	release, ok := m.Hold("k", gen)
+	if !ok {
+		t.Fatal("当前代际应能占用")
+	}
+	advance(5 * time.Minute)
+	if m.Sweep() != 0 || l.Conn.closed.Load() {
+		t.Fatal("占用期间不应空闲回收")
+	}
+	release()
+	release() // 重复 release 只生效一次
 	advance(50 * time.Second)
 	if m.Sweep() != 0 || l.Conn.closed.Load() {
-		t.Fatal("Touch 后未满空闲期不应回收")
+		t.Fatal("release 刷新了空闲计时，未满空闲期不应回收")
 	}
 	advance(20 * time.Second)
-	if m.Sweep() != 1 {
-		t.Fatal("Touch 之后空闲满期应回收")
+	if m.Sweep() != 1 || !l.Conn.closed.Load() {
+		t.Fatal("release 之后空闲满期应回收")
+	}
+}
+
+// 代际不是当前的（已回收，或回收后又重建）时 Hold 失败；旧 release 不减到新连接的占用上。
+func TestHoldStaleGenerationAndRelease(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var mu sync.Mutex
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	m := newMgr(&recorder{}, clock)
+	dial := func(context.Context) (*fakeConn, error) { return &fakeConn{}, nil }
+	first, _ := m.Get(context.Background(), "k", "fp", dial)
+	oldGen, _ := m.Generation("k")
+	release, _ := m.Hold("k", oldGen)
+	m.Recycle("k", "撤销")
+	if !first.Conn.closed.Load() {
+		t.Fatal("Recycle 必须强制关闭，即使有占用")
+	}
+	if _, ok := m.Hold("k", oldGen); ok {
+		t.Fatal("已回收的代际不应能占用")
+	}
+	second, _ := m.Get(context.Background(), "k", "fp", dial)
+	newGen, _ := m.Generation("k")
+	if newGen == oldGen {
+		t.Fatal("重建后代际应变化")
+	}
+	release() // 旧代际的 release 对新连接是空操作
+	advance(2 * time.Minute)
+	if m.Sweep() != 1 || !second.Conn.closed.Load() {
+		t.Fatal("旧 release 不应让新连接的占用计数变负或阻止空闲回收")
 	}
 }
 

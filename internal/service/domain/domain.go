@@ -190,11 +190,53 @@ func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) err
 	if err != nil {
 		return err
 	}
-	derr := s.st.Domains().Delete(ctx, id)
+	// 删除域与其范围收尾在一个事务里（plan §7.2）：域内设备的显式行先删，域范围行与域内规则靠外键级联，
+	// 最后重算授权，使事务结束时台账与判定一致。断开已不在范围内的会话由 OnChange 通知完成。
+	derr := s.st.InTx(ctx, func(tx store.Store) error {
+		if err := deleteDomainAssetRows(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := tx.Domains().Delete(ctx, id); err != nil {
+			return err
+		}
+		_, err := access.Recompute(ctx, tx, store.DefaultProjectID)
+		return err
+	})
 	if derr == nil {
 		s.changed(id)
 	}
 	return gr.Finish(ctx, derr, nil)
+}
+
+// deleteDomainAssetRows 删除该域设备上的显式行（kind=asset）。设备本身保留，域 ID 被置空后成为未归属设备，
+// 其显式行不再有意义。本包不导入 asset 包，所以直接操作存储。
+func deleteDomainAssetRows(ctx context.Context, tx store.Store, domainID string) error {
+	facts, err := tx.Assets().ScopeFacts(ctx, store.DefaultProjectID)
+	if err != nil {
+		return err
+	}
+	owned := make(map[string]bool)
+	for _, f := range facts {
+		if f.DomainID == domainID {
+			owned[f.ID] = true
+		}
+	}
+	if len(owned) == 0 {
+		return nil
+	}
+	rules, err := tx.Scopes().ListHostScopes(ctx, store.DefaultProjectID)
+	if err != nil {
+		return err
+	}
+	for _, r := range rules {
+		if r.Kind != store.ScopeKindAsset || !owned[r.AssetID] {
+			continue
+		}
+		if err := tx.Scopes().DeleteHostScope(ctx, store.DefaultProjectID, r.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) mapStoreErr(err error, name string) error {

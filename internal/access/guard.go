@@ -240,7 +240,14 @@ type Grant struct {
 	confirmed bool          // 已经过原生确认（只在 check 里、返回前写入）
 	finished  atomic.Bool   // Done 已调用
 	dial      *dialSnapshot // 拨号输入快照（仅 Dial 动作；check 中固定，AuthorizeDomainDial 只读它）
+	// 远程动作（Remote）的范围判定结果：拨号名字与命中的规则只在 check 与确认后的再判定里写入。
+	dialHost  string
+	scopeRule *store.HostScope
 }
+
+// DialHost 返回远程 Grant 的拨号名字（FQDN、或域内短名 + 域 DNS 名、或 IP；非远程动作为空）。
+// 它由台账现状在 Check 里决定，调用方不能改写；连接器用它作 SSH/WinRM 的主机名与 SPN 来源。
+func (gr *Grant) DialHost() string { return gr.dialHost }
 
 // RequestID 返回关联判定与结果记录的请求 ID。
 func (gr *Grant) RequestID() string { return gr.requestID }
@@ -394,6 +401,22 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 	} else if code != "" {
 		return deny(code, reason)
 	}
+	// 1'. 授权范围（§3.2）：远程动作只能作用于授权清单内的资产；读取失败同样拒绝（fail closed）。
+	// 目标主机名由台账现状决定，调用方传的 TargetHost 被覆盖。
+	if spec.Remote {
+		if req.TargetType != TargetAsset || req.TargetID == "" {
+			return deny(CodeOutOfScope, "远程操作必须指定资产")
+		}
+		v, _, host, err := g.judgeAsset(ctx, req.ProjectID, req.TargetID)
+		if err != nil {
+			return deny(CodeOutOfScope, "读取授权清单失败，操作未执行")
+		}
+		if !v.Authorized {
+			return deny(CodeOutOfScope, v.Reason)
+		}
+		req.TargetHost, gr.req.TargetHost = host, host
+		gr.dialHost, gr.scopeRule = host, v.Rule
+	}
 	// 2、3. 范围与 RBAC
 	if ok, reason := g.policy.Allow(req, spec); !ok {
 		return deny("access.policy", reason)
@@ -472,6 +495,18 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 			return nil, err
 		} else if code != "" {
 			return deny(code, reason+"（确认期间状态已变化，操作未执行）")
+		}
+		// 确认期间授权清单可能已变（同步、其他操作员的撤销）：远程动作再判一次范围，且以变化后的台账为准（§3.2）。
+		if spec.Remote {
+			v, _, host, err := g.judgeAsset(ctx, req.ProjectID, req.TargetID)
+			if err != nil {
+				return deny(CodeOutOfScope, "读取授权清单失败，操作未执行")
+			}
+			if !v.Authorized {
+				return deny(CodeOutOfScope, ReasonChanged)
+			}
+			req.TargetHost, gr.req.TargetHost = host, host
+			gr.dialHost, gr.scopeRule = host, v.Rule
 		}
 	}
 	// 5. 审计（判定记录）

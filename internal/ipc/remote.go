@@ -13,7 +13,7 @@ var RemoteStatusEvent = mygo.NewEvent[RemoteStatusDTO]("remote:status")
 
 // RemoteStatusDTO 是一条远程会话的状态。
 type RemoteStatusDTO struct {
-	DeviceID     string `json:"deviceId"`
+	AssetID      string `json:"assetId"`
 	CredentialID string `json:"credentialId"`
 	Protocol     string `json:"protocol"`
 	State        string `json:"state"` // idle|connecting|connected|degraded|disconnected|auth_failed|unreachable|tls_error
@@ -44,7 +44,7 @@ func BroadcastRemote(st remote.Status) {
 }
 
 func toRemoteStatusDTO(st remote.Status) RemoteStatusDTO {
-	return RemoteStatusDTO{DeviceID: st.DeviceID, CredentialID: st.CredentialID, Protocol: string(st.Protocol), State: string(st.State),
+	return RemoteStatusDTO{AssetID: st.AssetID, CredentialID: st.CredentialID, Protocol: string(st.Protocol), State: string(st.State),
 		Reason: st.Reason, Code: st.Code, Generation: st.Generation, At: st.At.UTC().Format("2006-01-02T15:04:05.000Z")}
 }
 
@@ -57,17 +57,17 @@ func (s *RemoteService) Sessions() ([]RemoteStatusDTO, error) {
 	infos := svc.Sessions()
 	out := make([]RemoteStatusDTO, 0, len(infos))
 	for _, i := range infos {
-		out = append(out, RemoteStatusDTO{DeviceID: i.DeviceID, CredentialID: i.CredentialID, Protocol: string(i.Protocol), State: string(i.State),
+		out = append(out, RemoteStatusDTO{AssetID: i.AssetID, CredentialID: i.CredentialID, Protocol: string(i.Protocol), State: string(i.State),
 			Code: i.Code, Generation: i.Generation, At: i.At.UTC().Format("2006-01-02T15:04:05.000Z")})
 	}
 	return out, nil
 }
 
-// Disconnect 断开设备上的远程会话；credentialId 为空则断开该设备的全部会话。返回断开的会话数。
-func (s *RemoteService) Disconnect(deviceID, credentialID string) (int, error) {
+// Disconnect 断开资产上的远程会话；credentialId 为空则断开该资产的全部会话。返回断开的会话数。
+func (s *RemoteService) Disconnect(assetID, credentialID string) (int, error) {
 	svc := s.svc.Load()
 	if svc == nil {
 		return 0, ErrNotReady
 	}
-	return svc.Disconnect(deviceID, credentialID), nil
+	return svc.Disconnect(assetID, credentialID), nil
 }
