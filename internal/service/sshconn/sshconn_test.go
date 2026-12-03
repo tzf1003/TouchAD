@@ -26,6 +26,7 @@ import (
 	"github.com/tzf1003/touchad/internal/remote"
 	"github.com/tzf1003/touchad/internal/secret"
 	"github.com/tzf1003/touchad/internal/service/credential"
+	"github.com/tzf1003/touchad/internal/service/deviceconn"
 	"github.com/tzf1003/touchad/internal/store"
 	"github.com/tzf1003/touchad/internal/store/sqlite"
 )
@@ -168,8 +169,8 @@ func setup(t *testing.T, writable bool) *env {
 	return e
 }
 
-// seed 在台账登记一台手工资产（主机名 host，IP testIP）；allow 为真时再放行它（资产级 allow 规则）。
-// 返回资产 ID 与规则 ID（未放行时规则 ID 为空）。
+// seed 在台账登记一台手工资产（主机名 host，IP testIP），并保存端口 22 的 SSH 连接配置；
+// allow 为真时再放行它（资产级 allow 规则）。返回资产 ID 与规则 ID（未放行时规则 ID 为空）。
 func (e *env) seed(t *testing.T, host string, allow bool) (string, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -178,6 +179,7 @@ func (e *env) seed(t *testing.T, host string, allow bool) (string, string) {
 		Source: store.AssetSourceManual, Hostname: host, IP: testIP}); err != nil {
 		t.Fatal(err)
 	}
+	setSSHPort(t, e.st, asset, 22)
 	if !allow {
 		return asset, ""
 	}
@@ -189,9 +191,18 @@ func (e *env) seed(t *testing.T, host string, allow bool) (string, string) {
 	return asset, rule
 }
 
-// in 构造指向资产 asset、端口 22 的连接请求。
+// in 构造指向资产 asset 的连接请求；端口由该资产的远程连接配置决定（seed 写入 22）。
 func in(asset string) ConnectInput {
-	return ConnectInput{Target: Target{AssetID: asset, Port: 22}, CredentialID: "cred1"}
+	return ConnectInput{Target: Target{AssetID: asset}, CredentialID: "cred1"}
+}
+
+// setSSHPort 保存资产的 SSH 连接配置端口（整行 upsert，可重复调用改端口）。
+func setSSHPort(t *testing.T, st store.Store, asset string, port int) {
+	t.Helper()
+	if err := st.DeviceConns().Put(context.Background(), store.DeviceConn{ProjectID: store.DefaultProjectID,
+		AssetID: asset, Protocol: string(remote.ProtocolSSH), Port: port, UpdatedBy: "test", UpdatedAt: store.Now()}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (e *env) audits(t *testing.T) []store.AuditRecord {
@@ -248,13 +259,33 @@ func TestTargetValidation(t *testing.T) {
 	if _, err := e.svc.Connect(ctx, op, ConnectInput{}); codeOf(err) != CodeInvalidTarget {
 		t.Errorf("未指定资产应被拒绝：%v", err)
 	}
-	bad := in(e.asset)
-	bad.Port = 70000
-	if _, err := e.svc.Connect(ctx, op, bad); codeOf(err) != CodeInvalidTarget {
-		t.Errorf("端口越界应被拒绝：%v", err)
-	}
 	if e.dials != 0 {
 		t.Fatal("参数错误不得拨号")
+	}
+}
+
+// 资产已放行但没有保存远程连接配置：以 remote.not_configured 拒绝，不取凭据、不拨号，并写审计。
+func TestUnconfiguredDeviceRefusedAndAudited(t *testing.T) {
+	e := setup(t, true)
+	ctx := context.Background()
+	asset, _ := e.seed(t, "nocfg.lab.test", true)
+	if err := e.st.DeviceConns().Delete(ctx, store.DefaultProjectID, asset); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Connect(ctx, op, in(asset)); codeOf(err) != deviceconn.CodeNotConfigured {
+		t.Fatalf("未配置远程连接必须以 %s 拒绝：%v", deviceconn.CodeNotConfigured, err)
+	}
+	if e.dials != 0 || e.creds.resolved != 0 {
+		t.Fatalf("拒绝前不得取凭据或拨号：dials=%d resolved=%d", e.dials, e.creds.resolved)
+	}
+	var audited bool
+	for _, r := range e.audits(t) {
+		if r.Action == access.ActRemoteSSHConnect && r.TargetID == asset {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Fatal("未配置的拒绝没有写审计")
 	}
 }
 
@@ -275,7 +306,8 @@ func TestTOFUConfirmsThenPins(t *testing.T) {
 	e := setup(t, true)
 	ctx := context.Background()
 	asset, _ := e.seed(t, "Host.Lab.Test.", true)
-	sess, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{AssetID: asset, Port: 2222}, CredentialID: "c"})
+	setSSHPort(t, e.st, asset, 2222)
+	sess, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{AssetID: asset}, CredentialID: "c"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,14 +330,15 @@ func TestTOFUConfirmsThenPins(t *testing.T) {
 		t.Fatalf("已知主机记录不对：%+v", hs)
 	}
 	// 第二次：已固定且一致 → 不再确认。
-	if _, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{AssetID: asset, Port: 2222}, CredentialID: "c"}); err != nil {
+	if _, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{AssetID: asset}, CredentialID: "c"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.conf.reqs) != 1 {
 		t.Fatal("已固定的主机不应再弹确认")
 	}
-	// 同主机不同端口是另一台服务：独立 TOFU。
-	if _, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{AssetID: asset, Port: 22}, CredentialID: "c"}); err != nil {
+	// 同主机不同端口是另一台服务：独立 TOFU（先把连接配置的端口改为 22）。
+	setSSHPort(t, e.st, asset, 22)
+	if _, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{AssetID: asset}, CredentialID: "c"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(e.conf.reqs) != 2 {

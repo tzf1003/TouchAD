@@ -26,6 +26,7 @@ import (
 	"github.com/tzf1003/touchad/internal/remote"
 	"github.com/tzf1003/touchad/internal/secret"
 	"github.com/tzf1003/touchad/internal/service/credential"
+	"github.com/tzf1003/touchad/internal/service/deviceconn"
 	"github.com/tzf1003/touchad/internal/store"
 	"github.com/tzf1003/touchad/internal/store/sqlite"
 )
@@ -147,12 +148,15 @@ func labSetup(t *testing.T, port int) *labEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
+	asset := seedLabAsset(t, db, labHost, true)
+	setSSHPort(t, db, asset, port)
 	return &labEnv{svc: New(db, g, creds, rsvc.New(g, rsvc.Deps{}, 0)), conf: conf, rec: rec, st: db,
-		asset: seedLabAsset(t, db, labHost, true), pwID: pw.ID, keyID: key.ID}
+		asset: asset, pwID: pw.ID, keyID: key.ID}
 }
 
-func (e *labEnv) in(port int, cred string) ConnectInput {
-	return ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: e.asset, Port: port}, CredentialID: cred}
+// in 构造指向靶场资产的连接请求；端口由 labSetup 写入的远程连接配置决定。
+func (e *labEnv) in(cred string) ConnectInput {
+	return ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: e.asset}, CredentialID: cred}
 }
 
 func run(t *testing.T, s remote.Session, line string) (string, int) {
@@ -169,7 +173,7 @@ func TestLabTOFUThenConnectWithPasswordAndKey(t *testing.T) {
 	e := labSetup(t, labPort)
 	ctx := context.Background()
 
-	s, err := e.svc.Connect(ctx, op, e.in(labPort, e.pwID))
+	s, err := e.svc.Connect(ctx, op, e.in(e.pwID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +186,7 @@ func TestLabTOFUThenConnectWithPasswordAndKey(t *testing.T) {
 	}
 
 	// 第二次（用私钥凭据）：已固定，不再弹框。
-	s2, err := e.svc.Connect(ctx, op, e.in(labPort, e.keyID))
+	s2, err := e.svc.Connect(ctx, op, e.in(e.keyID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +223,7 @@ func TestLabTOFUThenConnectWithPasswordAndKey(t *testing.T) {
 func TestLabDeclinedTrustSendsNoCredentials(t *testing.T) {
 	e := labSetup(t, labPort)
 	e.conf.answer = false
-	_, err := e.svc.Connect(context.Background(), op, e.in(labPort, e.pwID))
+	_, err := e.svc.Connect(context.Background(), op, e.in(e.pwID))
 	if !errors.Is(err, access.ErrDenied) && codeOf(err) != sshx.CodeHostKeyRejected {
 		t.Fatalf("操作员拒绝信任应中止连接：%v", err)
 	}
@@ -232,7 +236,7 @@ func TestLabDeclinedTrustSendsNoCredentials(t *testing.T) {
 func TestLabHostKeyChangeBlockedThenExplicitReplace(t *testing.T) {
 	e := labSetup(t, rotatePort)
 	ctx := context.Background()
-	s, err := e.svc.Connect(ctx, op, e.in(rotatePort, e.pwID))
+	s, err := e.svc.Connect(ctx, op, e.in(e.pwID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +248,7 @@ func TestLabHostKeyChangeBlockedThenExplicitReplace(t *testing.T) {
 	// 池里仍存活的会话在拨号时已核对过旧密钥，复用时不重新握手；空闲回收之后的新建连接才会撞上密钥变更。
 	e.svc.pool.RecycleAll("测试：模拟空闲回收")
 
-	_, err = e.svc.Connect(ctx, op, e.in(rotatePort, e.pwID))
+	_, err = e.svc.Connect(ctx, op, e.in(e.pwID))
 	if codeOf(err) != sshx.CodeHostKeyChanged {
 		t.Fatalf("更换主机密钥后必须阻断：%v", err)
 	}
@@ -261,7 +265,7 @@ func TestLabHostKeyChangeBlockedThenExplicitReplace(t *testing.T) {
 
 	// 显式处置：高风险确认，展示新旧指纹，之后可以连接。
 	e.svc.guard.SetClock(func() time.Time { return time.Now().Add(10 * time.Second) })
-	info, err := e.svc.ReplaceHostKey(ctx, op, e.in(rotatePort, e.pwID))
+	info, err := e.svc.ReplaceHostKey(ctx, op, e.in(e.pwID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +276,7 @@ func TestLabHostKeyChangeBlockedThenExplicitReplace(t *testing.T) {
 	if all := strings.Join(last.Targets, "\n"); !strings.Contains(all, before[0].Fingerprint) || !strings.Contains(all, info.Fingerprint) {
 		t.Fatalf("替换确认框应同时展示新旧指纹：%q", all)
 	}
-	s2, err := e.svc.Connect(ctx, op, e.in(rotatePort, e.pwID))
+	s2, err := e.svc.Connect(ctx, op, e.in(e.pwID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +288,7 @@ func TestLabOutOfScopeNoContact(t *testing.T) {
 	e := labSetup(t, labPort)
 	outside := seedLabAsset(t, e.st, "outside.touchad.test", false)
 	_, err := e.svc.Connect(context.Background(), op, ConnectInput{
-		Target:       Target{ProjectID: store.DefaultProjectID, AssetID: outside, Port: labPort},
+		Target:       Target{ProjectID: store.DefaultProjectID, AssetID: outside},
 		CredentialID: e.pwID,
 	})
 	if !errors.Is(err, access.ErrDenied) || denyCode(err) != access.CodeOutOfScope {
@@ -296,4 +300,34 @@ func TestLabOutOfScopeNoContact(t *testing.T) {
 	if hosts, _ := e.svc.ListKnownHosts(context.Background(), store.DefaultProjectID); len(hosts) != 0 {
 		t.Fatalf("范围拒绝前不得写入主机密钥：%+v", hosts)
 	}
+}
+
+// 资产在授权清单内、靶场也在线，但没有远程连接配置：必须以 remote.not_configured 拒绝，
+// 拒绝前不弹首次信任确认、不写主机密钥，并留下审计（fail closed，#26 PR-A3）。
+func TestLabUnconfiguredDeviceFailsClosed(t *testing.T) {
+	e := labSetup(t, labPort)
+	bare := seedLabAsset(t, e.st, "bare.touchad.test", true)
+	_, err := e.svc.Connect(context.Background(), op, ConnectInput{
+		Target:       Target{ProjectID: store.DefaultProjectID, AssetID: bare},
+		CredentialID: e.pwID,
+	})
+	if codeOf(err) != deviceconn.CodeNotConfigured {
+		t.Fatalf("未配置远程连接必须以 %s 拒绝：%v", deviceconn.CodeNotConfigured, err)
+	}
+	if len(e.conf.reqs) != 0 {
+		t.Fatalf("未配置时不得弹出首次信任确认：%d", len(e.conf.reqs))
+	}
+	if hosts, _ := e.svc.ListKnownHosts(context.Background(), store.DefaultProjectID); len(hosts) != 0 {
+		t.Fatalf("未配置时不得写入主机密钥：%+v", hosts)
+	}
+	recs, _, err := e.st.Audit().List(context.Background(), store.AuditFilter{}, store.Page{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range recs {
+		if r.Action == access.ActRemoteSSHConnect && r.TargetID == bare {
+			return
+		}
+	}
+	t.Fatal("未配置的拒绝没有写审计")
 }

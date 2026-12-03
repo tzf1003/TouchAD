@@ -79,6 +79,7 @@ func (d *DB) SavedQueries() store.SavedQueryRepo { return savedQueryRepo{d} }
 func (d *DB) Assets() store.AssetRepo            { return assetRepo{d} }
 func (d *DB) KnownHosts() store.KnownHostRepo    { return knownHostRepo{d} }
 func (d *DB) Scopes() store.ScopeRepo            { return scopeRepo{d} }
+func (d *DB) DeviceConns() store.DeviceConnRepo  { return deviceConnRepo{d} }
 
 // InTx 在事务内运行 fn；已在事务内时加入当前事务。
 func (d *DB) InTx(ctx context.Context, fn func(tx store.Store) error) error {

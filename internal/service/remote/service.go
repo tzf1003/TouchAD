@@ -209,6 +209,27 @@ func (s *Service) device(ctx context.Context, assetID string) (Device, error) {
 	return d, nil
 }
 
+// refuse 在 Guard 检查之前就拒绝（设备未配置、没有可用凭据等）。这类请求还没进入 Check，原先不留审计；这里补一条拒绝记录（#26 PR-A3），
+// 返回的仍是 cause 本身，保留它的错误码。
+func (s *Service) refuse(ctx context.Context, actor access.Actor, action, assetID string, cause error) error {
+	code := errs.Code(cause)
+	if code == "" {
+		code = CodeFailed
+	}
+	return s.guard.Refuse(context.WithoutCancel(ctx), access.Request{Actor: actor, Action: action, TargetType: access.TargetAsset, TargetID: assetID}, code, cause)
+}
+
+// withCredential 在请求没有指定凭据时使用设备保存的默认凭据；两者都没有时拒绝。
+func withCredential(d Device, credentialID string) (string, error) {
+	if credentialID == "" {
+		credentialID = d.DefaultCredentialID
+	}
+	if credentialID == "" {
+		return "", errs.New(CodeCredentialRequired, "未指定凭据，且设备没有默认凭据").WithHint("在设备的远程连接配置里设置默认凭据，或在请求里指定凭据")
+	}
+	return credentialID, nil
+}
+
 // credentialInfo 读取凭据信息（用户名与配置指纹）；远程管理未装配时拒绝。
 func (s *Service) credentialInfo(ctx context.Context, credentialID string) (credential.Info, error) {
 	if s.deps.Credentials == nil || s.deps.Dialer == nil {
@@ -339,11 +360,14 @@ func connectRequest(actor access.Actor, d Device, credentialID, username string)
 func (s *Service) Connect(ctx context.Context, actor access.Actor, assetID, credentialID string, report diag.Reporter) (Info, error) {
 	d, err := s.device(ctx, assetID)
 	if err != nil {
-		return Info{}, err
+		return Info{}, s.refuse(ctx, actor, access.ActRemoteConnect, assetID, err)
+	}
+	if credentialID, err = withCredential(d, credentialID); err != nil {
+		return Info{}, s.refuse(ctx, actor, access.ActRemoteConnect, d.ID, err)
 	}
 	info, err := s.credentialInfo(ctx, credentialID)
 	if err != nil {
-		return Info{}, err
+		return Info{}, s.refuse(ctx, actor, access.ActRemoteConnect, d.ID, err)
 	}
 	gr, err := s.guard.Check(ctx, connectRequest(actor, d, credentialID, info.Username))
 	if err != nil {
@@ -385,14 +409,19 @@ func oneLine(s string, max int) string {
 	return s
 }
 
+// execAction 是命令执行请求的 Guard 动作：只读查询走 remote.query，其余走 remote.exec。
+func execAction(readOnly bool) string {
+	if readOnly {
+		return access.ActRemoteQuery
+	}
+	return access.ActRemoteExec
+}
+
 func execRequest(actor access.Actor, d Device, req ExecRequest, timeout time.Duration) access.Request {
 	sum := sha256.Sum256([]byte(req.Spec.Line))
 	digest := hex.EncodeToString(sum[:])
 	preview := oneLine(req.Spec.Line, 200)
-	action := access.ActRemoteExec
-	if req.ReadOnly {
-		action = access.ActRemoteQuery
-	}
+	action := execAction(req.ReadOnly)
 	intent := req.Intent
 	if intent == "" {
 		intent = "在设备 " + d.Name + " 上执行：" + oneLine(req.Spec.Line, 80)
@@ -435,9 +464,13 @@ func (s *Service) Exec(ctx context.Context, actor access.Actor, req ExecRequest,
 	if timeout > maxExecTimeout {
 		timeout = maxExecTimeout
 	}
+	action := execAction(req.ReadOnly)
 	d, err := s.device(ctx, req.AssetID)
 	if err != nil {
-		return ExecResult{}, err
+		return ExecResult{}, s.refuse(ctx, actor, action, req.AssetID, err)
+	}
+	if req.CredentialID, err = withCredential(d, req.CredentialID); err != nil {
+		return ExecResult{}, s.refuse(ctx, actor, action, d.ID, err)
 	}
 	rr := execRequest(actor, d, req, timeout)
 	gr, err := s.guard.Check(ctx, rr)

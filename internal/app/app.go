@@ -22,6 +22,7 @@ import (
 	"github.com/tzf1003/touchad/internal/service/asset"
 	"github.com/tzf1003/touchad/internal/service/auditlog"
 	"github.com/tzf1003/touchad/internal/service/credential"
+	"github.com/tzf1003/touchad/internal/service/deviceconn"
 	"github.com/tzf1003/touchad/internal/service/directory"
 	"github.com/tzf1003/touchad/internal/service/domain"
 	remotesvc "github.com/tzf1003/touchad/internal/service/remote"
@@ -53,17 +54,18 @@ type App struct {
 	env  system.Env
 	deps Deps
 
-	System      *ipc.SystemService
-	Domains     *ipc.DomainService
-	DirectoryIP *ipc.DirectoryService
-	LdifIP      *ipc.LdifService
-	Assets      *ipc.AssetService
-	Objects     *ipc.ObjectService
-	Access      *ipc.AccessService
-	Credential  *ipc.CredentialService
-	AuditSvc    *ipc.AuditService
-	SettingsIP  *ipc.SettingsService
-	RemoteIP    *ipc.RemoteService
+	System       *ipc.SystemService
+	Domains      *ipc.DomainService
+	DirectoryIP  *ipc.DirectoryService
+	LdifIP       *ipc.LdifService
+	Assets       *ipc.AssetService
+	Objects      *ipc.ObjectService
+	Access       *ipc.AccessService
+	Credential   *ipc.CredentialService
+	AuditSvc     *ipc.AuditService
+	SettingsIP   *ipc.SettingsService
+	RemoteIP     *ipc.RemoteService
+	DeviceConnIP *ipc.DeviceConnService
 
 	// Start 之后可用：
 	Store       store.Store
@@ -76,6 +78,7 @@ type App struct {
 	Domain      *domain.Service
 	Directory   *directory.Service
 	Remote      *remotesvc.Service
+	DeviceConn  *deviceconn.Service
 	AuditLog    *auditlog.Service
 	Operator    access.Actor
 
@@ -94,12 +97,13 @@ func New(env system.Env, deps Deps, log *slog.Logger) *App {
 	m := ipc.NewMapper(log, redact.String)
 	return &App{log: log, env: env, deps: deps,
 		System: ipc.NewSystemService(m), Domains: ipc.NewDomainService(m), DirectoryIP: ipc.NewDirectoryService(m), Objects: ipc.NewObjectService(m), LdifIP: ipc.NewLdifService(m), Assets: ipc.NewAssetService(m), Access: ipc.NewAccessService(m),
-		Credential: ipc.NewCredentialService(m), AuditSvc: ipc.NewAuditService(m), SettingsIP: ipc.NewSettingsService(m), RemoteIP: ipc.NewRemoteService(m)}
+		Credential: ipc.NewCredentialService(m), AuditSvc: ipc.NewAuditService(m), SettingsIP: ipc.NewSettingsService(m), RemoteIP: ipc.NewRemoteService(m),
+		DeviceConnIP: ipc.NewDeviceConnService(m)}
 }
 
 // Bindings 返回要交给 mygo.Bind 的服务。
 func (a *App) Bindings() []any {
-	return []any{a.System, a.Domains, a.DirectoryIP, a.Objects, a.LdifIP, a.Assets, a.Access, a.Credential, a.AuditSvc, a.SettingsIP, a.RemoteIP}
+	return []any{a.System, a.Domains, a.DirectoryIP, a.Objects, a.LdifIP, a.Assets, a.Access, a.Credential, a.AuditSvc, a.SettingsIP, a.RemoteIP, a.DeviceConnIP}
 }
 
 // Start 在 App.WhenReady 之后调用：打开数据库（含迁移）、装配 Guard 与业务服务。
@@ -150,11 +154,12 @@ func (a *App) Start(ctx context.Context) error {
 	a.Directory.SetNotify(ipc.BroadcastDirectory)
 	queries := directory.NewQueries(db, a.Guard)
 	a.Domain.OnChange(a.Directory.Forget) // 域配置变更/删除时回收对应的目录连接
-	// 远程会话（#27）：范围由 access.Guard 按授权清单判定（#26）。Devices 还没有来源（设备台账 #24、连接配置 #27 未合并），
-	// 在此之前 Devices 为 nil，任何连接都以「设备不存在」拒绝（fail closed）。
-	a.Remote = remotesvc.New(a.Guard, remotesvc.Deps{Credentials: a.Credentials, Dialer: remoteDialer{}}, 0)
+	// 远程会话（#27）：范围由 access.Guard 按授权清单判定（#26）。设备来源是资产的远程连接配置（#26 PR-A3，asset.DeviceSource）；
+	// 没有配置的设备以 remote.not_configured 拒绝并写拒绝审计（fail closed）。拨号地址只来自 Guard.AuthorizeDial。
+	a.Remote = remotesvc.New(a.Guard, remotesvc.Deps{Devices: asset.NewDeviceSource(db), Credentials: a.Credentials, Pins: a.Domain, Dialer: remoteDialer{}}, 0)
 	a.Remote.SetNotify(ipc.BroadcastRemote)
 	a.Domain.OnChange(func(string) { a.Remote.SweepOutOfScope(context.Background()) }) // 域配置变化后，立即断开已不在范围内的会话
+	a.DeviceConn = deviceconn.New(db, a.Guard, a.Remote)
 	a.AuditLog = auditlog.New(a.Guard, a.Audit)
 	actor := func() access.Actor { return a.Operator }
 
@@ -175,6 +180,7 @@ func (a *App) Start(ctx context.Context) error {
 	ipc.AttachAudit(a.AuditSvc, a.AuditLog, actor)
 	ipc.AttachSettings(a.SettingsIP, a.Settings, actor)
 	ipc.AttachRemote(a.RemoteIP, a.Remote)
+	ipc.AttachDeviceConn(a.DeviceConnIP, a.DeviceConn, actor)
 
 	sweepCtx, cancel := context.WithCancel(context.Background())
 	a.stop = cancel

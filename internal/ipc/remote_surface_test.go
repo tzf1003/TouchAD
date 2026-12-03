@@ -15,6 +15,42 @@ var remoteIPCMethods = map[string][]string{
 	"Sessions":   {},
 }
 
+// 设备连接配置的登记表（#26 PR-A3）：入参只有资产 ID 与配置本身，没有主机地址、realm、KDC 或确认凭证。
+var deviceConnIPCMethods = map[string][]string{
+	"Delete": {"ctx", "assetID"},
+	"Get":    {"ctx", "assetID"},
+	"Save":   {"ctx", "in"},
+}
+
+func TestDeviceConnIPCMethodsAreTabled(t *testing.T) {
+	typ := reflect.TypeOf(&DeviceConnService{})
+	seen := map[string]bool{}
+	for i := 0; i < typ.NumMethod(); i++ {
+		m := typ.Method(i)
+		seen[m.Name] = true
+		params, ok := deviceConnIPCMethods[m.Name]
+		if !ok {
+			t.Errorf("DeviceConnService.%s 没有登记在 deviceConnIPCMethods 里", m.Name)
+			continue
+		}
+		if n := m.Type.NumIn() - 1; n != len(params) {
+			t.Errorf("DeviceConnService.%s 入参 %d 个，登记了 %d 个", m.Name, n, len(params))
+		}
+		for _, p := range params {
+			for _, bad := range []string{"host", "addr", "ip", "dns", "realm", "kdc", "confirm"} {
+				if strings.Contains(strings.ToLower(p), bad) {
+					t.Errorf("DeviceConnService.%s 的入参 %q 含禁止的字段名 %q", m.Name, p, bad)
+				}
+			}
+		}
+	}
+	for name := range deviceConnIPCMethods {
+		if !seen[name] {
+			t.Errorf("登记表里的 %s 已不是 DeviceConnService 的导出方法，请删除登记", name)
+		}
+	}
+}
+
 func TestRemoteIPCMethodsAreTabled(t *testing.T) {
 	typ := reflect.TypeOf(&RemoteService{})
 	seen := map[string]bool{}
@@ -40,6 +76,20 @@ func TestRemoteIPCMethodsAreTabled(t *testing.T) {
 	for name := range remoteIPCMethods {
 		if !seen[name] {
 			t.Errorf("登记表里的 %s 已不是 RemoteService 的导出方法，请删除登记", name)
+		}
+	}
+}
+
+// 页面可见的设备连接配置 DTO 不含主机地址、realm 或 KDC 字段（plan §10.2）。
+// 不禁止 "ip"：skipVerify 含有这两个字母。
+func TestDeviceConnDTOHasNoAddressFields(t *testing.T) {
+	typ := reflect.TypeOf(DeviceConnDTO{})
+	for i := 0; i < typ.NumField(); i++ {
+		name := strings.ToLower(typ.Field(i).Name)
+		for _, bad := range []string{"host", "addr", "dns", "realm", "kdc"} {
+			if strings.Contains(name, bad) {
+				t.Errorf("DeviceConnDTO.%s 含地址类字段名 %q", typ.Field(i).Name, bad)
+			}
 		}
 	}
 }

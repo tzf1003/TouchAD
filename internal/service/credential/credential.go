@@ -239,7 +239,7 @@ func (s *Service) update(ctx context.Context, cur store.Credential, in UpdateInp
 	return toInfo(cur), nil
 }
 
-// Delete 删除凭据；仍被域引用时拒绝。
+// Delete 删除凭据；仍被域或设备连接配置引用时拒绝。
 func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) error {
 	cur, err := s.st.Credentials().Get(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
@@ -255,7 +255,7 @@ func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) err
 	}
 	err = s.st.Credentials().Delete(ctx, id)
 	if errors.Is(err, store.ErrConflict) {
-		err = errs.New(errs.CodeCredentialInUse, "该凭据仍被域连接引用，请先修改或删除相关域")
+		err = errs.New(errs.CodeCredentialInUse, "该凭据仍被域或设备连接配置引用，请先修改或删除相关域或设备连接配置")
 	}
 	return gr.Finish(ctx, err, nil)
 }

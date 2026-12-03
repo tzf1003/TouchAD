@@ -25,6 +25,7 @@ func TestBoundServicesExportedSurface(t *testing.T) {
 		"AuditService":      {NewAuditService(m), []string{"List", "Verify"}},
 		"SettingsService":   {NewSettingsService(m), []string{"Get", "List", "Set"}},
 		"RemoteService":     {NewRemoteService(m), []string{"Disconnect", "Sessions"}},
+		"DeviceConnService": {NewDeviceConnService(m), []string{"Delete", "Get", "Save"}},
 	}
 	for name, c := range cases {
 		typ := reflect.TypeOf(c.svc)
@@ -92,5 +93,14 @@ func TestServicesNotReadyBeforeAttach(t *testing.T) {
 	}
 	if _, err := NewSettingsService(m).List(ctx); !errors.Is(err, ErrNotReady) {
 		t.Errorf("SettingsService.List: %v", err)
+	}
+	if _, err := NewDeviceConnService(m).Get(ctx, "a"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("DeviceConnService.Get: %v", err)
+	}
+	if _, err := NewDeviceConnService(m).Save(ctx, DeviceConnDTO{}); !errors.Is(err, ErrNotReady) {
+		t.Errorf("DeviceConnService.Save: %v", err)
+	}
+	if err := NewDeviceConnService(m).Delete(ctx, "a"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("DeviceConnService.Delete: %v", err)
 	}
 }

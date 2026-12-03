@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -158,6 +159,25 @@ func (s *Service) pinOwners(ctx context.Context, host, spki string) []string {
 		}
 	}
 	return out
+}
+
+// PinsFor 返回 host 在默认项目所有域里已固定的公钥指纹（SPKI SHA-256，去重；没有则为 nil）。
+// pin 按主机存放（ARCHITECTURE.md §6.1），远程 WinRM HTTPS 与 LDAPS 共用这一份：有 pin 时只认 pin，不回退到 CA 或跳过校验。
+// 它只读、不写审计；实际的握手校验与 pin 的增删改仍走各自经 Guard 的路径。
+func (s *Service) PinsFor(ctx context.Context, host string) ([]string, error) {
+	ds, err := s.st.Domains().List(ctx, store.DefaultProjectID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, d := range ds {
+		for _, spki := range pinsFor(d.TLSPins, host) {
+			if !slices.Contains(out, spki) {
+				out = append(out, spki)
+			}
+		}
+	}
+	return out, nil
 }
 
 // refreshPin 在连接成功后刷新被换发证书的记录（所有持有该主机该公钥的域），并写审计

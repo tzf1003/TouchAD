@@ -21,6 +21,7 @@ import (
 	"github.com/tzf1003/touchad/internal/protocol/sshx"
 	"github.com/tzf1003/touchad/internal/remote"
 	"github.com/tzf1003/touchad/internal/service/credential"
+	"github.com/tzf1003/touchad/internal/service/deviceconn"
 	"github.com/tzf1003/touchad/internal/service/errs"
 	rsvc "github.com/tzf1003/touchad/internal/service/remote"
 	"github.com/tzf1003/touchad/internal/store"
@@ -62,27 +63,39 @@ func New(st store.Store, guard *access.Guard, creds Credentials, pool *rsvc.Serv
 	return &Service{st: st, guard: guard, creds: creds, pool: pool, dial: dialSSH, fetch: sshx.FetchHostKey}
 }
 
-// Target 是一台 SSH 目标。只给资产 ID：拨号名与地址由 Guard 从台账与授权清单解析（T12），调用方无法指定。
+// Target 是一台 SSH 目标。只给资产 ID：拨号名与地址由 Guard 从台账与授权清单解析（T12），端口由资产的远程连接配置给出
+// （sshTarget 填入 port），调用方无法指定。
 type Target struct {
 	ProjectID string // 空取默认项目
 	AssetID   string // 资产台账 ID，必填
-	Port      int    // 0 取 22
+	port      int    // 由远程连接配置取得（0 配置 → 22）
 }
 
 func (t Target) norm() (Target, error) {
 	if t.AssetID == "" {
 		return t, errs.New(CodeInvalidTarget, "必须指定资产")
 	}
-	if t.Port == 0 {
-		t.Port = 22
-	}
-	if t.Port < 1 || t.Port > 65535 {
-		return t, errs.New(CodeInvalidTarget, "端口必须在 1–65535 之间")
-	}
 	if t.ProjectID == "" {
 		t.ProjectID = store.DefaultProjectID
 	}
 	return t, nil
+}
+
+// sshTarget 按资产的远程连接配置补全 SSH 目标：端口只来自配置（0 → 协议默认 22），配置不是 SSH 时拒绝。
+// 在 Guard.Check 之后调用，使「未配置」的拒绝也留下审计结果（#26 PR-A3）。
+func (s *Service) sshTarget(ctx context.Context, t Target) (Target, store.DeviceConn, error) {
+	cfg, err := deviceconn.Load(ctx, s.st, t.ProjectID, t.AssetID)
+	if err != nil {
+		return t, cfg, err
+	}
+	if cfg.Protocol != string(remote.ProtocolSSH) {
+		return t, cfg, errs.New(rsvc.CodeUnsupported, "该设备的远程连接不是 SSH")
+	}
+	t.port = cfg.Port
+	if t.port == 0 {
+		t.port = 22
+	}
+	return t, cfg, nil
 }
 
 // hostPort 是展示与审计用的「主机:端口」；IPv6 字面量带方括号（[::1]:22），避免与端口混淆。
@@ -111,13 +124,23 @@ func (s *Service) Connect(ctx context.Context, actor access.Actor, in ConnectInp
 	gr, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActRemoteSSHConnect, ProjectID: t.ProjectID,
 		TargetType: access.TargetAsset, TargetID: t.AssetID,
 		Summary: "SSH 连接设备", SummaryEN: "SSH connect to device",
-		Detail: map[string]any{"port": t.Port, "credential_id": in.CredentialID}})
+		Detail: map[string]any{"credential_id": in.CredentialID}})
 	if err != nil {
 		return nil, err
 	}
+	t, cfg, err := s.sshTarget(ctx, t)
+	if err != nil {
+		return nil, gr.Finish(ctx, err, nil)
+	}
+	if in.CredentialID == "" {
+		in.CredentialID = cfg.DefaultCredentialID
+	}
+	if in.CredentialID == "" {
+		return nil, gr.Finish(ctx, errs.New(rsvc.CodeCredentialRequired, "未指定凭据，且设备没有默认凭据"), nil)
+	}
 	host := normHost(gr.DialHost())
-	detail := map[string]any{"host": host, "port": t.Port, "credential_id": in.CredentialID}
-	key := rsvc.Key{ProjectID: t.ProjectID, AssetID: t.AssetID, Protocol: remote.ProtocolSSH, Port: t.Port, CredentialID: in.CredentialID}
+	detail := map[string]any{"host": host, "port": t.port, "credential_id": in.CredentialID}
+	key := rsvc.Key{ProjectID: t.ProjectID, AssetID: t.AssetID, Protocol: remote.ProtocolSSH, Port: t.port, CredentialID: in.CredentialID}
 	// 池命中则复用已建立的连接（不重新拨号、不重新取凭据）；拨号只发生在这里的同步调用里（§3.4）。
 	dial := func(ctx context.Context) (remote.Session, error) {
 		return s.connect(ctx, actor, gr, t, host, in, detail)
@@ -163,7 +186,7 @@ func (s *Service) connect(ctx context.Context, actor access.Actor, gr *access.Gr
 	detail["username"] = res.Info.Username
 
 	var algs []string
-	if kh, err := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.Port); err == nil {
+	if kh, err := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.port); err == nil {
 		// 已固定：只接受同类型的主机密钥，避免服务器同时有多种密钥时协商出另一种而误报「已变更」。
 		algs = sshx.AlgorithmsFor(kh.KeyType)
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -183,7 +206,7 @@ func (s *Service) connect(ctx context.Context, actor access.Actor, gr *access.Gr
 	}
 	var cl remote.Session
 	err = eachAddr(addrs, func(a dialaddr.Addr) error {
-		c, derr := s.dial(ctx, sshx.Endpoint{Host: host, Addr: a, Port: t.Port, HostKeyAlgorithms: algs}, auth, verify, in.Report)
+		c, derr := s.dial(ctx, sshx.Endpoint{Host: host, Addr: a, Port: t.port, HostKeyAlgorithms: algs}, auth, verify, in.Report)
 		if derr != nil {
 			return derr
 		}
@@ -221,20 +244,20 @@ func tcpStage(err error) bool {
 
 // verifyHostKey 是 TOFU 的核心：已固定且一致 → 放行；已固定但不同 → 阻断并告警；未固定 → 原生确认后固定。
 func (s *Service) verifyHostKey(ctx context.Context, actor access.Actor, t Target, host string, hk sshx.HostKey) error {
-	kh, err := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.Port)
+	kh, err := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.port)
 	switch {
 	case err == nil:
-		return s.compare(host, t.Port, kh, hk)
+		return s.compare(host, t.port, kh, hk)
 	case !errors.Is(err, store.ErrNotFound):
 		return err
 	}
 	if err := s.trustFirstUse(ctx, actor, t, host, hk); err != nil {
 		if errors.Is(err, store.ErrConflict) { // 并发首连：别处刚固定了，重读后比对
-			kh, gerr := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.Port)
+			kh, gerr := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.port)
 			if gerr != nil {
 				return gerr
 			}
-			return s.compare(host, t.Port, kh, hk)
+			return s.compare(host, t.port, kh, hk)
 		}
 		return err
 	}
@@ -272,7 +295,7 @@ func oobHint(keyType string) (zh, en string) {
 
 func (s *Service) trustFirstUse(ctx context.Context, actor access.Actor, t Target, host string, hk sshx.HostKey) error {
 	oobZH, oobEN := oobHint(hk.Type)
-	at := hostPort(host, t.Port)
+	at := hostPort(host, t.port)
 	gr, err := s.guard.Check(ctx, access.Request{
 		Actor: actor, Action: access.ActRemoteSSHHostKeyTrust, ProjectID: t.ProjectID, Risk: access.RiskHigh,
 		TargetType: "ssh", TargetID: t.AssetID, TargetHost: host,
@@ -290,7 +313,7 @@ func (s *Service) trustFirstUse(ctx context.Context, actor access.Actor, t Targe
 		},
 		Targets: []string{at, "类型 / type: " + hk.Type, "指纹 / fingerprint: " + hk.Fingerprint},
 		Digest:  hk.Fingerprint,
-		Detail:  map[string]any{"host": host, "port": t.Port, "key_type": hk.Type, "fingerprint": hk.Fingerprint},
+		Detail:  map[string]any{"host": host, "port": t.port, "key_type": hk.Type, "fingerprint": hk.Fingerprint},
 	})
 	if err != nil {
 		var de *access.DeniedError
@@ -300,9 +323,9 @@ func (s *Service) trustFirstUse(ctx context.Context, actor access.Actor, t Targe
 		return err
 	}
 	now := store.Now()
-	cerr := s.st.KnownHosts().Create(ctx, store.KnownHost{ID: store.NewID(), ProjectID: t.ProjectID, Host: host, Port: t.Port,
+	cerr := s.st.KnownHosts().Create(ctx, store.KnownHost{ID: store.NewID(), ProjectID: t.ProjectID, Host: host, Port: t.port,
 		KeyType: hk.Type, PublicKey: hk.Blob, Fingerprint: hk.Fingerprint, CreatedBy: string(actor), CreatedAt: now, UpdatedAt: now})
-	if ferr := gr.Finish(ctx, cerr, map[string]any{"host": host, "port": t.Port, "key_type": hk.Type, "fingerprint": hk.Fingerprint}); cerr != nil {
+	if ferr := gr.Finish(ctx, cerr, map[string]any{"host": host, "port": t.port, "key_type": hk.Type, "fingerprint": hk.Fingerprint}); cerr != nil {
 		return cerr
 	} else if ferr != nil {
 		return ferr

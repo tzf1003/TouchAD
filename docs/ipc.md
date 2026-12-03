@@ -43,6 +43,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | ssh / remote（#28，服务层；IPC 随 #29/#30 绑定） | `ssh.handshake.failed` `ssh.hostkey.changed`（主机密钥与已记录的不一致、或服务器不再提供已固定类型的密钥，**阻断**，未发送凭据；须经「替换主机密钥」显式处置）`ssh.hostkey.rejected` `ssh.hostkey.unsupported` `ssh.hostkey.failed` `ssh.auth.failed` `ssh.key.invalid` `ssh.key.passphrase_required` `ssh.config.invalid` `ssh.session.failed` `ssh.exec.exit_missing` `ssh.connection.lost` `ssh.known_host.not_found` `ssh.known_host.changed`（确认期间已固定的记录被改动，需重新操作）`ssh.known_host.unchanged` `remote.invalid_target` `remote.credential_kind` | 阶段 `dns`/`tcp`/`handshake`/`hostkey`/`auth`；首次连接的主机密钥经原生确认框（SHA256 指纹）固定到 `ssh_known_hosts` |
 | 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |
 | remote（#27） | `remote.device_not_found` `remote.unsupported_protocol` `remote.invalid_request` `remote.failed` `remote.audit_incomplete` | 远程会话服务；Guard 拒绝沿用 `access.*` |
+| remote 连接配置（#26 PR-A3） | `remote.not_configured`（设备尚未保存远程连接配置，连接前拒绝并审计）`remote.conn_invalid`（配置不合法）`remote.credential_required`（未指定凭据，且设备没有默认凭据） | 配置由 `DeviceConnService` 保存；配置缺失时远程连接一律拒绝 |
 | 授权范围（#26） | `asset.scope_stale`（预览之后范围或授权状态变了：整笔不写，重新预览后再提交）`asset.still_out_of_scope`（显式授权后仍在范围外：域闸门未开，或被排除规则拦住；整笔回滚）`asset.observed_ip_refused`（探测回填的对象不是已授权的目录设备：手工设备与未授权设备的探测结果不写回台账，`SetObservedIP` 直接拒绝）。提交前的预检在 Guard 之前拒绝、不写审计；确认之后在事务内发现的（确认期间范围或授权状态变了），整笔回滚并写一条失败审计（`gr.Finish`） | 范围预览与授权写入（`AssetService.SetAuthorized`、`AccessService.AddScope` 等） |
 | winrm（#27） | `winrm.dns.*` `winrm.tcp.*` `winrm.tls.*`（含 `winrm.tls.pin_mismatch`、`unknown_authority`、`hostname_mismatch`、`cert_expired`）`winrm.auth.rejected` `winrm.auth.failed` `winrm.kerberos.salt_unsupported` `winrm.shell.*` `winrm.exec_timeout` `winrm.session_closed`（会话已关闭，之后的请求直接拒绝、不再发起认证） `winrm.stdin_unsupported` `winrm.output_write_failed` `winrm.output_too_large` `winrm.cancelled` `winrm.cancel_unverified`（已要求终止但没能确认远端进程退出，按「可能仍在运行」处理） | 随 `stage`（dns/tcp/tls/auth/shell）给出；Kerberos 取票据失败沿用 `ldap.kerberos.*` |
 
@@ -170,7 +171,7 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.authorize`（�
 默认**只读**（失败即关闭）。事件 `access:changed`（`AccessStateDTO`）：状态变化或写模式到期时广播。
 
 ### CredentialService
-`List()` / `Create(dto)` / `Update(id, dto)`（口令字段为 `null` 表示不改）/ `Delete(id)`。被域引用的凭据不能删除（`credential.in_use`）。钥匙串不可用时 `Create/Update` 返回 `credential.keystore_unavailable`。
+`List()` / `Create(dto)` / `Update(id, dto)`（口令字段为 `null` 表示不改）/ `Delete(id)`。被域或设备连接配置引用的凭据不能删除（`credential.in_use`）。钥匙串不可用时 `Create/Update` 返回 `credential.keystore_unavailable`。
 
 ### AuditService
 | 方法 | 说明 |
@@ -192,6 +193,16 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.authorize`（�
 | `Disconnect(assetId, credentialId)` → 断开数 | 入参是资产 ID（与 `AssetDTO.id` 相同，不接受主机名或地址）；`credentialId` 为空则断开该资产全部会话。断开是收紧动作，不需要确认 |
 
 `RemoteStatusDTO{assetId,credentialId,protocol,state,reason?,code?,generation,at}`，`state` ∈ `idle|connecting|connected|degraded|disconnected|auth_failed|unreachable|tls_error`。事件 `remote:status`（`RemoteStatusDTO`）：状态变化时广播。连接前由 `access.Guard` 做范围检查（拨号地址只来自 `AuthorizeDial`；范围外返回 `access.out_of_scope` 且不拨号），并写两段式审计。
+
+### DeviceConnService（#26 PR-A3）
+资产的远程连接配置：协议、端口、WinRM 的 HTTP/HTTPS 与认证方式、额外信任的 CA、跳过证书校验、默认凭据。配置里**没有主机地址、realm 或 KDC**：拨号地址只来自资产台账并经 `Guard.AuthorizeDial`，realm 与 KDC 由凭据与域决定（ARCHITECTURE.md §10.2）。证书钉扎不在这里，按主机存于域（§6.1）。
+| 方法 | 说明 |
+|---|---|
+| `Get(assetId)` → `DeviceConnDTO` | 只读，不写审计。未配置返回 `configured:false`，不是错误 |
+| `Save(dto)` → `DeviceConnDTO` | 整行覆盖，经 `Guard` 写审计，不改授权列。跳过证书校验（`skipVerify`）需要高风险原生确认，由 Go 侧 `access.Confirmer` 弹出，页面不回传确认凭证；审计只记 CA 的 SHA-256，不记 PEM。只读模式返回 `access.read_only` |
+| `Delete(assetId)` | 删除配置并断开该资产上的远程会话，经 `Guard` 写审计。只读模式返回 `access.read_only` |
+
+`DeviceConnDTO{assetId,configured,protocol,port,https,winrmAuth,skipVerify,caPem,defaultCredentialId,updatedAt}`。`protocol` ∈ `ssh|winrm`；`port` 为 0 时取协议默认端口（ssh 22，WinRM HTTP 5985，HTTPS 5986）；`winrmAuth` ∈ `ntlm|kerberos|basic`，`basic` 只能用于 HTTPS。ssh 配置不得设置 HTTPS、认证方式、跳过校验或 CA。`defaultCredentialId` 必须存在于默认项目。
 
 ## 4. 审计的两阶段
 
