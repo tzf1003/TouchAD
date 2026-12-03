@@ -630,6 +630,11 @@ func f() { _, _ = net.DialTCP("tcp", nil, nil) }
 import mw "github.com/masterzen/winrm"
 var _ = mw.ClientNTLM{}
 `},
+		{name: "masterzen Kerberos 结构体字面量同样被拦截", pkg: svc, want: "winrm.ClientKerberos：",
+			src: `package planted
+import mw "github.com/masterzen/winrm"
+var _ = mw.ClientKerberos{}
+`},
 		{name: "buildConn 之外装配 masterzen 端点被拦截", pkg: dialWinrmPkg, want: "winrm.NewEndpoint：未列入豁免",
 			src: `package winrm
 import mw "github.com/masterzen/winrm"

@@ -45,3 +45,7 @@ CREATE INDEX host_scopes_project ON host_scopes(project_id);
 
 -- 按 IP 查找同 IP 资产（§2.5：同一 IP 的两台资产互不借用授权；探测回填与冲突检查用）。
 CREATE INDEX assets_ip ON assets(project_id, ip) WHERE ip <> '';
+
+-- 0006 之前没有任何写入口能把资产设为 authorized，但授权状态必须等于「按规则重算的结果」，且此时没有任何规则，
+-- 所以升级时把已有行全部清零。0006 尚未随任何发布版本应用，因此可以在此修正。
+UPDATE assets SET authorization = 'unauthorized' WHERE authorization <> 'unauthorized';
