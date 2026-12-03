@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,12 +54,13 @@ type Service struct {
 
 	mu     sync.Mutex
 	status map[string]Status // 池键 → 最近一次状态
+	dialed map[string]string // 池键 → 建立该会话时的拨号名（忘记已知主机密钥时据此找资产，见 DialedAssets）
 	notify func(Status)
 }
 
 // New 构造。idle 为空闲回收时间（0 取 5 分钟）。
 func New(guard *access.Guard, deps Deps, idle time.Duration) *Service {
-	s := &Service{guard: guard, deps: deps, status: map[string]Status{}}
+	s := &Service{guard: guard, deps: deps, status: map[string]Status{}, dialed: map[string]string{}}
 	s.pool = session.New[remote.Session](session.Options{IdleTimeout: idle, Classify: classify, OnStatus: s.onStatus})
 	return s
 }
@@ -90,8 +90,8 @@ func (s *Service) Run(ctx context.Context) {
 // SweepOutOfScope 是范围撤销通知之外的兜底：逐个会话重新确认范围，读取失败也按不在范围内处理（fail closed）。
 func (s *Service) SweepOutOfScope(ctx context.Context) {
 	for _, key := range s.pool.KeysWhere(func(string) bool { return true }) {
-		project, asset, _, _ := splitKey(key)
-		if err := s.guard.StillInScope(ctx, project, asset); err != nil {
+		k, _ := parseKey(key)
+		if err := s.guard.StillInScope(ctx, k.ProjectID, k.AssetID); err != nil {
 			s.pool.Recycle(key, "授权已变更，已断开远程会话")
 		}
 	}
@@ -105,14 +105,7 @@ func (s *Service) RecycleAll(reason string) { s.pool.RecycleAll(reason) }
 
 // RevokeAssets 断开这些资产（项目内）的全部会话。资产的授权或范围变化后由资产服务的撤销通知调用；reason 写进状态事件。
 func (s *Service) RevokeAssets(projectID string, assetIDs []string, reason string) int {
-	want := make(map[string]bool, len(assetIDs))
-	for _, id := range assetIDs {
-		want[id] = true
-	}
-	return s.pool.RecycleWhere(func(key string) bool {
-		project, asset, _, _ := splitKey(key)
-		return project == projectID && want[asset]
-	}, reason)
+	return s.revoke(projectID, assetIDs, "", reason)
 }
 
 // CountByAssets 统计这些资产（项目内）当前的会话数，只读。授权预览用它给出「将断开 N 个会话」（§4.2）。
@@ -122,8 +115,8 @@ func (s *Service) CountByAssets(projectID string, assetIDs []string) int {
 		want[id] = true
 	}
 	return len(s.pool.KeysWhere(func(key string) bool {
-		project, asset, _, _ := splitKey(key)
-		return project == projectID && want[asset]
+		k, ok := parseKey(key)
+		return ok && k.ProjectID == projectID && want[k.AssetID]
 	}))
 }
 
@@ -131,8 +124,8 @@ func (s *Service) CountByAssets(projectID string, assetIDs []string) int {
 // 重新连接会再次经过 Guard（含范围检查）。
 func (s *Service) Disconnect(assetID, credentialID string) int {
 	return s.pool.RecycleWhere(func(key string) bool {
-		_, asset, _, cred := splitKey(key)
-		return asset == assetID && (credentialID == "" || cred == credentialID)
+		k, ok := parseKey(key)
+		return ok && k.AssetID == assetID && (credentialID == "" || k.CredentialID == credentialID)
 	}, "已手动断开")
 }
 
@@ -164,23 +157,9 @@ func projectOf(d Device) string {
 	return d.ProjectID
 }
 
-// poolKey 的形式是「项目|资产|协议|端口|凭据」：同一资产换端口或凭据是不同的会话。
-func poolKey(d Device, credentialID string) string {
-	return strings.Join([]string{projectOf(d), d.ID, string(d.Protocol), strconv.Itoa(d.Port), credentialID}, "|")
-}
-
-// splitKey 拆出项目、资产、协议与凭据（ID 不含 '|'）；格式不对时全部返回空。
-func splitKey(key string) (project, asset string, protocol remote.Protocol, credential string) {
-	p := strings.Split(key, "|")
-	if len(p) != 5 {
-		return "", "", "", ""
-	}
-	return p[0], p[1], remote.Protocol(p[2]), p[4]
-}
-
 func (s *Service) onStatus(st session.Status) {
-	_, asset, proto, cred := splitKey(st.Key)
-	out := Status{AssetID: asset, CredentialID: cred, Protocol: proto, State: st.State,
+	k, _ := parseKey(st.Key)
+	out := Status{AssetID: k.AssetID, CredentialID: k.CredentialID, Protocol: k.Protocol, State: st.State,
 		Reason: redact.String(st.Reason), Code: st.Code, Generation: st.Generation, At: st.At}
 	s.mu.Lock()
 	s.status[st.Key] = out
@@ -287,17 +266,11 @@ func (s *Service) lease(ctx context.Context, gr *access.Grant, d Device, info cr
 	if err != nil {
 		return leased{}, mapErr(err)
 	}
-	key := poolKey(d, credentialID)
-	dialed := false
-	l, err := s.pool.Get(ctx, key, fp, func(ctx context.Context) (remote.Session, error) {
-		dialed = true
+	dial := func(ctx context.Context) (remote.Session, error) {
 		return s.dial(ctx, gr, host, d, credentialID, pins, report)
-	})
-	if err != nil {
-		return leased{}, mapErr(err)
 	}
-	if err := s.guard.StillInScope(ctx, projectOf(d), d.ID); err != nil {
-		s.pool.Recycle(key, "授权已变更，已断开远程会话")
+	l, dialed, err := s.borrow(ctx, keyOf(d, credentialID).String(), fp, host, s.scopeCheck(projectOf(d), d.ID), dial)
+	if err != nil {
 		return leased{}, mapErr(err)
 	}
 	return leased{lease: l, dialed: dialed, pinned: len(pins) > 0}, nil
@@ -306,23 +279,19 @@ func (s *Service) lease(ctx context.Context, gr *access.Grant, d Device, info cr
 // acquire 取得可用会话并钉住它（Hold），使命令运行期间不会被空闲回收。取到的会话已失效、或在取得之后被回收，
 // 则重建一次（此时命令尚未开始，重试安全）。返回的 release 必须调用。
 func (s *Service) acquire(ctx context.Context, gr *access.Grant, d Device, info credential.Info, credentialID string, report diag.Reporter) (leased, func(), error) {
-	key := poolKey(d, credentialID)
-	for attempt := 0; ; attempt++ {
-		lo, err := s.lease(ctx, gr, d, info, credentialID, report)
-		if err != nil {
-			return leased{}, nil, err
-		}
-		if remote.IsAlive(lo.lease.Conn) {
-			if release, ok := s.pool.Hold(key, lo.lease.Generation); ok {
-				return lo, release, nil
-			}
-		} else {
-			s.pool.Invalidate(key, lo.lease.Generation, errors.New("会话已失效"))
-		}
-		if attempt >= 1 {
-			return leased{}, nil, errs.New(CodeFailed, "远程会话已断开")
-		}
+	host := gr.DialHost()
+	fp, pins, err := s.fingerprint(ctx, d, host, info)
+	if err != nil {
+		return leased{}, nil, mapErr(err)
 	}
+	dial := func(ctx context.Context) (remote.Session, error) {
+		return s.dial(ctx, gr, host, d, credentialID, pins, report)
+	}
+	l, release, dialed, err := s.Acquire(ctx, keyOf(d, credentialID), fp, host, s.scopeCheck(projectOf(d), d.ID), dial)
+	if err != nil {
+		return leased{}, nil, mapErr(err)
+	}
+	return leased{lease: l, dialed: dialed, pinned: len(pins) > 0}, release, nil
 }
 
 // dial 是拨号闭包：只在 pool.Get 的调用方 goroutine 里同步执行；会话在拨号期间被回收时池会再调用它一次，
@@ -387,7 +356,7 @@ func (s *Service) Connect(ctx context.Context, actor access.Actor, assetID, cred
 	detail := map[string]any{"ok": true, "dialed": lo.dialed, "generation": lo.lease.Generation, "tls_pinned": lo.pinned}
 	if aerr := gr.Done(context.WithoutCancel(ctx), nil, detail); aerr != nil {
 		// 连接已建立但没能留下审计结果：不使用这条连接（fail closed）
-		s.pool.Recycle(poolKey(d, credentialID), "结果记录写入失败")
+		s.pool.Recycle(keyOf(d, credentialID).String(), "结果记录写入失败")
 		return Info{}, withAuditGap(nil, aerr, access.ActRemoteConnect)
 	}
 	return Info{AssetID: d.ID, CredentialID: credentialID, Protocol: d.Protocol, State: session.StateConnected, Generation: lo.lease.Generation, At: time.Now()}, nil
@@ -492,7 +461,7 @@ func (s *Service) Exec(ctx context.Context, actor access.Actor, req ExecRequest,
 	release()
 	res := ExecResult{ExitCode: er.ExitCode, Duration: time.Since(started), StdoutBytes: so.n.Load(), StderrBytes: se.n.Load()}
 	if err != nil && !remote.IsAlive(lo.lease.Conn) {
-		s.pool.Invalidate(poolKey(d, req.CredentialID), lo.lease.Generation, err)
+		s.pool.Invalidate(keyOf(d, req.CredentialID).String(), lo.lease.Generation, err)
 	}
 	detail := map[string]any{"ok": err == nil, "exit_code": res.ExitCode, "duration_ms": res.Duration.Milliseconds(),
 		"stdout_bytes": res.StdoutBytes, "stderr_bytes": res.StderrBytes, "dialed": lo.dialed, "generation": lo.lease.Generation}

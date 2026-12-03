@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	rsvc "github.com/tzf1003/touchad/internal/service/remote"
 	"net"
 	"os"
 	"os/exec"
@@ -146,7 +147,7 @@ func labSetup(t *testing.T, port int) *labEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &labEnv{svc: New(db, g, creds), conf: conf, rec: rec, st: db,
+	return &labEnv{svc: New(db, g, creds, rsvc.New(g, rsvc.Deps{}, 0)), conf: conf, rec: rec, st: db,
 		asset: seedLabAsset(t, db, labHost, true), pwID: pw.ID, keyID: key.ID}
 }
 

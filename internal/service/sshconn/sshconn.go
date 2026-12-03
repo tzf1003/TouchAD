@@ -22,6 +22,7 @@ import (
 	"github.com/tzf1003/touchad/internal/remote"
 	"github.com/tzf1003/touchad/internal/service/credential"
 	"github.com/tzf1003/touchad/internal/service/errs"
+	rsvc "github.com/tzf1003/touchad/internal/service/remote"
 	"github.com/tzf1003/touchad/internal/store"
 )
 
@@ -50,13 +51,15 @@ type Service struct {
 	st    store.Store
 	guard *access.Guard
 	creds Credentials
+	pool  *rsvc.Service // 统一会话池（与 WinRM 共用，§3.4）：借出、范围复核、撤销都经它
 	dial  DialFunc
 	fetch FetchFunc
 }
 
 // New 构造服务。授权范围由 Guard 统一判定（资产须在授权清单内），这里不再有单独的设备门。
-func New(st store.Store, guard *access.Guard, creds Credentials) *Service {
-	return &Service{st: st, guard: guard, creds: creds, dial: dialSSH, fetch: sshx.FetchHostKey}
+// pool 是远程会话服务的统一池：SSH 连接与 WinRM 会话共用它，撤销与计数只需要一处登记。
+func New(st store.Store, guard *access.Guard, creds Credentials, pool *rsvc.Service) *Service {
+	return &Service{st: st, guard: guard, creds: creds, pool: pool, dial: dialSSH, fetch: sshx.FetchHostKey}
 }
 
 // Target 是一台 SSH 目标。只给资产 ID：拨号名与地址由 Guard 从台账与授权清单解析（T12），调用方无法指定。
@@ -114,17 +117,27 @@ func (s *Service) Connect(ctx context.Context, actor access.Actor, in ConnectInp
 	}
 	host := normHost(gr.DialHost())
 	detail := map[string]any{"host": host, "port": t.Port, "credential_id": in.CredentialID}
-	sess, err := s.connect(ctx, actor, gr, t, host, in, detail)
+	key := rsvc.Key{ProjectID: t.ProjectID, AssetID: t.AssetID, Protocol: remote.ProtocolSSH, Port: t.Port, CredentialID: in.CredentialID}
+	// 池命中则复用已建立的连接（不重新拨号、不重新取凭据）；拨号只发生在这里的同步调用里（§3.4）。
+	dial := func(ctx context.Context) (remote.Session, error) {
+		return s.connect(ctx, actor, gr, t, host, in, detail)
+	}
+	check := func(ctx context.Context) error { return s.guard.StillInScope(ctx, t.ProjectID, t.AssetID) }
+	lease, release, dialed, err := s.pool.Acquire(ctx, key, "", host, check, dial)
+	detail["dialed"] = dialed
+	if err == nil && !dialed {
+		detail["note"] = "复用已有会话"
+	}
 	if ferr := gr.Finish(ctx, err, detail); err == nil && ferr != nil {
-		if sess != nil {
-			_ = sess.Close()
-		}
+		// 连接已建立但没能留下审计结果：不使用这条连接（fail closed）
+		release()
+		s.pool.RecycleKey(key, "结果记录写入失败")
 		return nil, ferr
 	}
 	if err != nil {
 		return nil, err
 	}
-	return sess, nil
+	return &guarded{svc: s, inner: lease.Conn, actor: actor, target: t, host: host, release: release}, nil
 }
 
 func (s *Service) connect(ctx context.Context, actor access.Actor, gr *access.Grant, t Target, host string, in ConnectInput, detail map[string]any) (remote.Session, error) {
@@ -183,7 +196,7 @@ func (s *Service) connect(ctx context.Context, actor access.Actor, gr *access.Gr
 		}
 		return nil, err
 	}
-	return &guarded{svc: s, inner: cl, actor: actor, target: t, host: host}, nil
+	return cl, nil
 }
 
 // eachAddr 依次尝试 Guard 放行的地址。只有 TCP 阶段失败（尚未握手、未发送任何凭据）才换下一个地址；

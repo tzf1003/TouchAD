@@ -478,13 +478,13 @@ func TestRevokedDuringDialIsNotHandedOut(t *testing.T) {
 
 func TestPoolKeyRoundTrip(t *testing.T) {
 	d := Device{ID: "d1", Protocol: remote.ProtocolWinRM, Port: 5985}
-	key := poolKey(d, "c1")
+	key := keyOf(d, "c1").String()
 	if key != "default|d1|winrm|5985|c1" {
 		t.Fatalf("会话键格式变了：%q", key)
 	}
-	p, a, proto, c := splitKey(key)
-	if p != "default" || a != "d1" || proto != remote.ProtocolWinRM || c != "c1" {
-		t.Fatalf("splitKey 与 poolKey 不一致：%q %q %q %q", p, a, proto, c)
+	k, ok := parseKey(key)
+	if !ok || k != keyOf(d, "c1") {
+		t.Fatalf("parseKey 与 keyOf 不一致：%+v ok=%v", k, ok)
 	}
 }
 

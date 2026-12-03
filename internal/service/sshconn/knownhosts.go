@@ -8,6 +8,7 @@ import (
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/sshx"
+	"github.com/tzf1003/touchad/internal/remote"
 	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/store"
 )
@@ -117,6 +118,12 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 	if errors.Is(rerr, store.ErrConflict) {
 		rerr = errs.New(CodeKnownHostChanged, "已固定的主机密钥在确认期间被改动，请重新操作")
 	}
+	if rerr == nil {
+		// 主机密钥已换：以旧密钥建立的 SSH 会话不再可信，先断开。已知主机按主机与端口固定，同一主机上的其他资产
+		// 也用这把旧密钥连着，所以一并断开（收紧动作，审计失败也不跳过）。
+		assets := append(s.pool.DialedAssets(t.ProjectID, remote.ProtocolSSH, t.Port, host), t.AssetID)
+		s.pool.RevokeAssetsProtocol(t.ProjectID, assets, remote.ProtocolSSH, "主机密钥已变更")
+	}
 	if e := gr.Finish(ctx, rerr, map[string]any{"host": host, "port": t.Port, "old_fingerprint": old.Fingerprint, "new_fingerprint": cur.Fingerprint}); rerr != nil {
 		return KnownHostInfo{}, rerr
 	} else if e != nil {
@@ -162,6 +169,12 @@ func (s *Service) ForgetKnownHost(ctx context.Context, actor access.Actor, proje
 	derr := s.st.KnownHosts().Delete(ctx, projectID, kh.ID, kh.Fingerprint)
 	if errors.Is(derr, store.ErrConflict) || errors.Is(derr, store.ErrNotFound) {
 		derr = errs.New(CodeKnownHostChanged, "已固定的主机密钥在确认期间被改动，请重新操作")
+	}
+	if derr == nil {
+		// 已知主机记录只有主机与端口、没有资产：按拨号名找出以旧密钥建立的会话所属资产，一并断开（§3.4）
+		if assets := s.pool.DialedAssets(projectID, remote.ProtocolSSH, kh.Port, kh.Host); len(assets) > 0 {
+			s.pool.RevokeAssetsProtocol(projectID, assets, remote.ProtocolSSH, "主机密钥已变更")
+		}
 	}
 	if e := gr.Finish(ctx, derr, map[string]any{"host": kh.Host, "port": kh.Port, "fingerprint": kh.Fingerprint}); derr != nil {
 		return derr

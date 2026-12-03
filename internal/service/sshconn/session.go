@@ -13,11 +13,13 @@ import (
 // guarded 把 remote.Session 包一层：每次 Exec / Shell 都先经 Guard（只读模式拦截、可审计），
 // 动作结束后写结果记录。审计只记命令的 SHA-256 与长度，不记命令原文——命令行里常带口令与令牌。
 type guarded struct {
-	svc    *Service
-	inner  remote.Session
-	actor  access.Actor
-	target Target
-	host   string // 连接时 Guard 解析出的拨号名，只进审计
+	svc     *Service
+	inner   remote.Session
+	actor   access.Actor
+	target  Target
+	host    string // 连接时 Guard 解析出的拨号名，只进审计
+	release func() // 释放本次借出的占用（池里的连接不由这里关闭）
+	once    sync.Once
 }
 
 var _ remote.Session = (*guarded)(nil)
@@ -63,7 +65,11 @@ func (g *guarded) Shell(ctx context.Context, opts remote.ShellOptions) (remote.S
 	return &guardedShell{Shell: sh, gr: gr}, nil
 }
 
-func (g *guarded) Close() error { return g.inner.Close() }
+// Close 只释放本次借出的占用。连接留在池里：空闲超时、撤销或范围变化时由池回收；它可能正被其他调用方借用，不能在这里关闭。
+func (g *guarded) Close() error {
+	g.once.Do(g.release)
+	return nil
+}
 
 // guardedShell 在终端关闭（或远端先退出）时写一次结果记录。终端里敲的内容不进审计。
 type guardedShell struct {

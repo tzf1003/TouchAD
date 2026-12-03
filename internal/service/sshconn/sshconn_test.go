@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	rsvc "github.com/tzf1003/touchad/internal/service/remote"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -150,7 +151,7 @@ func setup(t *testing.T, writable bool) *env {
 	g.SetConfirmer(e.conf)
 	hk := newHostKey(t, "h", 22)
 	e.key = &hk
-	e.svc = New(db, g, e.creds)
+	e.svc = New(db, g, e.creds, rsvc.New(g, rsvc.Deps{}, 0))
 	e.svc.dial = func(ctx context.Context, ep sshx.Endpoint, auth sshx.Auth, verify sshx.HostKeyVerifier, _ diag.Reporter) (remote.Session, error) {
 		e.dials++
 		e.eps = append(e.eps, ep)
@@ -351,6 +352,7 @@ func TestChangedHostKeyBlockedWithoutPrompt(t *testing.T) {
 	nk := newHostKey(t, "h", 22)
 	e.key = &nk
 	e.conf.reqs = nil
+	e.svc.pool.RecycleAll("测试：强制重新拨号，主机密钥校验在新连接上进行")
 	_, err := e.svc.Connect(ctx, op, in(e.asset))
 	if codeOf(err) != sshx.CodeHostKeyChanged {
 		t.Fatalf("主机密钥变更必须阻断：%v", err)
@@ -444,6 +446,28 @@ func TestForgetKnownHost(t *testing.T) {
 	}
 	if err := e.svc.ForgetKnownHost(ctx, op, "", "nope"); codeOf(err) != CodeNoSuchKnownHost {
 		t.Fatalf("不存在：%v", err)
+	}
+}
+
+// 撤销授权后仍可忘记已固定的主机密钥：忘记不是远程动作，不受范围约束（§9.1）。
+func TestForgetKnownHostAfterRevoke(t *testing.T) {
+	e := setup(t, true)
+	ctx := context.Background()
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.Scopes().DeleteHostScope(ctx, store.DefaultProjectID, e.rule); err != nil {
+		t.Fatal(err)
+	}
+	hs, _ := e.svc.ListKnownHosts(ctx, "")
+	if len(hs) != 1 {
+		t.Fatalf("应留有一条已固定的主机密钥：%d", len(hs))
+	}
+	if err := e.svc.ForgetKnownHost(ctx, op, "", hs[0].ID); err != nil {
+		t.Fatalf("撤销授权后忘记主机密钥仍应可用：%v", err)
+	}
+	if hs, _ := e.svc.ListKnownHosts(ctx, ""); len(hs) != 0 {
+		t.Fatal("应已删除")
 	}
 }
 
@@ -598,6 +622,7 @@ func TestPinnedKeyTypeRestrictsHandshakeAlgorithms(t *testing.T) {
 	if len(e.eps[0].HostKeyAlgorithms) != 0 {
 		t.Fatalf("首次连接不应限制算法：%v", e.eps[0].HostKeyAlgorithms)
 	}
+	e.svc.pool.RecycleAll("测试：强制重新拨号，握手算法在新连接上生效")
 	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
 		t.Fatal(err)
 	}
