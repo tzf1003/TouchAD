@@ -169,7 +169,7 @@ jobs:
         shell: pwsh
         run: ./deploy/windows-ci/setup-winhost.ps1
       - name: winhost 集成测试
-        run: go test -tags winhost -count=1 -v -timeout 20m ./internal/protocol/...
+        run: go test -tags winhost -count=1 -v -timeout 20m ./internal/protocol/... ./internal/service/... ./internal/app/...
 
   # 对隔离的 Samba AD 靶场做真实 LDAP/LDAPS/StartTLS/Kerberos 集成测试（Linux runner 上有 Docker）。
   integration:
