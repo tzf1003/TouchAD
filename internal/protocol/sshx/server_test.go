@@ -74,7 +74,7 @@ func startServer(t *testing.T, mod func(*testServer)) *testServer {
 func (s *testServer) port() int { return s.ln.Addr().(*net.TCPAddr).Port }
 
 func (s *testServer) endpoint() Endpoint {
-	return Endpoint{Host: "127.0.0.1", Port: s.port(), Timeout: 5 * time.Second, KeepAlive: -1}
+	return Endpoint{Host: "127.0.0.1", Addr: loopbackAddr(), Port: s.port(), Timeout: 5 * time.Second, KeepAlive: -1}
 }
 
 func (s *testServer) serve(nc net.Conn) {

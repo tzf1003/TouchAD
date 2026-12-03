@@ -2,13 +2,14 @@
 
 package sshconn
 
-// 服务层对真实 OpenSSH 靶机（deploy/ssh-lab）的端到端：设备授权 → 首次信任（TOFU）→ 连接执行 → 主机密钥变更阻断 → 显式替换。
+// 服务层对真实 OpenSSH 靶机（deploy/ssh-lab）的端到端：范围检查（资产须在授权清单内）→ 首次信任（TOFU）→ 连接执行 → 主机密钥变更阻断 → 显式替换。
 // 靶场没起来时跳过；TOUCHAD_REQUIRE_LAB=1（CI）则失败。
 
 import (
 	"bytes"
 	"context"
 	"errors"
+	rsvc "github.com/tzf1003/touchad/internal/service/remote"
 	"net"
 	"os"
 	"os/exec"
@@ -35,7 +36,20 @@ const (
 	labPass    = "touchad-lab-pw"
 	labPort    = 12222
 	rotatePort = 12224 // ssh-rotate-svc：专供本包轮换主机密钥
+	labHost    = "ssh-lab.touchad.test"
+	labIP      = "127.0.0.1"
 )
+
+// labResolver 把台账里的靶机主机名解析到本机端口映射的靶场，测试不触碰真实 DNS。
+type labResolver struct{}
+
+func (labResolver) LookupHost(context.Context, string) ([]string, error) {
+	return []string{labIP}, nil
+}
+
+func (labResolver) LookupSRV(context.Context, string, string, string) (string, []*net.SRV, error) {
+	return "", nil, errors.New("测试中不解析 SRV")
+}
 
 func requireLab(t *testing.T, port int) {
 	t.Helper()
@@ -75,17 +89,32 @@ func (m *memKS) Put(v int, k []byte) error {
 	return nil
 }
 
-type permit struct{}
-
-func (permit) Authorized(context.Context, string, remote.Device) (bool, error) { return true, nil }
-
 type labEnv struct {
 	svc   *Service
 	conf  *scriptedConfirm
 	rec   *audit.Recorder
 	st    store.Store
+	asset string // 台账中指向靶场的资产（已放行）
 	pwID  string
 	keyID string
+}
+
+// seedLabAsset 在台账登记一台指向靶场的手工资产；allow 为真时放行它。
+func seedLabAsset(t *testing.T, st store.Store, host string, allow bool) string {
+	t.Helper()
+	ctx := context.Background()
+	asset := store.NewID()
+	if err := st.Assets().Create(ctx, store.Asset{ID: asset, ProjectID: store.DefaultProjectID,
+		Source: store.AssetSourceManual, Hostname: host, IP: labIP}); err != nil {
+		t.Fatal(err)
+	}
+	if allow {
+		if err := st.Scopes().CreateHostScope(ctx, store.HostScope{ID: store.NewID(), ProjectID: store.DefaultProjectID,
+			Kind: store.ScopeKindAsset, Effect: store.ScopeAllow, AssetID: asset, CreatedBy: string(op)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return asset
 }
 
 func labSetup(t *testing.T, port int) *labEnv {
@@ -99,6 +128,7 @@ func labSetup(t *testing.T, port int) *labEnv {
 	t.Cleanup(func() { _ = db.Close() })
 	rec := audit.New(db.Audit())
 	g := access.NewGuard(db, rec, nil, nil)
+	g.SetResolver(labResolver{})
 	accesstest.EnableWrites(t, db)
 	conf := &scriptedConfirm{answer: true}
 	g.SetConfirmer(conf)
@@ -117,12 +147,12 @@ func labSetup(t *testing.T, port int) *labEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := New(db, g, creds, permit{})
-	return &labEnv{svc: svc, conf: conf, rec: rec, st: db, pwID: pw.ID, keyID: key.ID}
+	return &labEnv{svc: New(db, g, creds, rsvc.New(g, rsvc.Deps{}, 0)), conf: conf, rec: rec, st: db,
+		asset: seedLabAsset(t, db, labHost, true), pwID: pw.ID, keyID: key.ID}
 }
 
 func (e *labEnv) in(port int, cred string) ConnectInput {
-	return ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, Host: "127.0.0.1", Port: port}, CredentialID: cred}
+	return ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: e.asset, Port: port}, CredentialID: cred}
 }
 
 func run(t *testing.T, s remote.Session, line string) (string, int) {
@@ -211,6 +241,8 @@ func TestLabHostKeyChangeBlockedThenExplicitReplace(t *testing.T) {
 
 	compose(t, "exec", "-T", "ssh-rotate-svc", "rotate-hostkey.sh")
 	prompts := len(e.conf.reqs)
+	// 池里仍存活的会话在拨号时已核对过旧密钥，复用时不重新握手；空闲回收之后的新建连接才会撞上密钥变更。
+	e.svc.pool.RecycleAll("测试：模拟空闲回收")
 
 	_, err = e.svc.Connect(ctx, op, e.in(rotatePort, e.pwID))
 	if codeOf(err) != sshx.CodeHostKeyChanged {
@@ -247,11 +279,21 @@ func TestLabHostKeyChangeBlockedThenExplicitReplace(t *testing.T) {
 	_ = s2.Close()
 }
 
-func TestLabDefaultAuthorizerDenies(t *testing.T) {
+// 同一台靶场，但台账里这台资产没有放行：范围检查必须在拨号与首次信任确认之前拒绝。
+func TestLabOutOfScopeNoContact(t *testing.T) {
 	e := labSetup(t, labPort)
-	denied := New(e.st, e.svc.guard, e.svc.creds, nil)
-	_, err := denied.Connect(context.Background(), op, e.in(labPort, e.pwID))
-	if codeOf(err) != CodeDeviceNotAuthorized {
-		t.Fatalf("未接入设备授权前应一律拒绝：%v", err)
+	outside := seedLabAsset(t, e.st, "outside.touchad.test", false)
+	_, err := e.svc.Connect(context.Background(), op, ConnectInput{
+		Target:       Target{ProjectID: store.DefaultProjectID, AssetID: outside, Port: labPort},
+		CredentialID: e.pwID,
+	})
+	if !errors.Is(err, access.ErrDenied) || denyCode(err) != access.CodeOutOfScope {
+		t.Fatalf("不在授权清单内必须拒绝：%v", err)
+	}
+	if len(e.conf.reqs) != 0 {
+		t.Fatalf("范围拒绝前不得弹出首次信任确认：%d", len(e.conf.reqs))
+	}
+	if hosts, _ := e.svc.ListKnownHosts(context.Background(), store.DefaultProjectID); len(hosts) != 0 {
+		t.Fatalf("范围拒绝前不得写入主机密钥：%+v", hosts)
 	}
 }

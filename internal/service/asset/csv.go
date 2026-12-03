@@ -77,10 +77,12 @@ type ImportResult struct {
 type plannedRow struct {
 	ImportRow
 	next      *store.Asset // create/update 要写入的资产
+	before    *store.Asset // update 的写前台账行（create 为空），用于预判授权与身份变化
 	create    bool
 	tags      []string // 导入的标签（与已有标签取并集）
 	favorite  bool
 	tagsAdded bool
+	noteSet   bool // 备注由 SetNote 单独写入，不经过设备行的列级更新
 }
 
 type importPlan struct {
@@ -396,7 +398,7 @@ func (s *Service) plan(ctx context.Context, data []byte) (importPlan, error) {
 			changed = applyManual(&next, merged, now)
 		}
 		if has["note"] && next.Note != in.Note {
-			next.Note, changed = in.Note, true
+			next.Note, changed, pr.noteSet = in.Note, true, true
 			setMeta(&next, "note", store.FieldSourceManual, now)
 		}
 		// 标签取并集；收藏只增不减。
@@ -427,7 +429,7 @@ func (s *Service) plan(ctx context.Context, data []byte) (importPlan, error) {
 		pr.tags = merged
 		if changed || pr.tagsAdded {
 			next.UpdatedAt = now
-			pr.next, pr.Action = &next, "update"
+			pr.before, pr.next, pr.Action = &cur, &next, "update"
 		} else {
 			pr.Action = "unchanged"
 		}
@@ -523,7 +525,30 @@ func (s *Service) Import(ctx context.Context, actor access.Actor, data []byte, o
 	if err != nil {
 		return ImportResult{}, gr.Finish(ctx, err, nil)
 	}
-	err = s.st.InTx(ctx, func(tx store.Store) error {
+	// 授权预判（T7）：导入里会新增授权的行，整批按 asset.authorize 过 Guard（写模式 + 两级确认）；
+	// 事务里的重算若与预判不一致，scopeTx 整体回滚。快照一次读入，不逐行查库。
+	snap, err := s.loadSnapshot(ctx)
+	if err != nil {
+		return ImportResult{}, gr.Finish(ctx, err, nil)
+	}
+	sopts := &scopeOpts{}
+	for _, r := range p.rows {
+		if r.next == nil {
+			continue
+		}
+		sopts.targets = append(sopts.targets, r.next.ID)
+		if grantsOnWrite(snap, r.before, *r.next) {
+			sopts.grantOK = append(sopts.grantOK, r.next.ID)
+		}
+	}
+	var ga *access.Grant
+	if len(sopts.grantOK) > 0 {
+		ga, err = s.guard.Check(ctx, withGrantReconfirm(s.req(actor, access.ActAssetAuthorize, "导入时授权设备", "Authorize devices on import", "", "", map[string]any{"digest": digest, "count": len(sopts.grantOK)})))
+		if err != nil {
+			return ImportResult{}, gr.Finish(ctx, err, nil)
+		}
+	}
+	err = s.scopeTx(ctx, sopts, func(tx store.Store) error {
 		repo := tx.Assets()
 		res.Created, res.Updated = 0, 0
 		for _, r := range p.rows {
@@ -544,8 +569,28 @@ func (s *Service) Import(ctx context.Context, actor access.Actor, data []byte, o
 				}
 				res.Created++
 			case "update":
-				if err := repo.Update(ctx, *r.next); err != nil {
+				var err error
+				if r.before != nil && identityChanged(*r.before, *r.next) {
+					// §7.3：地址或主机名变了，会话要断开；手工设备的显式允许随身份作废，拒绝行保留（失败即拒绝）。
+					sopts.revoke = append(sopts.revoke, r.next.ID)
+					if r.before.Source == store.AssetSourceManual {
+						if err := deleteAssetRows(ctx, tx, r.next.ID, true); err != nil {
+							return err
+						}
+					}
+				}
+				if r.next.Source == store.AssetSourceLDAP {
+					err = repo.SetIP(ctx, store.DefaultProjectID, r.next.ID, r.next.IP, r.next.FieldMeta["ip"])
+				} else {
+					err = repo.UpdateManual(ctx, *r.next)
+				}
+				if err != nil {
 					return mapConflict(err, r.Hostname)
+				}
+				if r.noteSet {
+					if err := repo.SetNote(ctx, store.DefaultProjectID, r.next.ID, r.next.Note, s.now()); err != nil {
+						return err
+					}
 				}
 				if r.tagsAdded {
 					if err := repo.SetTags(ctx, store.DefaultProjectID, r.next.ID, r.tags); err != nil {
@@ -562,7 +607,15 @@ func (s *Service) Import(ctx context.Context, actor access.Actor, data []byte, o
 		}
 		return nil
 	})
-	if ferr := gr.Finish(ctx, err, map[string]any{"created": res.Created, "updated": res.Updated, "unchanged": res.Unchanged, "skipped": res.Skipped}); ferr != nil {
+	detail := map[string]any{"created": res.Created, "updated": res.Updated, "unchanged": res.Unchanged, "skipped": res.Skipped}
+	// 两段审计都要写：导入本身，以及（有授权时）asset.authorize。
+	ferr := gr.Finish(ctx, err, detail)
+	if ga != nil {
+		if aerr := ga.Finish(ctx, err, detail); ferr == nil {
+			ferr = aerr
+		}
+	}
+	if ferr != nil {
 		return ImportResult{}, ferr
 	}
 	return res, nil

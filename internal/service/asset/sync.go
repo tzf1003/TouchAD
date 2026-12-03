@@ -224,10 +224,12 @@ func (s *Service) Sync(ctx context.Context, actor access.Actor, domainID string,
 		return SyncResult{}, err
 	}
 	res, err := s.doSync(ctx, actor, dom, domainName, opts, emit)
+	// 同步按行写目录字段与域归属，授权列在结束时统一重算一次（任何出口都算，失败也算：§7.1）。
+	res.AuthorizedByRule = s.recomputeAfterSync(ctx)
 	detail := map[string]any{}
 	if err == nil {
 		detail = map[string]any{"mode": res.Mode, "fetched": res.Fetched, "added": res.Added, "adopted": res.Adopted, "updated": res.Updated,
-			"markedDeleted": res.MarkedDeleted, "restored": res.Restored, "partial": res.Partial}
+			"markedDeleted": res.MarkedDeleted, "restored": res.Restored, "partial": res.Partial, "authorizedByRule": res.AuthorizedByRule}
 	}
 	if ferr := gr.Finish(ctx, err, detail); ferr != nil {
 		return SyncResult{}, ferr
@@ -325,7 +327,9 @@ func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Doma
 				continue
 			}
 			// 列级认领（只改 domain_id 与授权重置）：读到写回之间用户改的备注、标签等不被旧值覆盖。
-			if err := s.st.Assets().ClaimOrphan(ctx, store.DefaultProjectID, a.ID, domainID, s.now()); err != nil {
+			if err := s.st.InTx(ctx, func(tx store.Store) error {
+				return claimOrphanTx(ctx, tx, a.ID, domainID, s.now())
+			}); err != nil {
 				return res, err
 			}
 			a.DomainID, a.Authorization = domainID, store.AuthUnauthorized
@@ -436,7 +440,13 @@ func (s *Service) upsert(ctx context.Context, f dirFields, byGUID map[string]sto
 		(m.DomainName == "" || strings.EqualFold(m.DomainName, domainName)) && strings.EqualFold(m.Hostname, f.hostname) {
 		applyDir(&m, f, domainID, domainName, now)
 		m.DirState, m.DirSyncedAt, m.UpdatedAt = store.DirStatePresent, &now, now
-		if err := repo.UpdateDirectory(ctx, m); err != nil {
+		// 手工设备改由目录拥有：它之前的显式允许不带过来（授权不随身份变化继承）；显式拒绝保留。
+		if err := s.st.InTx(ctx, func(tx store.Store) error {
+			if err := tx.Assets().UpdateDirectory(ctx, m); err != nil {
+				return err
+			}
+			return deleteAssetRows(ctx, tx, m.ID, true)
+		}); err != nil {
 			return err
 		}
 		res.Adopted++

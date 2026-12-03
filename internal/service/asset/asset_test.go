@@ -750,9 +750,7 @@ func TestSyncReaddedDomainAdoptsOrphans(t *testing.T) {
 	if _, err := e.svc.SetNote(ctx(), local, a.ID, "保留我"); err != nil {
 		t.Fatal(err)
 	}
-	au := a2s(t, e, a.ID)
-	au.Authorization = store.AuthAuthorized
-	if err := e.db.Assets().Update(ctx(), au); err != nil {
+	if err := e.db.Assets().SetAuthorization(ctx(), store.DefaultProjectID, a.ID, store.AuthAuthorized); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.db.Domains().Delete(ctx(), e.dom.ID); err != nil {
@@ -937,11 +935,21 @@ func TestSyncKeepsLocalFieldsChangedDuringSync(t *testing.T) {
 			if _, err := e.svc.SetNote(ctx(), local, id, "同步期间的备注-"+h); err != nil {
 				t.Error(err)
 			}
-			cur := a2s(t, e, id)
-			cur.Authorization, cur.IP = store.AuthAuthorized, "10.1.1.1"
-			if err := e.db.Assets().Update(ctx(), cur); err != nil {
+			if err := e.db.Assets().SetIP(ctx(), store.DefaultProjectID, id, "10.1.1.1", store.FieldMeta{Source: store.FieldSourceManual, At: time.Now()}); err != nil {
 				t.Error(err)
 			}
+			// 授权列是重算出来的判定结果：同步期间并发写入的是判定输入（域门、允许行），
+			// 同步结束的重算要按这些输入给出结果，而不是把同步开始时的旧值写回。
+			if id != ids["WS03"] {
+				if err := e.db.Scopes().CreateHostScope(ctx(), store.HostScope{ID: store.NewID(), ProjectID: store.DefaultProjectID,
+					Kind: store.ScopeKindAsset, Effect: store.ScopeAllow, AssetID: id, CreatedBy: "test", CreatedAt: time.Now()}); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		if err := e.db.Scopes().PutDomainScope(ctx(), store.DomainScope{ProjectID: store.DefaultProjectID, DomainID: e.dom.ID,
+			CreatedBy: "test", CreatedAt: time.Now()}); err != nil {
+			t.Error(err)
 		}
 	})
 	r := mustSync(t, e, true)
@@ -950,7 +958,11 @@ func TestSyncKeepsLocalFieldsChangedDuringSync(t *testing.T) {
 	}
 	for h, id := range ids {
 		got := a2s(t, e, id)
-		if got.Authorization != store.AuthAuthorized || got.Note != "同步期间的备注-"+h || got.IP != "10.1.1.1" {
+		want := store.AuthAuthorized
+		if h == "WS03" { // 目录里已消失：判定为未授权，即使有允许行。
+			want = store.AuthUnauthorized
+		}
+		if got.Authorization != want || got.Note != "同步期间的备注-"+h || got.IP != "10.1.1.1" {
 			t.Errorf("%s：授权/备注/IP 被同步写回了旧值: auth=%q note=%q ip=%q", h, got.Authorization, got.Note, got.IP)
 		}
 		if got.FieldMeta["note"].Source != store.FieldSourceManual {
@@ -985,9 +997,7 @@ func TestSyncClaimOrphanKeepsConcurrentNote(t *testing.T) {
 		if _, err := e.svc.SetNote(ctx(), local, a.ID, "认领期间的备注"); err != nil {
 			t.Error(err)
 		}
-		cur := a2s(t, e, a.ID)
-		cur.Authorization = store.AuthAuthorized
-		if err := e.db.Assets().Update(ctx(), cur); err != nil {
+		if err := e.db.Assets().SetAuthorization(ctx(), store.DefaultProjectID, a.ID, store.AuthAuthorized); err != nil {
 			t.Error(err)
 		}
 	})

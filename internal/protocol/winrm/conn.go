@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	mwinrm "github.com/masterzen/winrm"
 	"github.com/masterzen/winrm/soap"
 
+	"github.com/tzf1003/touchad/internal/protocol/kerb"
 	"github.com/tzf1003/touchad/internal/secret"
 )
 
@@ -51,15 +54,24 @@ var ErrClosed = errors.New("winrm: session closed")
 // buildConn 构造一条连接；不发网络请求，首次 post 时才认证。
 //
 // 连接持有 t.Password 的私有副本（见 conn.pwbufs）；失败路径同样清零。
-func buildConn(t Target) (*conn, error) {
+func buildConn(t Target) (*conn, error) { return buildConnWith(t, http.ProxyFromEnvironment) }
+
+// buildConnWith 是 buildConn 的可注入版本（代理查询函数由调用方给出；生产只经 buildConn 传标准库函数）。
+func buildConnWith(t Target, proxyFn proxyFunc) (*conn, error) {
 	if err := t.Validate(); err != nil {
 		return nil, err
 	}
+	if !t.HTTPS {
+		if err := checkProxy(t, proxyFn); err != nil {
+			return nil, err
+		}
+	}
 	t.Password = secret.New(t.Password.Reveal())
 	c := &conn{t: t, pwbufs: [][]byte{t.Password.Reveal()}}
+	// 底层 HTTP 库只连已授权的地址：HTTP 路径用 IP 字面量（不做 DNS）；HTTPS 的传输自己拨 t.Addr（见 https.go），URL 仍用名字（SNI、Host 头）。
 	host := t.Host
-	if t.Addr != "" {
-		host = t.Addr
+	if !t.HTTPS {
+		host = t.Addr.String()
 	}
 	params := mwinrm.NewParameters("PT"+strconv.Itoa(int(t.opTimeout().Seconds()))+"S", "en-US", 153600)
 	pw := string(t.Password.Reveal())
@@ -87,7 +99,13 @@ func buildConn(t Target) (*conn, error) {
 		}
 		tr = e
 	case t.Auth == AuthKerberos:
-		confPath, err := writeKrb5Conf(t.Realm, t.KDCs)
+		// KrbRealm 是凭据 realm（default_realm）；资产所在域的 realm 通过 krb5.conf [domain_realm] 映射（T17）。
+		krbConf, err := kerb.KrbConf(t.Realm, t.kerbRealms(), t.DomainRealms)
+		if err != nil {
+			c.Close()
+			return nil, fmt.Errorf("winrm: %w", err)
+		}
+		confPath, err := writeKrb5Conf(krbConf)
 		if err != nil {
 			c.Close()
 			return nil, err
@@ -95,7 +113,7 @@ func buildConn(t Target) (*conn, error) {
 		c.cleanup = append(c.cleanup, func() { _ = os.Remove(confPath) })
 		st := &mwinrm.Settings{
 			WinRMUsername: t.Username, WinRMPassword: pw, WinRMHost: host, WinRMPort: t.port(), WinRMProto: "http",
-			KrbRealm: t.krbRealm(), KrbConfig: confPath, KrbSpn: "HTTP/" + strings.TrimSuffix(t.Host, "."),
+			KrbRealm: t.krbRealm(), KrbConfig: confPath, KrbSpn: "HTTP/" + strings.ToLower(strings.TrimSuffix(t.Host, ".")),
 			WinRMMessageEncryption: true,
 		}
 		e, err := mwinrm.NewEncryptionWithSettings("kerberos", st)
@@ -122,6 +140,25 @@ func buildConn(t Target) (*conn, error) {
 	}
 	c.uri = scheme + "://" + net.JoinHostPort(host, strconv.Itoa(t.port())) + "/wsman"
 	return c, nil
+}
+
+// proxyFunc 与 http.ProxyFromEnvironment 同形；生产只传标准库函数，测试可注入。
+type proxyFunc func(*http.Request) (*url.URL, error)
+
+// checkProxy 拒绝 HTTP（非 HTTPS）路径经系统代理出去（plan §3.5）。
+// 标准库按 proxyFn（生产中即 http.ProxyFromEnvironment）选代理；一旦配置了 HTTP_PROXY 等变量，已授权地址的流量会先交给代理，
+// 这不是本包能审计的路径，所以直接拒绝。检查用的是实际要连的 IP 字面量（NO_PROXY 按名字配置时对 IP 不生效，所以不能只信名字）。
+// 回环地址不走代理（标准库行为），本机测试不受影响。
+func checkProxy(t Target, proxyFn proxyFunc) error {
+	u := &url.URL{Scheme: "http", Host: net.JoinHostPort(t.Addr.String(), strconv.Itoa(t.port())), Path: "/wsman"}
+	p, err := proxyFn(&http.Request{URL: u})
+	if err != nil {
+		return fmt.Errorf("winrm: 代理环境变量无效，拒绝发送：%w", err)
+	}
+	if p != nil {
+		return errors.New("winrm: HTTP 路径不经过系统代理；请清除 HTTP_PROXY/HTTPS_PROXY 等环境变量，或改用 HTTPS")
+	}
+	return nil
 }
 
 // renewLocked 用同一份 Target 重建底层传输与认证上下文（新的 TCP 连接、新的 Kerberos GSS 上下文），原地替换。

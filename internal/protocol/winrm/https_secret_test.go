@@ -62,7 +62,7 @@ func newHTTPSFake(t *testing.T, f *fakeTransport) *httpsFake {
 	port, _ := strconv.Atoi(portS)
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: h.srv.Certificate().Raw}))
 	h.target = Target{
-		Host: host, HTTPS: true, Port: port, Auth: AuthBasic, Username: "u",
+		Host: host, Addr: loopbackAddr(), HTTPS: true, Port: port, Auth: AuthBasic, Username: "u",
 		Password: secret.FromString(secretTestPassword), TLS: TLSOptions{CAPEM: pemText}, OperationTimeout: 2 * time.Second,
 	}
 	return h
@@ -293,7 +293,7 @@ func TestExecAfterCloseIsCoded(t *testing.T) {
 // New 失败路径清零 Client 的副本（调用方原件不动）。
 func TestNewFailureZeroesCopy(t *testing.T) {
 	pw := secret.FromString("s3cret")
-	tg := Target{Host: "h", HTTPS: true, Auth: AuthBasic, Username: "u", Password: pw, TLS: TLSOptions{CAPEM: "not a pem"}}
+	tg := Target{Host: "h", Addr: loopbackAddr(), HTTPS: true, Auth: AuthBasic, Username: "u", Password: pw, TLS: TLSOptions{CAPEM: "not a pem"}}
 	owned := tg
 	owned.Password = secret.New(tg.Password.Reveal())
 	held := owned.Password.Reveal()
@@ -318,7 +318,7 @@ func TestNewFailureZeroesCopy(t *testing.T) {
 
 // 口令副本在「最后一个在途请求退出」之后才清零：Close 时仍有在途请求就不能提前清零（评审 B2）。
 func TestConnZeroesPasswordOnlyAfterLastInflightEnds(t *testing.T) {
-	m, err := buildConn(Target{Host: "h", HTTPS: true, Auth: AuthBasic, Username: "u", Password: secret.FromString("pw"), TLS: TLSOptions{SkipVerify: true}})
+	m, err := buildConn(Target{Host: "h", Addr: loopbackAddr(), HTTPS: true, Auth: AuthBasic, Username: "u", Password: secret.FromString("pw"), TLS: TLSOptions{SkipVerify: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

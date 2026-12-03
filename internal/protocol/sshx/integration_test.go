@@ -38,7 +38,7 @@ const (
 )
 
 func labEndpoint(port int) Endpoint {
-	return Endpoint{Host: "127.0.0.1", Port: port, Timeout: 10 * time.Second}
+	return Endpoint{Host: "127.0.0.1", Addr: loopbackAddr(), Port: port, Timeout: 10 * time.Second}
 }
 
 func requireLab(t *testing.T, port int) {
@@ -360,7 +360,7 @@ func TestLabFetchHostKeyMatchesKeyscan(t *testing.T) {
 }
 
 func TestLabTCPRefusedStage(t *testing.T) {
-	_, err := Dial(context.Background(), Endpoint{Host: "127.0.0.1", Port: 1, Timeout: 3 * time.Second},
+	_, err := Dial(context.Background(), Endpoint{Host: "127.0.0.1", Addr: loopbackAddr(), Port: 1, Timeout: 3 * time.Second},
 		Auth{Kind: AuthPassword, Username: "x", Secret: secret.FromString("y")}, (&trustOnce{}).verify, nil)
 	de, ok := diag.As(err)
 	if !ok || de.Stage != diag.StageTCP {

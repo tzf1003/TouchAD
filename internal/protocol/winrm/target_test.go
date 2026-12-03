@@ -25,6 +25,15 @@ func krbKDCs(hp string) []kerb.KDC {
 	return []kerb.KDC{{Addr: dialaddr.Authorized(netip.MustParseAddr(host)), Port: n}}
 }
 
+// writeKrbFor 与 Target 的 Kerberos 路径一样：先由 kerb.KrbConf 渲染并校验，再落盘。
+func writeKrbFor(realm string, kdcs []kerb.KDC) (string, error) {
+	conf, err := kerb.KrbConf(realm, []kerb.Realm{{Name: realm, KDCs: kdcs}}, nil)
+	if err != nil {
+		return "", err
+	}
+	return writeKrb5Conf(conf)
+}
+
 func TestTargetValidate(t *testing.T) {
 	pw := secret.FromString("x")
 	cases := []struct {
@@ -32,19 +41,24 @@ func TestTargetValidate(t *testing.T) {
 		t       Target
 		wantErr string
 	}{
-		{"ntlm http ok", Target{Host: "h", Auth: AuthNTLM, Username: "u", Password: pw}, ""},
-		{"basic https ok", Target{Host: "h", HTTPS: true, Auth: AuthBasic, Username: "u", Password: pw}, ""},
+		{"ntlm http ok", Target{Host: "h", Addr: loopbackAddr(), Auth: AuthNTLM, Username: "u", Password: pw}, ""},
+		{"basic https ok", Target{Host: "h", Addr: loopbackAddr(), HTTPS: true, Auth: AuthBasic, Username: "u", Password: pw}, ""},
+		{"no authorized address", Target{Host: "h", Auth: AuthNTLM, Username: "u", Password: pw}, "no authorized dial address"},
 		{"basic over http rejected", Target{Host: "h", Auth: AuthBasic, Username: "u", Password: pw}, "only allowed over HTTPS"},
 		{"no password", Target{Host: "h", Auth: AuthNTLM, Username: "u"}, "required"},
 		{"no host", Target{Auth: AuthNTLM, Username: "u", Password: pw}, "host is required"},
 		{"unknown auth", Target{Host: "h", Auth: "hash", Username: "u", Password: pw}, "unknown auth"},
-		{"kerberos ok", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "EXAMPLE.TEST", KDCs: krbKDCs("10.0.0.1")}, ""},
+		{"kerberos ok", Target{Host: "dc.example.test", Addr: loopbackAddr(), Auth: AuthKerberos, Username: "u", Password: pw, Realm: "EXAMPLE.TEST", KDCs: krbKDCs("10.0.0.1")}, ""},
 		{"kerberos short host", Target{Host: "dc", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "EXAMPLE.TEST", KDCs: krbKDCs("10.0.0.1")}, "fully-qualified"},
 		{"kerberos no kdc", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "EXAMPLE.TEST"}, "realm and at least one KDC"},
 		{"kerberos realm 含换行", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "A.TEST\n[realms]", KDCs: krbKDCs("10.0.0.1")}, "区域名含非法字符"},
 		{"kerberos realm 含 Unicode", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "wın.test", KDCs: krbKDCs("10.0.0.1")}, "区域名含非法字符"},
 		{"kerberos kdc 未授权（零值）", Target{Host: "dc.example.test", Auth: AuthKerberos, Username: "u", Password: pw, Realm: "A.TEST", KDCs: []kerb.KDC{{}}}, "未经授权"},
 		{"kerberos https", Target{Host: "dc.example.test", HTTPS: true, Auth: AuthKerberos, Username: "u", Password: pw, Realm: "R", KDCs: krbKDCs("10.0.0.1")}, "not supported"},
+		{"kerberos 资产域区域（T17）ok", Target{Host: "dc.win.test", Addr: loopbackAddr(), Auth: AuthKerberos, Username: "u", Password: pw, Realm: "CORP.TEST", KDCs: krbKDCs("10.0.0.1"),
+			Realms: []kerb.Realm{{Name: "WIN.TEST", KDCs: krbKDCs("10.0.0.2")}}, DomainRealms: []kerb.DomainRealm{{Domain: "win.test", Realm: "WIN.TEST"}}}, ""},
+		{"kerberos 域映射到未列出的区域", Target{Host: "dc.win.test", Addr: loopbackAddr(), Auth: AuthKerberos, Username: "u", Password: pw, Realm: "CORP.TEST", KDCs: krbKDCs("10.0.0.1"),
+			DomainRealms: []kerb.DomainRealm{{Domain: "win.test", Realm: "WIN.TEST"}}}, "没有列出 KDC"},
 	}
 	for _, c := range cases {
 		err := c.t.Validate()
@@ -64,7 +78,7 @@ func TestTargetDefaults(t *testing.T) {
 }
 
 func TestWriteKrb5Conf(t *testing.T) {
-	p, err := writeKrb5Conf("win.example.test", append(krbKDCs("10.0.0.1"), krbKDCs("10.0.0.2:8088")...))
+	p, err := writeKrbFor("win.example.test", append(krbKDCs("10.0.0.1"), krbKDCs("10.0.0.2:8088")...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +115,7 @@ func TestWriteKrb5ConfRejectsInjection(t *testing.T) {
 		{"没有 KDC", "WIN.TEST", nil},
 	}
 	for _, c := range cases {
-		if p, err := writeKrb5Conf(c.realm, c.kdcs); err == nil {
+		if p, err := writeKrbFor(c.realm, c.kdcs); err == nil {
 			_ = os.Remove(p)
 			t.Errorf("%s：应被拒绝", c.name)
 		}
@@ -127,7 +141,7 @@ func isWindows() bool { return os.PathSeparator == '\\' }
 
 // 明文通道上不允许 Basic（口令会以明文发出）；Kerberos 目标要求 FQDN 与 KDC。
 func TestValidateRejectsBasicOverHTTP(t *testing.T) {
-	tg := Target{Host: "h.example.test", Auth: AuthBasic, Username: "u", Password: secret.FromString("p")}
+	tg := Target{Host: "h.example.test", Addr: loopbackAddr(), Auth: AuthBasic, Username: "u", Password: secret.FromString("p")}
 	if err := tg.Validate(); err == nil || !strings.Contains(err.Error(), "only allowed over HTTPS") {
 		t.Fatalf("HTTP 上的 Basic 应被拒绝: %v", err)
 	}

@@ -54,6 +54,9 @@ var dialForbiddenImports = map[string]string{
 // 键格式见 dialSymKey：包路径.名字，方法为 包路径.接收者类型.方法名。
 var dialSymbols = map[string]string{
 	"net.Dial":                                              "直接拨号",
+	"net.DialIP":                                            "直接拨号",
+	"net.DialTCP":                                           "直接拨号",
+	"net.DialUDP":                                           "直接拨号",
 	"net.DialTimeout":                                       "直接拨号",
 	"net.Dialer":                                            "拨号器类型",
 	"net.Dialer.Dial":                                       "拨号器方法",
@@ -88,15 +91,16 @@ var dialSymbols = map[string]string{
 	"github.com/go-ldap/ldap/v3.DialWithDialer":             "LDAP 直接拨号",
 	"github.com/go-ldap/ldap/v3.DialWithTLSDialer":          "LDAP 直接拨号",
 	"github.com/go-ldap/ldap/v3.DialWithTLSConfig":          "LDAP 直接拨号",
+	"github.com/masterzen/winrm.ClientNTLM":                 "masterzen NTLM 连接器结构体字面量（自带拨号），只允许在 buildConn 装配",
+	"github.com/masterzen/winrm.ClientKerberos":             "masterzen Kerberos 连接器结构体字面量（自带拨号），只允许在 buildConn 装配",
 	"github.com/jcmturner/gokrb5/v8/spnego.SetSPNEGOHeader": "HTTP 头注入（SPNEGO）",
-	dialNetprobePkg + ".Connect":                            "按主机名拨号（A2 删除）",
 }
 
 // dialDefaultDeny：这些第三方包里建立连接或认证上下文的导出构造函数（按前缀）默认禁止，只能经豁免项使用。
 // 只列连接族，不列纯数据的请求与参数构造函数（如 winrm.NewParameters、winrm.NewOpenShellRequest），
 // 否则无关代码也会被拦下；新增的连接族构造函数仍会被默认拦截。
 var dialDefaultDeny = map[string][]string{
-	"github.com/masterzen/winrm":            {"NewClient", "NewEncryption"},
+	"github.com/masterzen/winrm":            {"NewClient", "NewEncryption", "NewEndpoint"},
 	"github.com/jcmturner/gokrb5/v8/client": {"NewWith", "NewFromCCache"},
 	"github.com/jcmturner/gokrb5/v8/spnego": {"NewClient"},
 	"github.com/go-ldap/ldap/v3/gssapi":     {"NewClient", "NewSSPIClient"},
@@ -110,40 +114,27 @@ type dialException struct {
 	scope  string
 	sym    string
 	reason string
-	temp   bool // A1 临时豁免，PR-A2 移除
 }
 
 var dialExceptions = []dialException{
-	// A1 临时豁免：winrm 仍由 masterzen 自行拨号、HTTP 直连与按名解析的 Probe。PR-A2 改为 IP 字面量、
-	// 拒绝系统代理并经 ConnectAddr 拨号后整组删除（计划 §3.5.4 (e)、§10.1 W9）。
-	{pkg: dialWinrmPkg, scope: "*", sym: "github.com/masterzen/winrm.NewClientWithParameters",
-		reason: "PR-A2 移除：masterzen 自行拨号", temp: true},
-	{pkg: dialWinrmPkg, scope: "*", sym: "github.com/masterzen/winrm.NewEncryptionWithSettings",
-		reason: "PR-A2 移除：masterzen 自行拨号", temp: true},
+	// winrm HTTPS 传输（计划 §3.5.4）：DialContext 只经 netprobe.ConnectAddr 拨 t.Addr；URL 主机名只给 SNI 与 Host 头；Proxy 留空。
 	{pkg: dialWinrmPkg, scope: "file:https.go", sym: "net/http.Transport",
-		reason: "PR-A2 移除：HTTP 模式的传输层", temp: true},
+		reason: "HTTPS 传输层；DialContext 只经 netprobe.ConnectAddr 拨已授权地址，Proxy 留空"},
 	{pkg: dialWinrmPkg, scope: "file:https.go", sym: "net/http.Client",
-		reason: "PR-A2 移除：HTTP 模式的客户端", temp: true},
-	{pkg: dialWinrmPkg, scope: "file:https.go", sym: "net.Dialer",
-		reason: "PR-A2 移除：HTTP 模式的拨号器", temp: true},
-	{pkg: dialWinrmPkg, scope: "file:https.go", sym: "net.Dialer.DialContext",
-		reason: "PR-A2 移除：HTTP 模式的拨号", temp: true},
-	{pkg: dialWinrmPkg, scope: "file:probe.go", sym: "net.DefaultResolver",
-		reason: "PR-A2 移除：Probe 按主机名解析", temp: true},
-	{pkg: dialWinrmPkg, scope: "file:probe.go", sym: "net.Resolver.LookupHost",
-		reason: "PR-A2 移除：Probe 按主机名解析", temp: true},
-	{pkg: dialWinrmPkg, scope: "file:probe.go", sym: "net.Dialer",
-		reason: "PR-A2 移除：Probe 直接拨号", temp: true},
-	{pkg: dialWinrmPkg, scope: "file:probe.go", sym: "net.Dialer.DialContext",
-		reason: "PR-A2 移除：Probe 直接拨号", temp: true},
+		reason: "只包装上面的受控 Transport，不跟随到其他地址"},
+	// winrm HTTP 模式（NTLM/Kerberos，计划 §3.5.5）：端点主机是 t.Addr 的 IP 字面量，只在 buildConn 装配。
+	{pkg: dialWinrmPkg, scope: "buildConnWith", sym: "github.com/masterzen/winrm.NewEndpoint",
+		reason: "端点数据，主机为 IP 字面量（t.Addr），不做名字解析"},
+	{pkg: dialWinrmPkg, scope: "buildConnWith", sym: "github.com/masterzen/winrm.NewEncryptionWithSettings",
+		reason: "HTTP 消息加密层，底层只连上面的 IP 字面量端点"},
+	{pkg: dialWinrmPkg, scope: "buildConnWith", sym: "github.com/masterzen/winrm.NewClientWithParameters",
+		reason: "HTTP 模式客户端，经 TransportDecorator 使用上面的 Transporter"},
+	{pkg: dialWinrmPkg, scope: "buildConn", sym: "net/http.ProxyFromEnvironment",
+		reason: "只读取以拒绝走代理，不用于拨号"},
 	{pkg: dialNetprobePkg, scope: "dialTCP", sym: "net.Dialer",
 		reason: "唯一的 TCP 拨号点；调用方的地址已经过 access 授权（ConnectAddr 只接受 dialaddr.Addr）"},
 	{pkg: dialNetprobePkg, scope: "dialTCP", sym: "net.Dialer.DialContext",
 		reason: "同上"},
-	{pkg: dialNetprobePkg, scope: "Connect", sym: "net.DefaultResolver",
-		reason: "按主机名的 Connect 使用系统解析器（PR-A2 随 Connect 删除）", temp: true},
-	{pkg: dialSshxPkg, scope: "*", sym: dialNetprobePkg + ".Connect",
-		reason: "sshx 仍按主机名调用 netprobe.Connect（PR-A2 改为 ConnectAddr 后删除）", temp: true},
 	{pkg: dialKerbPkg, scope: "Login", sym: "github.com/jcmturner/gokrb5/v8/client.NewWithPassword",
 		reason: "Kerberos 登录；krb5 配置只写 IP 字面量 KDC，并关闭 DNS 发现"},
 	{pkg: dialAccessPkg, scope: "getResolver", sym: "net.DefaultResolver",
@@ -628,6 +619,26 @@ var _ = mw.NewClient
 			src: `package planted
 import mw "github.com/masterzen/winrm"
 var _ = mw.NewParameters
+`},
+		{name: "直接 net.DialTCP 被拦截", pkg: modPath + "/internal/protocol/planted", want: "net.DialTCP：",
+			src: `package planted
+import "net"
+func f() { _, _ = net.DialTCP("tcp", nil, nil) }
+`},
+		{name: "masterzen NTLM 结构体字面量只能在 protocol/winrm 的豁免位置", pkg: svc, want: "winrm.ClientNTLM：",
+			src: `package planted
+import mw "github.com/masterzen/winrm"
+var _ = mw.ClientNTLM{}
+`},
+		{name: "masterzen Kerberos 结构体字面量同样被拦截", pkg: svc, want: "winrm.ClientKerberos：",
+			src: `package planted
+import mw "github.com/masterzen/winrm"
+var _ = mw.ClientKerberos{}
+`},
+		{name: "buildConn 之外装配 masterzen 端点被拦截", pkg: dialWinrmPkg, want: "winrm.NewEndpoint：未列入豁免",
+			src: `package winrm
+import mw "github.com/masterzen/winrm"
+func other() { _ = mw.NewEndpoint("192.0.2.1", 5985, false, false, nil, nil, nil, 0) }
 `},
 		{name: "gokrb5 客户端构造函数只能在 kerb 中", pkg: svc, want: "client.NewWithPassword：未列入豁免",
 			src: `package planted

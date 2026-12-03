@@ -9,24 +9,25 @@ package sshx
 import (
 	"time"
 
-	"github.com/tzf1003/touchad/internal/protocol/netprobe"
+	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/secret"
 )
 
 const clientVersion = "SSH-2.0-TouchAD"
 
 // Endpoint 是要连接的 SSH 服务器。
+//
+// 拨号地址只能来自 access.Guard 放行的结果（Addr 必填，零值会在 TCP 前被拒绝）；本包不做名字解析，
+// 因此没有 Resolver 字段。
 type Endpoint struct {
-	Host string // 主机名或 IP，进入已知主机记录
-	Addr string // 可选 "ip" 或 "ip:port"，覆盖 DNS 结果
-	Port int    // 默认 22
+	Host string        // 主机名或 IP，进入已知主机记录与 TLS/SPN 校验，不用于拨号
+	Addr dialaddr.Addr // 已授权的拨号地址（access.Guard.AuthorizeDial 给出）
+	Port int           // 默认 22
 
 	Timeout   time.Duration // TCP 与握手的超时，默认 15s
 	KeepAlive time.Duration // keepalive 间隔，默认 30s；负数关闭
 	// HostKeyAlgorithms 限制协商的主机密钥算法；已固定过主机密钥时传 AlgorithmsFor(已固定类型)。
 	HostKeyAlgorithms []string
-
-	Resolver netprobe.Resolver // 为空用系统解析器
 }
 
 func (e Endpoint) port() int {

@@ -28,13 +28,27 @@ type KDC struct {
 	Port int
 }
 
+// Realm 是 krb5.conf 的一个 [realms] 条目；KDC 只能是已放行的地址。
+type Realm struct {
+	Name string // 区域名，大小写不敏感（输出时大写）
+	KDCs []KDC
+}
+
+// DomainRealm 是 [domain_realm] 的一条：该 DNS 域下的主机属于哪个区域。服务主体据此落到资产所属区域，不做 DNS 查询。
+type DomainRealm struct {
+	Domain string // 小写 DNS 域名，不带前导点，如 win.test
+	Realm  string // 区域名
+}
+
 // Config 是一次登录所需的全部信息。
 type Config struct {
-	Realm    string // 大写区域名，如 CORP.EXAMPLE.COM
-	Username string // 不带域前缀的主体名（sAMAccountName 或 UPN 的用户部分）
-	Password secret.Bytes
-	KDCs     []KDC // 已放行的 KDC；为空则登录失败，不做 SRV 发现
-	Timeout  time.Duration
+	Realm        string // 凭据所在区域（default_realm），如 CORP.EXAMPLE.COM
+	Username     string // 不带域前缀的主体名（sAMAccountName 或 UPN 的用户部分）
+	Password     secret.Bytes
+	KDCs         []KDC         // 凭据区域的已放行 KDC；为空则登录失败，不做 SRV 发现
+	Realms       []Realm       // 其余已放行的区域（资产所属域）；不得与 Realm 重名
+	DomainRealms []DomainRealm // [domain_realm] 映射
+	Timeout      time.Duration
 }
 
 // Session 是登录后的会话，可交给 gssapi 做 SASL 绑定。
@@ -70,14 +84,17 @@ func Login(ctx context.Context, cfg Config, report diag.Reporter) (*Session, err
 		return fail(diag.New(diag.StageKerberos, "ldap.kerberos.kdc_not_found", "没有可用的 KDC",
 			"在域设置里填写 KDC 地址（通常就是域控）；KDC 只从已保存的域配置里解析", false, nil))
 	}
-	for _, k := range cfg.KDCs {
-		if !k.Addr.Valid() {
-			return fail(diag.New(diag.StageKerberos, diag.CodeAddrUnauthorized, "没有已授权的 KDC 地址",
-				"KDC 必须来自已保存的域配置并经过授权检查", false, nil))
+	realms := append([]Realm{{Name: realm, KDCs: cfg.KDCs}}, cfg.Realms...)
+	for _, r := range realms {
+		for _, k := range r.KDCs {
+			if !k.Addr.Valid() {
+				return fail(diag.New(diag.StageKerberos, diag.CodeAddrUnauthorized, "没有已授权的 KDC 地址",
+					"KDC 必须来自已保存的域配置并经过授权检查", false, nil))
+			}
 		}
 	}
-	// Krb5Conf 先校验原始区域名再大写（见其注释）。
-	text, kerr := Krb5Conf(realm, cfg.KDCs)
+	// KrbConf 先校验原始区域名再大写（见其注释）。
+	text, kerr := KrbConf(realm, realms, cfg.DomainRealms)
 	if kerr != nil {
 		return fail(diag.New(diag.StageKerberos, "ldap.kerberos.config", "生成 Kerberos 配置失败", "检查区域名与 KDC 地址格式", false, kerr))
 	}
@@ -133,31 +150,87 @@ func ValidRealm(realm string) error {
 	return nil
 }
 
-// Krb5Conf 生成内存中的 krb5.conf（winrm 的 Kerberos 也复用它）。区域名先校验再大写（大写化写在 ValidRealm 之后）。
-// dns_lookup_kdc 与 dns_lookup_realm 都关闭：KDC 只能是这里给出的 IP 字面量，本包不做任何 DNS。
+// KrbConf 生成内存中的多区域 krb5.conf（winrm 的 Kerberos 也复用它）。
+// defaultRealm 是凭据所在区域；realms 列出可用区域及其已放行 KDC，必须包含 defaultRealm；domains 把 DNS 域映射到区域（[domain_realm]），映射目标必须在 realms 里。
+// 区域名先校验再大写（大写化写在 ValidRealm 之后）。dns_lookup_kdc 与 dns_lookup_realm 都关闭：KDC 只能是这里给出的 IP 字面量，本包不做任何 DNS。
 // udp_preference_limit=1 强制走 TCP，避免大票据在 UDP 上分片失败。
-func Krb5Conf(realm string, kdcs []KDC) (string, error) {
-	if err := ValidRealm(realm); err != nil {
+func KrbConf(defaultRealm string, realms []Realm, domains []DomainRealm) (string, error) {
+	if err := ValidRealm(defaultRealm); err != nil {
 		return "", err
 	}
-	realm = strings.ToUpper(strings.TrimSpace(realm))
-	if len(kdcs) == 0 {
-		return "", errors.New("kerb: 没有 KDC")
-	}
+	def := strings.ToUpper(strings.TrimSpace(defaultRealm))
 	var b strings.Builder
-	b.WriteString("[libdefaults]\n  default_realm = " + realm + "\n  dns_lookup_kdc = false\n  dns_lookup_realm = false\n  udp_preference_limit = 1\n  forwardable = true\n  rdns = false\n")
-	b.WriteString("[realms]\n  " + realm + " = {\n")
-	for _, k := range kdcs {
-		if !k.Addr.Valid() {
-			return "", errors.New("kerb: KDC 地址未经授权")
+	b.WriteString("[libdefaults]\n  default_realm = " + def + "\n  dns_lookup_kdc = false\n  dns_lookup_realm = false\n  udp_preference_limit = 1\n  forwardable = true\n  rdns = false\n")
+	b.WriteString("[realms]\n")
+	listed := make(map[string]bool, len(realms))
+	for _, r := range realms {
+		if err := ValidRealm(r.Name); err != nil {
+			return "", err
 		}
-		if k.Port < 0 || k.Port > 65535 {
-			return "", fmt.Errorf("kerb: KDC 端口越界 %d", k.Port)
+		name := strings.ToUpper(strings.TrimSpace(r.Name))
+		if listed[name] {
+			return "", fmt.Errorf("kerb: 区域 %s 重复", name)
 		}
-		b.WriteString("    kdc = " + hostPort(k) + "\n")
+		listed[name] = true
+		if len(r.KDCs) == 0 {
+			return "", errors.New("kerb: 没有 KDC")
+		}
+		b.WriteString("  " + name + " = {\n")
+		for _, k := range r.KDCs {
+			if !k.Addr.Valid() {
+				return "", errors.New("kerb: KDC 地址未经授权")
+			}
+			if k.Port < 0 || k.Port > 65535 {
+				return "", fmt.Errorf("kerb: KDC 端口越界 %d", k.Port)
+			}
+			b.WriteString("    kdc = " + hostPort(k) + "\n")
+		}
+		b.WriteString("  }\n")
 	}
-	b.WriteString("  }\n")
+	if !listed[def] {
+		return "", errors.New("kerb: 默认区域 " + def + " 没有列出 KDC")
+	}
+	if len(domains) > 0 {
+		b.WriteString("[domain_realm]\n")
+		for _, d := range domains {
+			dom := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d.Domain), "."))
+			if !validDomain(dom) {
+				return "", fmt.Errorf("kerb: 域名非法 %q", d.Domain)
+			}
+			if err := ValidRealm(d.Realm); err != nil {
+				return "", err
+			}
+			r := strings.ToUpper(strings.TrimSpace(d.Realm))
+			if !listed[r] {
+				return "", fmt.Errorf("kerb: 域 %s 所属区域 %s 没有列出 KDC", dom, r)
+			}
+			b.WriteString("  " + dom + " = " + r + "\n  ." + dom + " = " + r + "\n")
+		}
+	}
 	return b.String(), nil
+}
+
+// validDomain 只接受小写的 LDH 标签组成的 DNS 名（调用方先转小写），不让配置语法字符进入 [domain_realm]。
+func validDomain(d string) bool {
+	if d == "" || len(d) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(d, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Krb5Conf 是只有一个区域的 KrbConf（凭据区域即唯一区域）。
+func Krb5Conf(realm string, kdcs []KDC) (string, error) {
+	return KrbConf(realm, []Realm{{Name: realm, KDCs: kdcs}}, nil)
 }
 
 // Classify 把 gokrb5 的错误翻译成诊断。
@@ -184,6 +257,9 @@ func Classify(err error, realm string) *diag.Error {
 	case has("KDC_ERR_ETYPE_NOSUPP"):
 		return diag.New(diag.StageKerberos, "ldap.kerberos.etype_unsupported", "KDC 与客户端没有共同支持的加密类型",
 			"域控可能只允许 AES；检查账户的加密类型设置", false, err)
+	case has("no KDCs defined in configuration for realm"):
+		return diag.New(diag.StageKerberos, "ldap.kerberos.realm_unlisted", "票据交换需要一个没有配置 KDC 的区域",
+			"P3 只支持凭据区域与资产所属域之间的直接转介；在域设置里为该区域配置 KDC，或改用该区域的凭据", false, err)
 	case has("Networking_Error"), has("communicating with KDC"), has("connection refused"), has("i/o timeout"):
 		return diag.New(diag.StageKerberos, "ldap.kerberos.kdc_unreachable", "无法连接 KDC（TCP/UDP 88）",
 			"检查 KDC 地址与防火墙；KDC 通常就是域控", true, err)

@@ -48,7 +48,7 @@ func TestProbeStages(t *testing.T) {
 	}
 	target := func(s *httptest.Server) Target {
 		h, p := hostPort(s)
-		return Target{Host: h, HTTPS: true, Port: p, Auth: AuthBasic, Username: "u", Password: secret.FromString("p"), OperationTimeout: 5 * time.Second}
+		return Target{Host: h, Addr: loopbackAddr(), HTTPS: true, Port: p, Auth: AuthBasic, Username: "u", Password: secret.FromString("p"), OperationTimeout: 5 * time.Second}
 	}
 	run := func(tg Target) (map[diag.Stage]diag.Status, *diag.Error) {
 		got := map[diag.Stage]diag.Status{}
@@ -67,7 +67,7 @@ func TestProbeStages(t *testing.T) {
 		l, _ := net.Listen("tcp", "127.0.0.1:0")
 		port := l.Addr().(*net.TCPAddr).Port
 		l.Close()
-		_, e := run(Target{Host: "127.0.0.1", Port: port, Auth: AuthNTLM, Username: "u", Password: secret.FromString("p")})
+		_, e := run(Target{Host: "127.0.0.1", Addr: loopbackAddr(), Port: port, Auth: AuthNTLM, Username: "u", Password: secret.FromString("p")})
 		if e == nil || e.Stage != diag.StageTCP {
 			t.Fatalf("应落在 tcp 阶段: %+v", e)
 		}
@@ -132,7 +132,7 @@ func TestProbeStages(t *testing.T) {
 
 // WinRM 不转发标准输入：给了 Stdin 必须明确拒绝，而不是静默丢弃，且不发出任何网络请求。
 func TestExecRejectsStdin(t *testing.T) {
-	c, err := New(Target{Host: "127.0.0.1", Port: 1, Auth: AuthNTLM, Username: "u", Password: secret.FromString("p")})
+	c, err := New(Target{Host: "127.0.0.1", Addr: loopbackAddr(), Port: 1, Auth: AuthNTLM, Username: "u", Password: secret.FromString("p")})
 	if err != nil {
 		t.Fatal(err)
 	}

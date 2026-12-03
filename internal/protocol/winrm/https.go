@@ -17,6 +17,7 @@ import (
 	"github.com/masterzen/winrm/soap"
 
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
+	"github.com/tzf1003/touchad/internal/protocol/netprobe"
 )
 
 // httpsTransporter 是 HTTPS 上的 WinRM 传输：TLS 校验走 certpin（固定 → 仅比对 SPKI；否则 CA 链；显式跳过），
@@ -33,18 +34,19 @@ func newHTTPSTransporter(base context.Context, t Target) (*httpsTransporter, err
 	if err != nil {
 		return nil, err
 	}
-	dialAddr := ""
-	if t.Addr != "" {
-		dialAddr = net.JoinHostPort(t.Addr, fmt.Sprint(t.port()))
-	}
-	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		TLSClientConfig: cfg,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if dialAddr != "" {
-				addr = dialAddr
+		// 只拨已授权的地址（plan §3.5）：URL 里的名字只给 SNI 与 Host 头用，这里忽略它，不做 DNS；Proxy 留空，不走系统代理。
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			r, err := netprobe.ConnectAddr(ctx, t.Addr, t.port(), 30*time.Second, nil)
+			if err != nil {
+				return nil, err
 			}
-			return dialer.DialContext(ctx, network, addr)
+			if tc, ok := r.Conn.(*net.TCPConn); ok {
+				_ = tc.SetKeepAlive(true)
+				_ = tc.SetKeepAlivePeriod(30 * time.Second)
+			}
+			return r.Conn, nil
 		},
 		ResponseHeaderTimeout: t.opTimeout() + 30*time.Second,
 		TLSHandshakeTimeout:   30 * time.Second,

@@ -4,12 +4,13 @@ package winrm
 
 import (
 	"context"
-
-	"github.com/tzf1003/touchad/internal/protocol/diag"
+	"net/netip"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/tzf1003/touchad/internal/dialaddr"
+	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/secret"
 )
 
@@ -30,7 +31,12 @@ func winlabTarget(t *testing.T, auth Auth, host, addr string) Target {
 	if user == "" || pass == "" || realm == "" || dcAddr == "" {
 		t.Fatal("缺少 TOUCHAD_WINLAB_* 环境变量（用 eval \"$(winlab.sh env)\"）")
 	}
-	tg := Target{Host: host, Addr: addr, Auth: auth, Username: user, Password: secret.FromString(pass), Realm: realm, KDCs: krbKDCs(dcAddr), OperationTimeout: 3 * time.Second}
+	ip, err := netip.ParseAddr(addr)
+	if err != nil {
+		t.Fatalf("TOUCHAD_WINLAB 地址无效: %v", err)
+	}
+	// 实验环境地址由测试自己放行（产品代码只能经 access.Guard 得到）。
+	tg := Target{Host: host, Addr: dialaddr.Authorized(ip), Auth: auth, Username: user, Password: secret.FromString(pass), Realm: realm, KDCs: krbKDCs(dcAddr), OperationTimeout: 3 * time.Second}
 	if auth == AuthNTLM {
 		// NetBIOS 域名（实验环境是 WINLAB，不是 DNS 域的首段）；写错时 Windows 会把账号当本地账号查，普通域用户得到 401。
 		nb := os.Getenv("TOUCHAD_WINLAB_NETBIOS")

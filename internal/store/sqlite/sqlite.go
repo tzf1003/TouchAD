@@ -32,6 +32,19 @@ var _ store.Store = (*DB)(nil)
 // Open 打开（必要时创建）数据库并迁移到最新。path 由上层注入（App.Path(PathUserData)/touchad.db），
 // store 不依赖 mygo。
 func Open(ctx context.Context, path string) (*DB, error) {
+	d, err := openUnmigrated(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.migrate(ctx); err != nil {
+		_ = d.db.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// openUnmigrated 只建立连接、不迁移；供升级测试逐版本迁移。
+func openUnmigrated(ctx context.Context, path string) (*DB, error) {
 	if path == "" || strings.ContainsAny(path, "?#") {
 		return nil, fmt.Errorf("sqlite: 非法的数据库路径 %q", path)
 	}
@@ -42,16 +55,11 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		return nil, fmt.Errorf("sqlite: 打开 %s: %w", path, err)
 	}
 	sdb.SetMaxOpenConns(4)
-	d := &DB{db: sdb, q: sdb}
 	if err := sdb.PingContext(ctx); err != nil {
 		_ = sdb.Close()
 		return nil, fmt.Errorf("sqlite: 连接 %s: %w", path, err)
 	}
-	if err := d.migrate(ctx); err != nil {
-		_ = sdb.Close()
-		return nil, err
-	}
-	return d, nil
+	return &DB{db: sdb, q: sdb}, nil
 }
 
 // Close 关闭数据库。
@@ -70,6 +78,7 @@ func (d *DB) Audit() store.AuditRepo             { return auditRepo{d} }
 func (d *DB) SavedQueries() store.SavedQueryRepo { return savedQueryRepo{d} }
 func (d *DB) Assets() store.AssetRepo            { return assetRepo{d} }
 func (d *DB) KnownHosts() store.KnownHostRepo    { return knownHostRepo{d} }
+func (d *DB) Scopes() store.ScopeRepo            { return scopeRepo{d} }
 
 // InTx 在事务内运行 fn；已在事务内时加入当前事务。
 func (d *DB) InTx(ctx context.Context, fn func(tx store.Store) error) error {

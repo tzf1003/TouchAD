@@ -30,6 +30,7 @@ type Service struct {
 
 	mu      sync.Mutex
 	syncing map[string]bool
+	revoker Revoker
 }
 
 // New 构造。dir 可为 nil（无目录能力的环境：同步会返回 asset.no_directory）。
@@ -40,6 +41,21 @@ func New(st store.Store, guard *access.Guard, dir Directory) *Service {
 func (s *Service) req(actor access.Actor, action, summary, summaryEN, id, domainID string, detail map[string]any) access.Request {
 	return access.Request{Actor: actor, Action: action, ProjectID: store.DefaultProjectID, DomainID: domainID, TargetType: "asset", TargetID: id,
 		Summary: summary, SummaryEN: summaryEN, Detail: detail}
+}
+
+// withGrantReconfirm 给会放宽授权的写入补上第二级原生确认（plan §3.4：手工新建/编辑、CSV 导入使设备由未授权变为已授权时，
+// 按 asset.authorize 两级确认，与范围变更的预览确认一致）。其它动作原样返回。
+func withGrantReconfirm(req access.Request) access.Request {
+	if req.Action != access.ActAssetAuthorize {
+		return req
+	}
+	req.Reconfirm = &access.Reconfirm{
+		Summary:   "再次确认：" + req.Summary,
+		SummaryEN: "Confirm again: " + req.SummaryEN,
+		Risks:     []string{"这次写入会让设备获得授权，之后可对其执行远程操作。"},
+		RisksEN:   []string{"This write grants authorization; remote operations can then run on the device."},
+	}
+	return req
 }
 
 func (s *Service) readCheck(ctx context.Context, actor access.Actor, summary, summaryEN string) error {
@@ -291,11 +307,20 @@ func (s *Service) Create(ctx context.Context, actor access.Actor, in ManualInput
 	if in.Note != "" {
 		setMeta(&a, "note", store.FieldSourceManual, now)
 	}
-	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetWrite, "手工录入设备："+in.Hostname, "Add device: "+in.Hostname, a.ID, "", map[string]any{"op": "create", "hostname": in.Hostname}))
+	snap, err := s.loadSnapshot(ctx)
 	if err != nil {
 		return Asset{}, err
 	}
-	err = s.st.InTx(ctx, func(tx store.Store) error {
+	grants := grantsOnWrite(snap, nil, a)
+	gr, err := s.guard.Check(ctx, withGrantReconfirm(s.req(actor, writeAction(grants), "手工录入设备："+in.Hostname, "Add device: "+in.Hostname, a.ID, "", map[string]any{"op": "create", "hostname": in.Hostname})))
+	if err != nil {
+		return Asset{}, err
+	}
+	opts := &scopeOpts{targets: []string{a.ID}}
+	if grants {
+		opts.grantOK = []string{a.ID}
+	}
+	err = s.scopeTx(ctx, opts, func(tx store.Store) error {
 		if err := tx.Assets().Create(ctx, a); err != nil {
 			return err
 		}
@@ -313,20 +338,22 @@ func (s *Service) Create(ctx context.Context, actor access.Actor, in ManualInput
 	return s.Get(ctx, access.System, a.ID)
 }
 
-// write 先过 Guard（审计「判定」），再读数据、执行 fn，最后记「结果」。
-// 先授权再读取：被拒绝或只读时不触碰台账数据；fn 失败、资产不存在、无变化都会留下操作者的审计记录。
-func (s *Service) write(ctx context.Context, actor access.Actor, id, summary, summaryEN string, detail map[string]any, fn func(cur store.Asset) (map[string]any, error)) error {
-	gr, err := s.guard.Check(ctx, s.req(actor, access.ActAssetWrite, summary, summaryEN, id, "", detail))
+// writeAction 返回写入按哪个动作过 Guard：会放宽授权的写入是 asset.authorize（T7），其余是 asset.write。
+func writeAction(grants bool) string {
+	if grants {
+		return access.ActAssetAuthorize
+	}
+	return access.ActAssetWrite
+}
+
+// guarded 先过 Guard（审计「判定」），再执行 run，最后记「结果」。
+// 先授权再读取：被拒绝或只读时不触碰台账数据；run 失败、资产不存在、无变化都会留下操作者的审计记录。
+func (s *Service) guarded(ctx context.Context, actor access.Actor, id, summary, summaryEN, action string, detail map[string]any, run func() (map[string]any, error)) error {
+	gr, err := s.guard.Check(ctx, withGrantReconfirm(s.req(actor, action, summary, summaryEN, id, "", detail)))
 	if err != nil {
 		return err
 	}
-	var extra map[string]any
-	cur, err := s.st.Assets().Get(ctx, store.DefaultProjectID, id)
-	if err != nil {
-		err = notFound(err)
-	} else {
-		extra, err = fn(cur)
-	}
+	extra, err := run()
 	d := map[string]any{}
 	for k, v := range detail {
 		d[k] = v
@@ -337,43 +364,78 @@ func (s *Service) write(ctx context.Context, actor access.Actor, id, summary, su
 	return gr.Finish(ctx, err, d)
 }
 
+// write 用于不改变授权判定输入的写入（标签、备注、收藏）：不重算授权。
+func (s *Service) write(ctx context.Context, actor access.Actor, id, summary, summaryEN string, detail map[string]any, fn func(cur store.Asset) (map[string]any, error)) error {
+	return s.guarded(ctx, actor, id, summary, summaryEN, access.ActAssetWrite, detail, func() (map[string]any, error) {
+		cur, err := s.st.Assets().Get(ctx, store.DefaultProjectID, id)
+		if err != nil {
+			return nil, notFound(err)
+		}
+		return fn(cur)
+	})
+}
+
+// scopedWrite 用于可能改变授权判定输入的写入（标识、域归属、目录字段、删除）。
+// 写入与授权重算在同一事务里提交或回滚（§2.4）。opts.grantOK 非空时按 asset.authorize 过 Guard（T7，调用方用 writeGrants 预判）。
+func (s *Service) scopedWrite(ctx context.Context, actor access.Actor, id, summary, summaryEN string, detail map[string]any, opts *scopeOpts, fn func(tx store.Store) (map[string]any, error)) error {
+	return s.guarded(ctx, actor, id, summary, summaryEN, writeAction(len(opts.grantOK) > 0), detail, func() (map[string]any, error) {
+		var extra map[string]any
+		err := s.scopeTx(ctx, opts, func(tx store.Store) error {
+			var err error
+			extra, err = fn(tx)
+			return err
+		})
+		return extra, err
+	})
+}
+
 // Update 编辑设备。手工设备可改全部手工字段；目录同步的设备只能改 IP（目录没有这个字段），
 // 其余字段是目录对象的属性，由下一次同步覆盖，页面传来不同的值一律拒绝。标签与备注走各自的方法（入参里的 Note、Tags 被忽略）。
 // 先过 Guard 再读；没有任何变化也记审计（操作者与结果 changed=false）。
+// 授权预判（T7）：先读一次只为选定 Guard 动作（放宽按 asset.authorize），事务里再读一次并重算，两次不一致时由 scopeTx 拒绝。
 func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in ManualInput) (Asset, error) {
-	err := s.write(ctx, actor, id, "编辑设备", "Edit device", map[string]any{"op": "update"}, func(cur store.Asset) (map[string]any, error) {
-		det := map[string]any{"hostname": cur.Hostname}
-		var next ManualInput
-		var err error
-		if cur.Source == store.AssetSourceLDAP {
-			ip, err := normIP(in.IP)
-			if err != nil {
-				return det, err
+	grants := false
+	if cur, err := s.st.Assets().Get(ctx, store.DefaultProjectID, id); err == nil {
+		if next, changed, cerr := updateCandidate(cur, in, s.now()); cerr == nil && changed {
+			snap, serr := s.loadSnapshot(ctx)
+			if serr != nil {
+				return Asset{}, serr
 			}
-			next = ManualInput{Hostname: cur.Hostname, FQDN: cur.FQDN, IP: ip, OS: cur.OS, OSVersion: cur.OSVersion, DomainName: cur.DomainName, OU: cur.OU}
-			if strings.TrimSpace(in.Hostname) != cur.Hostname || strings.TrimSpace(in.FQDN) != cur.FQDN || strings.TrimSpace(in.OS) != cur.OS ||
-				strings.TrimSpace(in.OSVersion) != cur.OSVersion || strings.TrimSpace(in.DomainName) != cur.DomainName || strings.TrimSpace(in.OU) != cur.OU {
-				return det, errs.New(CodeLDAPOwnedField, "目录同步的设备只能修改 IP；其他字段来自目录对象，由同步更新")
-			}
-		} else if next, err = manualFields(in); err != nil {
-			return det, err
+			grants = grantsOnWrite(snap, &cur, next)
 		}
-		now := s.now()
-		changed := false
-		if cur.Source == store.AssetSourceLDAP {
-			if cur.IP != next.IP {
-				cur.IP, changed = next.IP, true
-				setMeta(&cur, "ip", store.FieldSourceManual, now)
-			}
-		} else {
-			changed = applyManual(&cur, next, now)
+	}
+	opts := &scopeOpts{targets: []string{id}}
+	if grants {
+		opts.grantOK = []string{id}
+	}
+	err := s.scopedWrite(ctx, actor, id, "编辑设备", "Edit device", map[string]any{"op": "update"}, opts, func(tx store.Store) (map[string]any, error) {
+		cur, err := tx.Assets().Get(ctx, store.DefaultProjectID, id)
+		if err != nil {
+			return nil, notFound(err)
+		}
+		det := map[string]any{"hostname": cur.Hostname}
+		next, changed, err := updateCandidate(cur, in, s.now())
+		if err != nil {
+			return det, err
 		}
 		det["changed"] = changed
 		if !changed {
 			return det, nil
 		}
-		cur.UpdatedAt = now
-		err = s.st.Assets().Update(ctx, cur)
+		if identityChanged(cur, next) {
+			// 地址或标识变了：旧会话断开（§3.5）；手工设备之前的显式授权作废（§7.3）。
+			opts.revoke = append(opts.revoke, id)
+			if cur.Source == store.AssetSourceManual {
+				if err := deleteAssetRows(ctx, tx, id, true); err != nil {
+					return det, err
+				}
+			}
+		}
+		if cur.Source == store.AssetSourceLDAP {
+			err = tx.Assets().SetIP(ctx, store.DefaultProjectID, next.ID, next.IP, next.FieldMeta["ip"])
+		} else {
+			err = tx.Assets().UpdateManual(ctx, next)
+		}
 		if errors.Is(err, store.ErrConflict) {
 			err = errs.New(CodeHostnameTaken, "已有同名的手工设备："+cur.Hostname)
 		}
@@ -385,15 +447,53 @@ func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in 
 	return s.Get(ctx, access.System, id)
 }
 
+// updateCandidate 按编辑入参算出写入后的资产，不写库。changed=false 表示没有任何变化。
+// 目录同步的设备只允许改 IP；其余字段与目录对象一致才不报错（页面传来不同的值一律拒绝）。
+func updateCandidate(cur store.Asset, in ManualInput, now time.Time) (store.Asset, bool, error) {
+	next := cur
+	next.FieldMeta = make(map[string]store.FieldMeta, len(cur.FieldMeta))
+	for k, v := range cur.FieldMeta {
+		next.FieldMeta[k] = v
+	}
+	if cur.Source == store.AssetSourceLDAP {
+		ip, err := normIP(in.IP)
+		if err != nil {
+			return cur, false, err
+		}
+		if strings.TrimSpace(in.Hostname) != cur.Hostname || strings.TrimSpace(in.FQDN) != cur.FQDN || strings.TrimSpace(in.OS) != cur.OS ||
+			strings.TrimSpace(in.OSVersion) != cur.OSVersion || strings.TrimSpace(in.DomainName) != cur.DomainName || strings.TrimSpace(in.OU) != cur.OU {
+			return cur, false, errs.New(CodeLDAPOwnedField, "目录同步的设备只能修改 IP；其他字段来自目录对象，由同步更新")
+		}
+		if cur.IP == ip {
+			return next, false, nil
+		}
+		next.IP = ip
+		setMeta(&next, "ip", store.FieldSourceManual, now)
+		return next, true, nil
+	}
+	m, err := manualFields(in)
+	if err != nil {
+		return cur, false, err
+	}
+	changed := applyManual(&next, m, now)
+	return next, changed, nil
+}
+
 // Delete 删除手工录入的设备。目录同步的设备不能删：对象从目录消失时它只会被标记为「目录中已删除」，
 // 台账保留它的标签、备注与历史。先过 Guard 再读。
 func (s *Service) Delete(ctx context.Context, actor access.Actor, id string) error {
-	return s.write(ctx, actor, id, "删除手工设备", "Delete device", map[string]any{"op": "delete"}, func(cur store.Asset) (map[string]any, error) {
+	// 删除后资产不在重算结果里，断开会话要靠 revoke 显式通知（提交之后才发）。
+	opts := &scopeOpts{targets: []string{id}, revoke: []string{id}}
+	return s.scopedWrite(ctx, actor, id, "删除手工设备", "Delete device", map[string]any{"op": "delete"}, opts, func(tx store.Store) (map[string]any, error) {
+		cur, err := tx.Assets().Get(ctx, store.DefaultProjectID, id)
+		if err != nil {
+			return nil, notFound(err)
+		}
 		det := map[string]any{"hostname": cur.Hostname}
 		if cur.Source != store.AssetSourceManual {
 			return det, errs.New(CodeNotManual, "只能删除手工录入的设备").WithHint("目录同步的设备在对象从目录消失后只会被标记为「目录中已删除」，台账保留它的标签与备注")
 		}
-		return det, notFound(s.st.Assets().Delete(ctx, store.DefaultProjectID, id))
+		return det, notFound(tx.Assets().Delete(ctx, store.DefaultProjectID, id))
 	})
 }
 

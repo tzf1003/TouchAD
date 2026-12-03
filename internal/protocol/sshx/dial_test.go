@@ -249,7 +249,7 @@ func TestTCPRefusedHintIsSSH(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
-	_, err := Dial(context.Background(), Endpoint{Host: "127.0.0.1", Port: port, Timeout: time.Second}, pwAuth("x"), acceptAll, nil)
+	_, err := Dial(context.Background(), Endpoint{Host: "127.0.0.1", Addr: loopbackAddr(), Port: port, Timeout: time.Second}, pwAuth("x"), acceptAll, nil)
 	de := mustCode(t, err, "net.tcp.refused", diag.StageTCP)
 	if strings.Contains(de.Hint, "389") || !strings.Contains(de.Hint, "SSH") {
 		t.Fatalf("提示应面向 SSH: %q", de.Hint)
@@ -269,7 +269,7 @@ func TestNotSSHServerIsHandshakeError(t *testing.T) {
 			c.Close()
 		}
 	}()
-	_, err := Dial(context.Background(), Endpoint{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Timeout: time.Second}, pwAuth("x"), acceptAll, nil)
+	_, err := Dial(context.Background(), Endpoint{Host: "127.0.0.1", Addr: loopbackAddr(), Port: ln.Addr().(*net.TCPAddr).Port, Timeout: time.Second}, pwAuth("x"), acceptAll, nil)
 	mustCode(t, err, CodeHandshakeFailed, StageHandshake)
 }
 
@@ -288,7 +288,7 @@ func TestDialCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
 	start := time.Now()
-	_, err := Dial(ctx, Endpoint{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, Timeout: 30 * time.Second}, pwAuth("x"), acceptAll, nil)
+	_, err := Dial(ctx, Endpoint{Host: "127.0.0.1", Addr: loopbackAddr(), Port: ln.Addr().(*net.TCPAddr).Port, Timeout: 30 * time.Second}, pwAuth("x"), acceptAll, nil)
 	mustCode(t, err, CodeCancelled, StageHandshake)
 	if time.Since(start) > 3*time.Second {
 		t.Fatal("取消后应迅速返回")

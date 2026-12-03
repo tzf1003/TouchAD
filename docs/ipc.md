@@ -31,7 +31,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | 前缀 | 码 | 含义 |
 |---|---|---|
 | 通用 | `internal` `cancelled` `timeout` `invalid_argument` `not_found` `conflict` `app.not_ready` | `app.not_ready` 与 `timeout` 可重试 |
-| access（Guard 拒绝） | `access.read_only` `access.write_expired`（写模式已到期自动回只读） `access.domain_read_only` `access.confirm_required` `access.confirm_declined` `access.confirm_busy` `access.confirm_rate_limited` `access.approver_required` `access.policy` `access.unknown_action` `access.actor` `access.audit_outcome_failed`（动作已执行但结果审计没写进去） | 用户取消原生确认 = `access.confirm_declined`，页面须把相关开关恢复原状并显示「已取消」 |
+| access（Guard 拒绝） | `access.read_only` `access.write_expired`（写模式已到期自动回只读） `access.domain_read_only` `access.out_of_scope`（远程动作的目标资产不在授权清单内，拨号前拒绝） `access.confirm_required` `access.confirm_declined` `access.confirm_busy` `access.confirm_rate_limited` `access.approver_required` `access.policy` `access.unknown_action` `access.actor` `access.audit_outcome_failed`（动作已执行但结果审计没写进去） | 用户取消原生确认 = `access.confirm_declined`，页面须把相关开关恢复原状并显示「已取消」 |
 | credential | `credential.keystore_unavailable` `credential.in_use` `credential.decrypt_failed` | 钥匙串不可用时拒绝保存凭据 |
 | domain | `domain.name_taken` `domain.pin_needs_tls` `domain.pin_no_such_host` `domain.pin_unchanged` `domain.pin_full` `domain.pin_changed` | pin 相关：明文域不能固定；主机不在服务器列表；公钥已固定；该主机已有 2 个 pin；确认框等待期间该主机的 pin 被别处改动（重新操作即可） |
 | directory（#15；IPC 服务随 #16 绑定） | `directory.invalid_filter` `directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired` `directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter` | `cursor_expired`：连接已重建或游标空闲过期，重新发起查询；结果数恰好是页大小整数倍时，最后会多出一页空页（`done=true`，服务器协议如此）；游标被淘汰/出错/超过总量上限时服务端会收到放弃分页请求；`sensitive_filter`：MCP 来源的过滤器引用了敏感属性，被 Guard 拒绝并审计 |
@@ -40,9 +40,10 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | settings | `settings.key_not_allowed` `settings.invalid_value` | 通用设置只接受界面偏好白名单 |
 | net / ldap | `net.dns.*` `net.tcp.*` `ldap.tls.*`（含 `ldap.tls.pin_mismatch`）`ldap.bind.*` `ldap.kerberos.*` `ldap.rootdse.failed` `ldap.config.*` `ldap.modify.insecure_password` | 来自协议层，随 `stage` 给出失败阶段 |
 | directory | `directory.invalid_filter`（带位置与原因，不发请求）`directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired`（连接重建后旧分页游标失效，重新查询）`directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter`（MCP 来源按敏感属性过滤）`directory.query_name_taken` `directory.query_bad_name` `directory.query_filter_too_long` `directory.query_base_too_long` `directory.query_too_many_attrs` `directory.query_bad_attr`（保存查询的字段校验） | 目录读取与保存查询 |
-| ssh / remote（#28，服务层；IPC 随 #29/#30 绑定） | `ssh.handshake.failed` `ssh.hostkey.changed`（主机密钥与已记录的不一致、或服务器不再提供已固定类型的密钥，**阻断**，未发送凭据；须经「替换主机密钥」显式处置）`ssh.hostkey.rejected` `ssh.hostkey.unsupported` `ssh.hostkey.failed` `ssh.auth.failed` `ssh.key.invalid` `ssh.key.passphrase_required` `ssh.config.invalid` `ssh.session.failed` `ssh.exec.exit_missing` `ssh.connection.lost` `ssh.known_host.not_found` `ssh.known_host.changed`（确认期间已固定的记录被改动，需重新操作）`ssh.known_host.unchanged` `remote.device_not_authorized`（设备授权 #26 未接入前一律拒绝）`remote.invalid_target` `remote.credential_kind` | 阶段 `dns`/`tcp`/`handshake`/`hostkey`/`auth`；首次连接的主机密钥经原生确认框（SHA256 指纹）固定到 `ssh_known_hosts` |
+| ssh / remote（#28，服务层；IPC 随 #29/#30 绑定） | `ssh.handshake.failed` `ssh.hostkey.changed`（主机密钥与已记录的不一致、或服务器不再提供已固定类型的密钥，**阻断**，未发送凭据；须经「替换主机密钥」显式处置）`ssh.hostkey.rejected` `ssh.hostkey.unsupported` `ssh.hostkey.failed` `ssh.auth.failed` `ssh.key.invalid` `ssh.key.passphrase_required` `ssh.config.invalid` `ssh.session.failed` `ssh.exec.exit_missing` `ssh.connection.lost` `ssh.known_host.not_found` `ssh.known_host.changed`（确认期间已固定的记录被改动，需重新操作）`ssh.known_host.unchanged` `remote.invalid_target` `remote.credential_kind` | 阶段 `dns`/`tcp`/`handshake`/`hostkey`/`auth`；首次连接的主机密钥经原生确认框（SHA256 指纹）固定到 `ssh_known_hosts` |
 | 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |
-| remote（#27） | `remote.device_unauthorized`（设备不在授权清单；#26 未实现前一律如此，fail closed）`remote.authorizer_failed` `remote.device_not_found` `remote.unsupported_protocol` `remote.invalid_request` `remote.failed` `remote.audit_incomplete` | 远程会话服务；Guard 拒绝沿用 `access.*` |
+| remote（#27） | `remote.device_not_found` `remote.unsupported_protocol` `remote.invalid_request` `remote.failed` `remote.audit_incomplete` | 远程会话服务；Guard 拒绝沿用 `access.*` |
+| 授权范围（#26） | `asset.scope_stale`（预览之后范围或授权状态变了：整笔不写，重新预览后再提交）`asset.still_out_of_scope`（显式授权后仍在范围外：域闸门未开，或被排除规则拦住；整笔回滚）`asset.observed_ip_refused`（探测回填的对象不是已授权的目录设备：手工设备与未授权设备的探测结果不写回台账，`SetObservedIP` 直接拒绝）。提交前的预检在 Guard 之前拒绝、不写审计；确认之后在事务内发现的（确认期间范围或授权状态变了），整笔回滚并写一条失败审计（`gr.Finish`） | 范围预览与授权写入（`AssetService.SetAuthorized`、`AccessService.AddScope` 等） |
 | winrm（#27） | `winrm.dns.*` `winrm.tcp.*` `winrm.tls.*`（含 `winrm.tls.pin_mismatch`、`unknown_authority`、`hostname_mismatch`、`cert_expired`）`winrm.auth.rejected` `winrm.auth.failed` `winrm.kerberos.salt_unsupported` `winrm.shell.*` `winrm.exec_timeout` `winrm.session_closed`（会话已关闭，之后的请求直接拒绝、不再发起认证） `winrm.stdin_unsupported` `winrm.output_write_failed` `winrm.output_too_large` `winrm.cancelled` `winrm.cancel_unverified`（已要求终止但没能确认远端进程退出，按「可能仍在运行」处理） | 随 `stage`（dns/tcp/tls/auth/shell）给出；Kerberos 取票据失败沿用 `ldap.kerberos.*` |
 
 ## 3. 服务
@@ -113,7 +114,7 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 事件 `ldif:progress`（`LdifProgressDTO{done,total,failed,skipped}`）。
 
 ### AssetService（#24）
-资产台账：**LDAP 计算机对象**与**在线设备（探测）**是两个独立维度，`AssetDTO` 里分别是 `directory`（`state=present|deleted`、`enabled`、`whenChanged`、`syncedAt`…）与 `probe`（`online`、`probedAt`；从未探测为 `null`，探测由 #25 接入）。每个字段在 `fieldSources` 里带来源（`ldap`/`manual`/`probe`）与最近变更时间。`authorization` 是授权管理状态（#26 接入，默认 `unauthorized`，本服务不提供修改方法）。所有数据都按默认项目读写，表均带 `project_id`。目录来源的字符串一律按纯文本渲染。
+资产台账：**LDAP 计算机对象**与**在线设备（探测）**是两个独立维度，`AssetDTO` 里分别是 `directory`（`state=present|deleted`、`enabled`、`whenChanged`、`syncedAt`…）与 `probe`（`online`、`probedAt`；从未探测为 `null`，探测由 #25 接入）。每个字段在 `fieldSources` 里带来源（`ldap`/`manual`/`probe`）与最近变更时间。`authorization` 是授权管理状态（#26，默认 `unauthorized`）：只能经 `SetAuthorized`（本服务）或范围规则（`AccessService`）授予；台账字段变化（IP 改入排除网段、身份变化）只会把它收回为未授权。所有数据都按默认项目读写，表均带 `project_id`。目录来源的字符串一律按纯文本渲染。
 
 | 方法 | 说明 |
 |---|---|
@@ -127,11 +128,14 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 | `PickImportFile()` / `ReleaseImportFile(handle)` | 原生「打开文件」对话框选 CSV；页面只持有不透明句柄（最多 4 个），拿不到路径；文件 ≤5 MiB |
 | `ImportPreview(handle)` | 试运行：逐行给出 `create\|update\|unchanged\|error`，**所有错误行**带行号、字段与错误码，返回文件 SHA-256 `digest`；不写库。支持 UTF-8 BOM、`,` `;` Tab 分隔、中英文表头别名；以 `'` 开头且去掉前导 `'` 后像公式的单元格会被还原一个 `'`（导出时原值本身以 `'` 开头且像公式的也多加一个，往返不丢信息） |
 | `Import(handle, {expectDigest,skipInvalid})` | 必须带预览的 `digest`（文件被换过则拒绝 `asset.import_digest_mismatch`）；有错误行时默认整批拒绝（`asset.import_has_errors`），`skipInvalid` 跳过错误行。已有的目录对象只补 IP/备注/标签（不覆盖目录字段）；手工设备更新其手工字段，标签取并集。先过 Guard（判定记录）再读文件内容与台账；失败（digest 不一致、有错误行等）也写结果记录。**digest 只证明提交的文件字节与预览时相同**，不保证预览之后台账没变——提交时按当前台账重新计算每行动作并在一个事务里写入。手工设备的主机名在项目内唯一（不分域），CSV 文件内按「主机名 + 域」判重、对已有设备按主机名（给了域则再按域）匹配；因此同一份文件里两行同主机名不同域且都要新建手工设备时，第二行报 `asset.hostname_taken` |
+| `AuthorizePreview(id, authorized)` | 授权预览：`ScopePlanDTO`（受影响的设备、`digest`）。只读，不写 |
+| `SetAuthorized(id, authorized, expectDigest)` | 显式授权/取消授权一台设备；`expectDigest` 必须取自 `AuthorizePreview`，否则 `asset.scope_stale`。授权是放宽：`asset.authorize`，受只读约束、两级原生确认，域闸门未开或被排除则 `asset.still_out_of_scope`；取消是收紧：`asset.deauthorize`，不受只读约束、不弹框、两段审计 |
+| `Scope(id)` | 单台设备的范围判定（命中的规则与原因），只读 |
 | `Export({format,filter})` | 先弹原生「保存」对话框，再写 CSV（UTF-8 BOM）或 JSON（临时文件 + 原子改名）。按主机名、ID 的 keyset 分页读库（不用 OFFSET，导出期间有增删也不重复、不漏已存在的行），顺序固定。CSV 中跳过前导空白后以 `= + - @`（含全角 `＝＋－＠`）开头、或以 TAB/CR/LF 开头的单元格前加 `'` 以防公式注入；目录对象列（`dir_*`）与在线探测列（`probe_*`）分列成组 |
 
 事件 `asset:sync`（`AssetProgressDTO{domainId,phase,done,total}`，`phase` 为 `enumerate|fetch|apply|done`，只含计数）。
 
-Guard 动作：`asset.read`（只读）、`asset.write`、`asset.sync`、`asset.import`（本地台账写入，豁免全局只读开关，与保存的查询一致，仍需 RBAC 并写两段式审计）、`asset.export`（审计）。审计 `detail` 只含计数与标识，不含备注原文。
+Guard 动作：`asset.read`（只读）、`asset.write`、`asset.authorize`（放宽授权：两级原生确认，只读下拒绝）、`asset.deauthorize`（收紧授权：不弹框，只读下放行）、`asset.sync`、`asset.import`（本地台账写入，豁免全局只读开关，与保存的查询一致，仍需 RBAC 并写两段式审计）、`asset.export`（审计）。审计 `detail` 只含计数与标识，不含备注原文。
 
 ### ObjectService
 
@@ -159,6 +163,9 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.sync`、`asset.
 | `SetReadOnly()` | 立即回到只读（低风险） |
 | `SetStartReadOnly(on)` | 「启动时恢复只读」（默认开）：应用重启后即使上次写模式未到期也回到只读；关闭它是高风险（原生确认） |
 | `SetDistinctApprover(on)` | 「审批人须不同于发起人」。开启时单人模式的高风险操作会被 `access.approver_required` 拒绝；关闭它本身是高风险、允许本人确认 |
+| `ListScopes()` | 项目范围规则：域闸门，以及项目级与域级的允许、排除规则（只读） |
+| `PreviewScope(ScopeChangeDTO)` | 预览一次范围变更（新增或删除规则、开关域闸门）：返回受影响设备与 `digest`，不写 |
+| `AddScope(ScopeChangeDTO, expectDigest)` / `RemoveScope(ruleId, expectDigest)` / `SetDomainScope(domainId, open, expectDigest)` | 范围变更。放宽（新增允许规则、删除排除规则、打开域闸门）走 `asset.authorize`；收紧（新增排除规则、删除允许规则、关闭域闸门）走 `asset.deauthorize`。两段式审计 |
 
 默认**只读**（失败即关闭）。事件 `access:changed`（`AccessStateDTO`）：状态变化或写模式到期时广播。
 
@@ -178,13 +185,13 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.sync`、`asset.
 **安全相关开关（读写模式、审批人约束、风险阈值）不在这里**，只能走 `AccessService` 的专用方法。
 
 ### RemoteService（#27）
-远程会话的**只读状态与断开**。刻意不提供 `Connect`/`Exec`：连接与命令执行目前只有 Go 侧内置功能能发起（设备授权清单 #26、终端 #28 落地后再按需开放），页面没有直接下发远程命令的入口。
+远程会话的**只读状态与断开**。刻意不提供 `Connect`/`Exec`：连接与命令执行目前只有 Go 侧内置功能能发起（终端 #28 落地后再按需开放），页面没有直接下发远程命令的入口。
 | 方法 | 说明 |
 |---|---|
 | `Sessions()` → `RemoteStatusDTO[]` | 当前会话（设备 × 凭据）及状态 |
-| `Disconnect(deviceId, credentialId)` → 断开数 | `credentialId` 为空则断开该设备全部会话。断开是收紧动作，不需要确认 |
+| `Disconnect(assetId, credentialId)` → 断开数 | 入参是资产 ID（与 `AssetDTO.id` 相同，不接受主机名或地址）；`credentialId` 为空则断开该资产全部会话。断开是收紧动作，不需要确认 |
 
-`RemoteStatusDTO{deviceId,credentialId,protocol,state,reason?,code?,generation,at}`，`state` ∈ `idle|connecting|connected|degraded|disconnected|auth_failed|unreachable|tls_error`。事件 `remote:status`（`RemoteStatusDTO`）：状态变化时广播。连接前必须通过「设备在授权清单内」检查与 Guard，并写两段式审计；设备台账（#24）与授权清单（#26）合并前没有设备来源，授权器默认一律拒绝。
+`RemoteStatusDTO{assetId,credentialId,protocol,state,reason?,code?,generation,at}`，`state` ∈ `idle|connecting|connected|degraded|disconnected|auth_failed|unreachable|tls_error`。事件 `remote:status`（`RemoteStatusDTO`）：状态变化时广播。连接前由 `access.Guard` 做范围检查（拨号地址只来自 `AuthorizeDial`；范围外返回 `access.out_of_scope` 且不拨号），并写两段式审计。
 
 ## 4. 审计的两阶段
 

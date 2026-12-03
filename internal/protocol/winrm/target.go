@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tzf1003/touchad/internal/dialaddr"
 	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/kerb"
 	"github.com/tzf1003/touchad/internal/secret"
@@ -39,16 +40,22 @@ type TLSOptions struct {
 
 // Target 描述一个要连接的 WinRM 端点。
 type Target struct {
-	Host     string // 主机名；Kerberos 的 SPN HTTP/<Host> 与 TLS 校验用，Kerberos 必须是 FQDN
-	Addr     string // 可选：手工指定 IP，跳过 DNS（SPN 与 TLS 校验仍按 Host）
-	Port     int    // 0 → HTTP 5985 / HTTPS 5986
+	Host string // 主机名；Kerberos 的 SPN HTTP/<Host> 与 TLS 校验用，Kerberos 必须是 FQDN；本包不用它拨号
+	// Addr 是已授权的拨号地址，必填（零值在 Validate 中拒绝）：只能由 access.Guard.AuthorizeDial 给出，
+	// 本包不做 DNS，也不自己决定连哪个地址（#26，ARCHITECTURE.md §6.3）。
+	Addr     dialaddr.Addr
+	Port     int // 0 → HTTP 5985 / HTTPS 5986
 	HTTPS    bool
 	Auth     Auth
 	Username string // NTLM/Basic：本地账号 "user"、"HOST\\user" 或 "DOMAIN\\user"；Kerberos：sAMAccountName（不带域）
 	Password secret.Bytes
 
-	Realm string     // Kerberos：大写区域名
-	KDCs  []kerb.KDC // Kerberos：已放行的 KDC 地址（必填；由 access.Guard 从已保存的域配置解析，本包不做 DNS）
+	Realm string     // Kerberos：凭据 realm（krb5 的 default_realm），大写
+	KDCs  []kerb.KDC // Kerberos：凭据 realm 的已放行 KDC 地址（必填；由 access.Guard 从已保存的域配置解析，本包不做 DNS）
+	// Kerberos：资产所在域（及凭据 realm 所在域）的其它区域与 [domain_realm] 映射，由 access.Guard.AuthorizeKDC 给出（T17）。
+	// 区域与映射只来自已保存的域配置；没有就只用凭据 realm。
+	Realms       []kerb.Realm
+	DomainRealms []kerb.DomainRealm
 
 	TLS TLSOptions
 
@@ -80,7 +87,7 @@ func (t Target) Validate() error {
 		}
 		// 区域名/KDC 会被原样写进 krb5.conf：在这里（大写化之前）就校验，不等到建连接——
 		// 先转大写再校验会让 ı(U+0131)、ſ(U+017F) 这类字符悄悄变成 ASCII 的 I、S。Krb5Conf 对原始值校验。
-		if _, err := kerb.Krb5Conf(t.Realm, t.KDCs); err != nil {
+		if _, err := kerb.KrbConf(t.Realm, t.kerbRealms(), t.DomainRealms); err != nil {
 			return fmt.Errorf("winrm: %w", err)
 		}
 		if !strings.Contains(strings.Trim(t.Host, "."), ".") {
@@ -89,11 +96,19 @@ func (t Target) Validate() error {
 	default:
 		return fmt.Errorf("winrm: unknown auth %q", t.Auth)
 	}
+	if !t.Addr.Valid() {
+		return errors.New("winrm: no authorized dial address (addresses come from access.Guard)")
+	}
 	return nil
 }
 
 // krbRealm 是规范化（去空白、大写）后的 Kerberos 区域名；只在 Validate 通过之后使用。
 func (t Target) krbRealm() string { return strings.ToUpper(strings.TrimSpace(t.Realm)) }
+
+// kerbRealms 是 krb5.conf [realms] 要列出的区域：凭据 realm（带 KDC）加上 AuthorizeKDC 给出的其它区域。
+func (t Target) kerbRealms() []kerb.Realm {
+	return append([]kerb.Realm{{Name: t.Realm, KDCs: t.KDCs}}, t.Realms...)
+}
 
 func (t Target) port() int {
 	if t.Port != 0 {

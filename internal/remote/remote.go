@@ -2,6 +2,9 @@
 //
 // 契约刻意保持最小：Exec 做一次性命令（流式输出 + 退出码），Shell 开交互式终端（PTY、窗口调整、关闭）。
 // 本包不依赖业务、权限与存储；Guard 与审计由 service 层包装，协议实现（protocol/sshx、protocol/winrm）只管协议。
+//
+// 本包不含「能不能连」的判定：目标是否在授权范围内、拨号地址与 KDC 由 access.Guard 决定（#26，§3.5），
+// 连接器拿不到未经放行的地址，所以这里不再有设备或授权器的类型。
 package remote
 
 import (
@@ -59,22 +62,3 @@ type Session interface {
 	// Close 关闭会话及其上的全部 Exec 与 Shell。
 	Close() error
 }
-
-// Device 是一台待连接的设备，用于设备授权检查。
-type Device struct {
-	AssetID string // 资产台账里的 ID，可空（#24 之前或临时目标）
-	Host    string
-	Port    int
-}
-
-// DeviceAuthorizer 判定某项目下的设备是否已被授权为可远程管理的目标（#26 设备白名单）。
-// 实现必须 fail-closed：拿不到结论时返回 (false, err)，调用方一律拒绝。
-type DeviceAuthorizer interface {
-	Authorized(ctx context.Context, projectID string, d Device) (bool, error)
-}
-
-// DenyAll 是 #26 落地之前的默认实现：一律拒绝，保证没有授权机制时不会放行任何远程连接。
-type DenyAll struct{}
-
-// Authorized 总是返回 false。
-func (DenyAll) Authorized(context.Context, string, Device) (bool, error) { return false, nil }

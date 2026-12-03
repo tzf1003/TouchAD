@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,7 +17,6 @@ import (
 	"unicode/utf16"
 
 	mwinrm "github.com/masterzen/winrm"
-	"github.com/tzf1003/touchad/internal/protocol/kerb"
 	"github.com/tzf1003/touchad/internal/redact"
 	"github.com/tzf1003/touchad/internal/secret"
 )
@@ -325,14 +325,19 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// writeKrb5Conf 写一份仅含 realm/KDC 的 krb5.conf 到 0600 临时文件（底层库只接受文件路径）；不含任何口令。
-// 内容与校验都来自 kerb.Krb5Conf（校验在大写化之前，防止配置注入与 ı/ſ 之类字符变成 ASCII）。
-func writeKrb5Conf(realm string, kdcs []kerb.KDC) (string, error) {
-	conf, err := kerb.Krb5Conf(realm, kdcs)
+// writeKrb5Conf 把已由 kerb.KrbConf 生成并校验过的 krb5.conf 文本写到 0600 文件（底层库只接受文件路径）；不含任何口令。
+// 文件放在 $HOME/.cache/touchad/krb5 下而不是 os.TempDir：AGENTS.md 禁止把临时文件写进 /tmp（tmpfs）。调用方用完即删。
+// 校验在 kerb 层完成（大写化之前，防止配置注入与 ı/ſ 之类字符变成 ASCII）；这里只负责落盘。
+func writeKrb5Conf(conf string) (string, error) {
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("winrm: %w", err)
+		return "", fmt.Errorf("winrm: 无法定位 $HOME 以写 krb5.conf: %w", err)
 	}
-	f, err := os.CreateTemp("", "touchad-krb5-*.conf")
+	dir := filepath.Join(home, ".cache", "touchad", "krb5")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("winrm: create krb5 dir: %w", err)
+	}
+	f, err := os.CreateTemp(dir, "krb5-*.conf")
 	if err != nil {
 		return "", fmt.Errorf("winrm: write krb5.conf: %w", err)
 	}
