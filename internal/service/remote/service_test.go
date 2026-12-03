@@ -524,3 +524,34 @@ func TestLongExecIsNotRecycledByIdleSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 同一资产的不同端口、不同协议各自是独立会话（poolKey 含协议与端口）；撤销资产时全部关闭，撤销本身不触发后台重拨（plan §9.1）。
+func TestSameAssetSessionsByPortAndProtocolAreRevokedTogether(t *testing.T) {
+	e := setup(t, nil)
+	ctx := context.Background()
+	if _, err := e.svc.Connect(ctx, op, e.asset, testCredID, nil); err != nil { // WinRM 5985
+		t.Fatal(err)
+	}
+	e.devices[e.asset] = Device{ID: e.asset, Name: e.asset, Protocol: remote.ProtocolWinRM, Port: 5986, HTTPS: true, Auth: "ntlm"}
+	if _, err := e.svc.Connect(ctx, op, e.asset, testCredID, nil); err != nil { // WinRM 5986
+		t.Fatal(err)
+	}
+	e.devices[e.asset] = Device{ID: e.asset, Name: e.asset, Protocol: remote.ProtocolSSH, Port: 22}
+	if _, err := e.svc.Connect(ctx, op, e.asset, testCredID, nil); err != nil { // SSH 22
+		t.Fatal(err)
+	}
+	if e.d.calls != 3 || e.svc.CountByAssets(store.DefaultProjectID, []string{e.asset}) != 3 {
+		t.Fatalf("同一资产三个端口/协议应是三个会话：拨号 %d 次", e.d.calls)
+	}
+	if n := e.svc.RevokeAssets(store.DefaultProjectID, []string{e.asset}, "测试撤销"); n != 3 {
+		t.Fatalf("撤销应一次关闭该资产的 3 个会话：%d", n)
+	}
+	for i, s := range e.d.sess {
+		if !s.closed.Load() {
+			t.Fatalf("第 %d 个会话撤销后必须关闭", i)
+		}
+	}
+	if e.d.calls != 3 {
+		t.Fatalf("撤销不应触发后台重拨：拨号 %d 次", e.d.calls)
+	}
+}

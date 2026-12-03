@@ -89,3 +89,51 @@ func TestStalePreviewIsRejectedBeforeAnyDialog(t *testing.T) {
 	}
 	assertMaterializedMatchesLive(t, e)
 }
+
+// 手工设备的写入使设备由未授权变为已授权时，按 asset.authorize 走两级原生确认（plan §3 表、withGrantReconfirm）；
+// 写入后仍未授权的（IP 不在放行网段）只按 asset.write 过 Guard，不弹框。
+func TestManualWriteGrantingAuthorizationNeedsTwoLevelConfirm(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, true)
+	allow := ScopeChange{Op: OpRuleAdd, Kind: store.ScopeKindCIDR, Effect: store.ScopeAllow, Pattern: "10.9.0.0/16"}
+	if _, err := e.applyScope(allow, e.previewScope(t, allow).Digest); err != nil {
+		t.Fatal(err)
+	}
+
+	// 对照：IP 不在放行网段，新建后仍未授权，不弹框。
+	before := conf.calls
+	outside, err := e.svc.Create(ctx(), local, ManualInput{Hostname: "LAB-OUT", IP: "10.8.1.5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conf.calls != before || outside.Authorization != store.AuthUnauthorized {
+		t.Fatalf("网段外新建不应弹框且保持未授权: 弹框 %d 次, 授权=%s", conf.calls-before, outside.Authorization)
+	}
+
+	// 新建：IP 落入放行网段，设备变为已授权，两级确认各弹一次。
+	before = conf.calls
+	inside, err := e.svc.Create(ctx(), local, ManualInput{Hostname: "LAB-IN", IP: "10.9.1.5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := conf.calls - before; got != 2 {
+		t.Fatalf("新建放行设备应弹两级确认，实际 %d 次", got)
+	}
+	if inside.Authorization != store.AuthAuthorized {
+		t.Fatalf("IP 落入放行网段的新建设备应已授权，实际 %s", inside.Authorization)
+	}
+
+	// 编辑：网段外的设备改 IP 进入放行网段，同样两级确认。
+	before = conf.calls
+	edit := ManualInput{Hostname: outside.Hostname, IP: "10.9.2.7"}
+	if _, err := e.svc.Update(ctx(), local, outside.ID, edit); err != nil {
+		t.Fatal(err)
+	}
+	if got := conf.calls - before; got != 2 {
+		t.Fatalf("编辑使设备获得授权应弹两级确认，实际 %d 次", got)
+	}
+	if got := byHost(t, e, "LAB-OUT"); got.Authorization != store.AuthAuthorized {
+		t.Fatalf("编辑后 LAB-OUT 应已授权，实际 %s", got.Authorization)
+	}
+	assertMaterializedMatchesLive(t, e)
+}

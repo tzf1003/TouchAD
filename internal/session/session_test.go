@@ -277,3 +277,35 @@ func TestRecycleDuringDialDoesNotPoolStaleConn(t *testing.T) {
 		t.Fatalf("旧拨号结果应被关闭并重新拨号: conns=%d lease=%v", len(conns), r.l.Conn)
 	}
 }
+
+// 撤销是强制的：占用（Hold）不影响回收，占用中的连接照样关闭；之后的 release 不再影响新连接（plan §9.1 Hold + forced close）。
+func TestRecycleClosesHeldConnectionByForce(t *testing.T) {
+	m := newMgr(&recorder{}, nil)
+	ctx := context.Background()
+	var n int
+	dial := func(context.Context) (*fakeConn, error) { n++; return &fakeConn{id: n}, nil }
+	l, err := m.Get(ctx, "k", "fp", dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen, _ := m.Generation("k")
+	release, ok := m.Hold("k", gen)
+	if !ok {
+		t.Fatal("当前代际应能占用")
+	}
+	m.Recycle("k", "撤销授权")
+	if !l.Conn.closed.Load() {
+		t.Fatal("占用中的连接在撤销时必须被强制关闭")
+	}
+	if _, ok := m.Generation("k"); ok {
+		t.Fatal("撤销后条目应已丢弃")
+	}
+	release() // 旧占用的 release 不得影响之后重建的连接
+	l2, err := m.Get(ctx, "k", "fp", dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 || l2.Conn.closed.Load() {
+		t.Fatalf("撤销后应重新拨号一次，且新连接保持打开：拨号 %d 次", n)
+	}
+}
