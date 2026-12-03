@@ -113,7 +113,7 @@ func (g *Guard) AuthorizeDial(ctx context.Context, gr *Grant) ([]dialaddr.Addr, 
 
 // KDCRealm 是一个 Kerberos realm 及其 KDC（T17：范围 = 资产所在域 ∪ 凭据 realm 所在域）。
 // Home 标记资产所在域（第一项）；DNSName 是该域的 DNS 名，只用于生成 [domain_realm]（资产 SPN 映射到资产域 realm）。
-// KDCs 只来自域配置，不做 SRV 发现（远程路径不做 DNS 发现，plan §2.5）。
+// KDCs 来自域配置；域里没有配置 KDC 时由 Guard 经 SRV 发现（_kerberos._tcp.<realm>，plan §2.5 / §3.3）。
 type KDCRealm struct {
 	Realm   string
 	DNSName string
@@ -162,17 +162,15 @@ func (g *Guard) AuthorizeKDC(ctx context.Context, gr *Grant, credentialRealm str
 			}
 		}
 		if len(match) != 1 || !gate[match[0].ID] {
-			return nil, gr.denyDial(ctx, CodeDialNotPermitted, "凭据 realm "+credentialRealm+" 没有已打开范围的域")
+			return nil, gr.denyDial(ctx, CodeOutOfScope, "凭据 realm "+credentialRealm+" 没有已打开范围的域")
 		}
 		list = append(list, match[0])
 	}
 	r := g.getResolver()
 	out := make([]KDCRealm, 0, len(list))
 	for i, d := range list {
-		kr := KDCRealm{Realm: d.Realm, DNSName: d.DNSName, Home: i == 0}
-		if len(d.KDCs) > 0 {
-			kr.KDCs = resolveKDCs(ctx, r, d.Realm, d.KDCs)
-		}
+		// 没配置 KDC 时 resolveKDCs 经 SRV 发现（_kerberos._tcp.<realm>）；配置了则逐个解析。
+		kr := KDCRealm{Realm: d.Realm, DNSName: d.DNSName, Home: i == 0, KDCs: resolveKDCs(ctx, r, d.Realm, d.KDCs)}
 		out = append(out, kr)
 	}
 	return out, nil
