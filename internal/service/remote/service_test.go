@@ -449,6 +449,38 @@ func TestRevokeAssetsClosesSessions(t *testing.T) {
 	}
 }
 
+// 按协议撤销只断开该协议的会话：同一资产的 WinRM 会话不受 SSH 主机密钥变更影响；撤销本身不触发后台重拨（§9.1）。
+func TestRevokeAssetsProtocolSparesOtherProtocols(t *testing.T) {
+	e := setup(t, nil)
+	ctx := context.Background()
+	dials := 0
+	dial := func(context.Context) (remote.Session, error) { dials++; return &fakeSession{}, nil }
+	kSSH := Key{ProjectID: store.DefaultProjectID, AssetID: "d1", Protocol: remote.ProtocolSSH, Port: 22, CredentialID: "c1"}
+	kWin := Key{ProjectID: store.DefaultProjectID, AssetID: "d1", Protocol: remote.ProtocolWinRM, Port: 5985, CredentialID: "c1"}
+	lS, relS, _, err := e.svc.Acquire(ctx, kSSH, "", "h", nil, dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relS()
+	lW, relW, _, err := e.svc.Acquire(ctx, kWin, "", "h", nil, dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relW()
+	if n := e.svc.RevokeAssetsProtocol(store.DefaultProjectID, []string{"d1"}, remote.ProtocolSSH, "主机密钥已变更"); n != 1 {
+		t.Fatalf("应只断开该资产的 SSH 会话：%d", n)
+	}
+	if !lS.Conn.(*fakeSession).closed.Load() {
+		t.Fatal("SSH 会话必须断开")
+	}
+	if lW.Conn.(*fakeSession).closed.Load() {
+		t.Fatal("WinRM 会话不得受 SSH 撤销影响")
+	}
+	if dials != 2 {
+		t.Fatalf("撤销不得触发后台重拨：dials=%d", dials)
+	}
+}
+
 func TestSweepOutOfScopeRecyclesSession(t *testing.T) {
 	e := setup(t, nil)
 	ctx := context.Background()

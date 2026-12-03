@@ -680,6 +680,72 @@ func TestHostPortBracketsIPv6(t *testing.T) {
 	}
 }
 
+// 池命中：第二次连接复用已建立的会话，不重新拨号，审计写明「复用已有会话」（§9.1）。
+func TestConnectReuseIsAuditedWithoutRedial(t *testing.T) {
+	e := setup(t, true)
+	ctx := context.Background()
+	s1, err := e.svc.Connect(ctx, op, in(e.asset))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s1.Close()
+	s2, err := e.svc.Connect(ctx, op, in(e.asset))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	if e.dials != 1 {
+		t.Fatalf("复用时不应再拨号：dials=%d", e.dials)
+	}
+	notes := 0
+	for _, r := range e.audits(t) {
+		if r.Action == access.ActRemoteSSHConnect && strings.Contains(string(r.Detail), "复用已有会话") {
+			notes++
+		}
+	}
+	if notes != 1 {
+		t.Fatalf("应只有第二次连接的审计记录「复用已有会话」：%d", notes)
+	}
+}
+
+// 忘记已固定的主机密钥时，以旧密钥建立的 SSH 会话随之断开：已知主机只有主机与端口，按拨号名找出会话所属资产（§3.4）。
+func TestForgetKnownHostClosesPooledSession(t *testing.T) {
+	e := setup(t, true)
+	ctx := context.Background()
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
+		t.Fatal(err)
+	}
+	hs, _ := e.svc.ListKnownHosts(ctx, "")
+	if len(hs) != 1 {
+		t.Fatalf("应留有一条已固定的主机密钥：%d", len(hs))
+	}
+	if err := e.svc.ForgetKnownHost(ctx, op, "", hs[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if !e.sess.closed {
+		t.Fatal("忘记主机密钥后，以旧密钥建立的 SSH 会话必须断开")
+	}
+}
+
+// 替换已固定的主机密钥后，以旧密钥建立的 SSH 会话必须断开，之后的连接重新拨号并校验新密钥。
+func TestReplaceHostKeyClosesPooledSession(t *testing.T) {
+	e := setup(t, true)
+	ctx := context.Background()
+	if _, err := e.svc.Connect(ctx, op, in(e.asset)); err != nil {
+		t.Fatal(err)
+	}
+	nk := newHostKey(t, "h", 22)
+	e.key = &nk
+	e.conf.reqs = nil
+	e.svc.guard.SetClock(nowPlus(10)) // 越过取消冷却
+	if _, err := e.svc.ReplaceHostKey(ctx, op, in(e.asset)); err != nil {
+		t.Fatal(err)
+	}
+	if !e.sess.closed {
+		t.Fatal("替换主机密钥后，以旧密钥建立的 SSH 会话必须断开")
+	}
+}
+
 // 带外核对提示按实际算法给出路径，不能写死 ed25519（服务器可能只有 rsa 或 ecdsa）。
 func TestOOBHintFollowsKeyType(t *testing.T) {
 	for typ, want := range map[string]string{
