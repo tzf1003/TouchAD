@@ -241,6 +241,8 @@ func TestLabHostKeyChangeBlockedThenExplicitReplace(t *testing.T) {
 
 	compose(t, "exec", "-T", "ssh-rotate-svc", "rotate-hostkey.sh")
 	prompts := len(e.conf.reqs)
+	// 池里仍存活的会话在拨号时已核对过旧密钥，复用时不重新握手；空闲回收之后的新建连接才会撞上密钥变更。
+	e.svc.pool.RecycleAll("测试：模拟空闲回收")
 
 	_, err = e.svc.Connect(ctx, op, e.in(rotatePort, e.pwID))
 	if codeOf(err) != sshx.CodeHostKeyChanged {
