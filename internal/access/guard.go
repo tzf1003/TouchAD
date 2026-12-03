@@ -357,6 +357,16 @@ func (g *Guard) Reject(ctx context.Context, req Request, code, reason string) er
 	return &DeniedError{Action: req.Action, Code: code, Reason: reason}
 }
 
+// Refuse 与 Reject 相同，但把调用方已有的错误 cause 原样返回（保留它的 errs 码与文案），用于「请求在 Check 之前就
+// 不成立，仍须留下拒绝记录」的场景。拒绝记录写不进审计时仍返回 cause，并附注审计缺口：调用方拿到的一定是错误。
+func (g *Guard) Refuse(ctx context.Context, req Request, code string, cause error) error {
+	var denied *DeniedError
+	if err := g.Reject(ctx, req, code, cause.Error()); errors.As(err, &denied) {
+		return cause
+	}
+	return fmt.Errorf("%w（另：拒绝记录写入审计失败）", cause)
+}
+
 // checkAllowingSelfApproval 仅用于「取消审批人约束」本身：要放松这条约束，只能由本人经原生确认框确认，
 // 否则一旦开启就再也关不掉。
 func (g *Guard) checkAllowingSelfApproval(ctx context.Context, req Request) (*Grant, error) {

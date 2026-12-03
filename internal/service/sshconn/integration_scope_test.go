@@ -119,7 +119,7 @@ func TestLabScopeAcceptance(t *testing.T) {
 		dialed := dialSpy(e)
 		target := listenCounting(t, "127.0.0.1:0")
 		outside := seedLabAsset(t, e.st, "outside.touchad.test", false)
-		_, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: outside, Port: target.port()}, CredentialID: e.pwID})
+		_, err := e.svc.Connect(ctx, op, ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: outside}, CredentialID: e.pwID})
 		if denyCode(err) != access.CodeOutOfScope {
 			t.Fatalf("未授权必须以 %s 拒绝：%v", access.CodeOutOfScope, err)
 		}
@@ -132,7 +132,8 @@ func TestLabScopeAcceptance(t *testing.T) {
 		}
 		// 对照：已授权的资产拨的是同一个端口，证明上面的零连接不是计数器失效造成的。
 		control := seedLabAsset(t, e.st, "control.touchad.test", true)
-		_, _ = e.svc.Connect(ctx, op, ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: control, Port: target.port()}, CredentialID: e.pwID})
+		setSSHPort(t, e.st, control, target.port())
+		_, _ = e.svc.Connect(ctx, op, ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: control}, CredentialID: e.pwID})
 		if target.accepted.Load() == 0 {
 			t.Fatal("对照连接没有到达监听器，计数失效")
 		}
@@ -147,7 +148,7 @@ func TestLabScopeAcceptance(t *testing.T) {
 			defer mu.Unlock()
 			statuses = append(statuses, st)
 		})
-		s, err := e.svc.Connect(ctx, op, e.in(labPort, e.pwID))
+		s, err := e.svc.Connect(ctx, op, e.in(e.pwID))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -197,7 +198,8 @@ func TestLabScopeAcceptance(t *testing.T) {
 		e := labSetup(t, labPort)
 		dialed := dialSpy(e)
 		cidr := seedLabAsset(t, e.st, "cidr.touchad.test", false)
-		in := ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: cidr, Port: labPort}, CredentialID: e.pwID}
+		setSSHPort(t, e.st, cidr, labPort)
+		in := ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: cidr}, CredentialID: e.pwID}
 		createScope(t, e.st, store.HostScope{Kind: store.ScopeKindCIDR, Effect: store.ScopeAllow, Pattern: "127.0.0.0/8"})
 		s, err := e.svc.Connect(ctx, op, in)
 		if err != nil {
@@ -223,7 +225,8 @@ func TestLabScopeAcceptance(t *testing.T) {
 		dialed := dialSpy(e)
 		decoy := listenCounting(t, net.JoinHostPort("127.0.0.2", strconv.Itoa(labPort)))
 		probe := seedLabAsset(t, e.st, "probe.touchad.test", true)
-		in := ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: probe, Port: labPort}, CredentialID: e.pwID}
+		setSSHPort(t, e.st, probe, labPort)
+		in := ConnectInput{Target: Target{ProjectID: store.DefaultProjectID, AssetID: probe}, CredentialID: e.pwID}
 
 		e.svc.guard.SetResolver(&countingResolver{addrs: []string{"127.0.0.2"}})
 		if _, err := e.svc.Connect(ctx, op, in); denyCode(err) != access.CodeOutOfScope {

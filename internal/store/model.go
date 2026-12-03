@@ -290,6 +290,33 @@ type KnownHostRepo interface {
 	Delete(ctx context.Context, projectID, id, expectFingerprint string) error
 }
 
+// DeviceConn 是资产的远程管理连接配置（0007_device_conns.sql，#26 PR-A3）。
+// 不含主机地址、realm 或 KDC：拨号地址只来自台账（经 Guard.AuthorizeDial），realm/KDC 只来自域。
+// 证书钉扎不在此处引用：钉扎按主机存于域（ARCHITECTURE.md §6.1），由域服务的 PinsFor(host) 取得。
+type DeviceConn struct {
+	ProjectID           string
+	AssetID             string
+	Protocol            string // ssh | winrm
+	Port                int    // 0 取协议默认端口
+	WinRMHTTPS          bool   // 仅 winrm
+	WinRMAuth           string // ntlm | kerberos | basic（仅 winrm；basic 只允许 HTTPS）
+	SkipVerify          bool   // 仅 winrm HTTPS；有钉扎时不生效
+	CAPEM               string // 额外信任的 CA（公开证书，PEM）
+	DefaultCredentialID string // 可空：未指定凭据时使用
+	UpdatedBy           string
+	UpdatedAt           time.Time
+}
+
+// DeviceConnRepo 管理设备连接配置；按项目与资产隔离。写入只触及本表，不动资产的任何列。
+type DeviceConnRepo interface {
+	// Get 不存在返回 ErrNotFound。
+	Get(ctx context.Context, projectID, assetID string) (DeviceConn, error)
+	// Put 新建或整行覆盖（每台资产至多一条）。
+	Put(ctx context.Context, c DeviceConn) error
+	// Delete 不存在返回 ErrNotFound。
+	Delete(ctx context.Context, projectID, assetID string) error
+}
+
 // AuditRepo 只追加。哈希链由 internal/audit 计算，仓储只负责在一个事务里
 // 读取链尾、写入新行（AppendChained），防止并发写出分叉的链。
 type AuditRepo interface {
@@ -312,6 +339,7 @@ type Store interface {
 	Assets() AssetRepo
 	KnownHosts() KnownHostRepo
 	Scopes() ScopeRepo
+	DeviceConns() DeviceConnRepo
 
 	// InTx 在事务内运行 fn；fn 里只能使用传入的 Store。fn 返回错误则回滚。
 	InTx(ctx context.Context, fn func(tx Store) error) error

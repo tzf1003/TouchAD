@@ -26,7 +26,7 @@ var _ remote.Session = (*guarded)(nil)
 
 // request 每次操作都以资产为目标重走 Guard：会话建立之后，授权清单仍须允许这台资产。
 func (g *guarded) request(action, summary string, extra map[string]any) access.Request {
-	d := map[string]any{"host": g.host, "port": g.target.Port}
+	d := map[string]any{"host": g.host, "port": g.target.port}
 	for k, v := range extra {
 		d[k] = v
 	}

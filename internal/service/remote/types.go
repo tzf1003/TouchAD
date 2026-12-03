@@ -20,9 +20,10 @@ import (
 
 // 错误码（服务层自己产生的；协议层的错误码见各协议包，如 winrm.*）。
 const (
-	CodeDeviceNotFound = "remote.device_not_found"
-	CodeUnsupported    = "remote.unsupported_protocol"
-	CodeInvalidRequest = "remote.invalid_request"
+	CodeDeviceNotFound     = "remote.device_not_found"
+	CodeUnsupported        = "remote.unsupported_protocol"
+	CodeInvalidRequest     = "remote.invalid_request"
+	CodeCredentialRequired = "remote.credential_required"
 )
 
 // Device 是被管设备的连接参数（协议与认证方式）。ID 即资产 ID。地址、域与 KDC 不在这里：
@@ -38,6 +39,8 @@ type Device struct {
 	CAPEM     string // 可选：额外信任的 CA（PEM）
 	// SkipVerify 跳过 HTTPS 证书校验。有 pin 时不生效（只认 pin，§6.1）；无 pin 时要求高风险原生确认。
 	SkipVerify bool
+	// DefaultCredentialID 是设备保存的默认凭据；请求没有指定凭据时使用，空表示没有默认凭据。
+	DefaultCredentialID string
 }
 
 // Devices 提供资产的远程连接参数（由资产服务适配，#24/#26）。

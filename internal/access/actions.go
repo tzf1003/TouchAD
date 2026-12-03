@@ -132,6 +132,14 @@ const (
 	ActAssetDeauthorize = "asset.deauthorize" // 收紧：撤销授权、新增排除规则、删除允许规则、关闭域闸门
 )
 
+// 设备远程连接配置（#26 PR-A3）：按资产保存协议、端口、WinRM 传输与证书校验选项、默认凭据。只改本机数据库，
+// 不改目标环境，但保存/删除是写操作，只读模式下拒绝（不豁免全局只读）。读取不写审计；拒绝与放行都写审计。
+const (
+	ActDeviceConnRead   = "device.conn_read"
+	ActDeviceConnWrite  = "device.conn_write"
+	ActDeviceConnDelete = "device.conn_delete"
+)
+
 // TargetAsset 是远程动作与授权管理共用的 TargetType：TargetID 是资产 ID（设备 ID 即资产 ID）。
 const TargetAsset = "asset"
 
@@ -222,6 +230,10 @@ func DefaultActions() map[string]ActionSpec {
 		// 授权清单：放宽受只读约束且高风险（两级原生确认）；收紧豁免只读、低风险（页面内确认）。
 		ActAssetAuthorize:   {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActAssetDeauthorize: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		// 设备远程连接配置：保存里「跳过证书校验」由服务层按内容提为高风险（原生确认）。
+		ActDeviceConnRead:   {MinRisk: RiskLow},
+		ActDeviceConnWrite:  {Write: true, MinRisk: RiskLow, AuditAllowed: true},
+		ActDeviceConnDelete: {Write: true, MinRisk: RiskLow, AuditAllowed: true},
 		// 目录写：写类 + 改变目标；风险由调用方按内容升级。
 		ActDirectoryAdd:    {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDirectoryModify: {Write: true, Target: true, MinRisk: RiskLow, AuditAllowed: true},

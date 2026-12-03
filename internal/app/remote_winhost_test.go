@@ -4,7 +4,7 @@ package app
 
 // CI windows-latest 本机靶机上的服务层端到端测试（plan §9.4）：范围判定 → 真实 WinRM 拨号 → 授权后 hostname 有输出 → 撤销后会话被关闭。
 // 环境由 deploy/windows-ci/setup-winhost.ps1 准备（TOUCHAD_WINHOST=1、账号、证书 PEM 文件路径）。
-// 设备档案与凭据是测试内的假实现：设备连接配置的正式存储尚未接入，见 PR 说明。台账、Guard、服务与 WinRM 拨号都是真实的。
+// 台账、设备连接配置（asset.DeviceSource 读取 device_conns）、Guard、服务与 WinRM 拨号都是真实的；凭据仍是测试内的假实现，口令来自环境变量，不经凭据库。
 
 import (
 	"bytes"
@@ -21,10 +21,13 @@ import (
 	"time"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/access/accesstest"
 	"github.com/tzf1003/touchad/internal/audit"
 	"github.com/tzf1003/touchad/internal/remote"
 	"github.com/tzf1003/touchad/internal/secret"
+	"github.com/tzf1003/touchad/internal/service/asset"
 	"github.com/tzf1003/touchad/internal/service/credential"
+	"github.com/tzf1003/touchad/internal/service/deviceconn"
 	remotesvc "github.com/tzf1003/touchad/internal/service/remote"
 	"github.com/tzf1003/touchad/internal/session"
 	"github.com/tzf1003/touchad/internal/store"
@@ -69,16 +72,6 @@ func (c winhostCreds) Resolve(ctx context.Context, id string) (credential.Resolv
 		return credential.Resolved{}, err
 	}
 	return credential.Resolved{Info: info, Secret: secret.FromString(c.pass)}, nil
-}
-
-// winhostDevices 是测试内的设备档案。
-type winhostDevices map[string]remotesvc.Device
-
-func (d winhostDevices) Device(_ context.Context, id string) (remotesvc.Device, error) {
-	if v, ok := d[id]; ok {
-		return v, nil
-	}
-	return remotesvc.Device{}, errors.New("设备不存在")
 }
 
 // winhostResolver 把任何名字解析到本机回环：靶机就是本机。
@@ -170,23 +163,33 @@ func runWinHostScope(t *testing.T, cfg winhostCfg, port int, https bool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	accesstest.EnableWrites(t, st)
 	g := access.NewGuard(st, audit.New(st.Audit()), nil, nil)
 	g.SetResolver(winhostResolver{})
 	g.SetConfirmer(winhostConfirm{})
+	op := access.Local("tester")
 
 	counter := newCountListener(t)
 	outside, _ := seedWinHostAsset(t, st, "outside.touchad.test", "127.0.0.2", false)
 	inside, rule := seedWinHostAsset(t, st, "localhost", "127.0.0.1", true)
-	devs := winhostDevices{
-		outside: {ID: outside, Name: "outside", Protocol: remote.ProtocolWinRM, Port: counter.port(), HTTPS: https, Auth: "ntlm"},
-		inside:  {ID: inside, Name: "inside", Protocol: remote.ProtocolWinRM, Port: port, HTTPS: https, Auth: "ntlm", CAPEM: cfg.certPEM},
-	}
-	svc := remotesvc.New(g, remotesvc.Deps{Devices: devs, Credentials: winhostCreds{user: cfg.user, pass: cfg.pass}, Dialer: remoteDialer{}}, 0)
+	svc := remotesvc.New(g, remotesvc.Deps{Devices: asset.NewDeviceSource(st), Credentials: winhostCreds{user: cfg.user, pass: cfg.pass}, Dialer: remoteDialer{}}, 0)
 	var mu sync.Mutex
 	var statuses []remotesvc.Status
 	svc.SetNotify(func(s remotesvc.Status) { mu.Lock(); statuses = append(statuses, s); mu.Unlock() })
 	t.Cleanup(svc.Close)
-	op := access.Local("tester")
+
+	// 设备连接配置经正式的保存路径写入（Guard 判定 + 审计）。CA 只允许配在 HTTPS 上。
+	dc := deviceconn.New(st, g, svc)
+	var caPEM string
+	if https {
+		caPEM = cfg.certPEM
+	}
+	if _, err := dc.Save(ctx, op, outside, deviceconn.Input{Protocol: string(remote.ProtocolWinRM), Port: counter.port(), WinRMHTTPS: https, WinRMAuth: "ntlm"}); err != nil {
+		t.Fatalf("保存未授权设备的连接配置：%v", err)
+	}
+	if _, err := dc.Save(ctx, op, inside, deviceconn.Input{Protocol: string(remote.ProtocolWinRM), Port: port, WinRMHTTPS: https, WinRMAuth: "ntlm", CAPEM: caPEM}); err != nil {
+		t.Fatalf("保存已授权设备的连接配置：%v", err)
+	}
 
 	// 1. 未授权：范围判定拒绝，计数监听器收不到任何连接。
 	if _, err := svc.Connect(ctx, op, outside, winhostCredID, nil); winhostDenyCode(err) != access.CodeOutOfScope {

@@ -57,12 +57,15 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 	fg, err := s.guard.Check(ctx, access.Request{Actor: actor, Action: access.ActRemoteSSHConnect, ProjectID: t.ProjectID,
 		TargetType: access.TargetAsset, TargetID: t.AssetID,
 		Summary: "读取 SSH 主机密钥指纹", SummaryEN: "Read the SSH host key fingerprint",
-		Detail: map[string]any{"port": t.Port, "purpose": "hostkey_replace"}})
+		Detail: map[string]any{"purpose": "hostkey_replace"}})
 	if err != nil {
 		return KnownHostInfo{}, err
 	}
+	if t, _, err = s.sshTarget(ctx, t); err != nil {
+		return KnownHostInfo{}, fg.Finish(ctx, err, nil)
+	}
 	host := normHost(fg.DialHost())
-	old, err := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.Port)
+	old, err := s.st.KnownHosts().Get(ctx, t.ProjectID, host, t.port)
 	if errors.Is(err, store.ErrNotFound) {
 		return KnownHostInfo{}, fg.Finish(ctx, errs.New(CodeNoSuchKnownHost, "该主机还没有固定的主机密钥；直接连接即可（首次连接会要求确认）"), nil)
 	}
@@ -75,11 +78,11 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 	}
 	var cur sshx.HostKey
 	ferr := eachAddr(addrs, func(a dialaddr.Addr) error {
-		k, err := s.fetch(ctx, sshx.Endpoint{Host: host, Addr: a, Port: t.Port})
+		k, err := s.fetch(ctx, sshx.Endpoint{Host: host, Addr: a, Port: t.port})
 		cur = k
 		return err
 	})
-	if e := fg.Finish(ctx, ferr, map[string]any{"host": host, "port": t.Port, "fingerprint": cur.Fingerprint}); ferr != nil {
+	if e := fg.Finish(ctx, ferr, map[string]any{"host": host, "port": t.port, "fingerprint": cur.Fingerprint}); ferr != nil {
 		return KnownHostInfo{}, ferr
 	} else if e != nil {
 		return KnownHostInfo{}, e
@@ -89,7 +92,7 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 	}
 
 	oobZH, oobEN := oobHint(cur.Type)
-	at := hostPort(host, t.Port)
+	at := hostPort(host, t.port)
 	gr, err := s.guard.Check(ctx, access.Request{
 		Actor: actor, Action: access.ActRemoteSSHHostKeyReplace, ProjectID: t.ProjectID, Risk: access.RiskHigh,
 		TargetType: "ssh", TargetID: old.ID, TargetHost: host,
@@ -107,7 +110,7 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 		},
 		Targets: []string{at, "已固定 / pinned: " + old.Fingerprint + " (" + old.KeyType + ")", "服务器现出示 / presented: " + cur.Fingerprint + " (" + cur.Type + ")"},
 		Digest:  cur.Fingerprint,
-		Detail:  map[string]any{"host": host, "port": t.Port, "old_fingerprint": old.Fingerprint, "new_fingerprint": cur.Fingerprint},
+		Detail:  map[string]any{"host": host, "port": t.port, "old_fingerprint": old.Fingerprint, "new_fingerprint": cur.Fingerprint},
 	})
 	if err != nil {
 		return KnownHostInfo{}, err
@@ -121,10 +124,10 @@ func (s *Service) ReplaceHostKey(ctx context.Context, actor access.Actor, in Con
 	if rerr == nil {
 		// 主机密钥已换：以旧密钥建立的 SSH 会话不再可信，先断开。已知主机按主机与端口固定，同一主机上的其他资产
 		// 也用这把旧密钥连着，所以一并断开（收紧动作，审计失败也不跳过）。
-		assets := append(s.pool.DialedAssets(t.ProjectID, remote.ProtocolSSH, t.Port, host), t.AssetID)
+		assets := append(s.pool.DialedAssets(t.ProjectID, remote.ProtocolSSH, t.port, host), t.AssetID)
 		s.pool.RevokeAssetsProtocol(t.ProjectID, assets, remote.ProtocolSSH, "主机密钥已变更")
 	}
-	if e := gr.Finish(ctx, rerr, map[string]any{"host": host, "port": t.Port, "old_fingerprint": old.Fingerprint, "new_fingerprint": cur.Fingerprint}); rerr != nil {
+	if e := gr.Finish(ctx, rerr, map[string]any{"host": host, "port": t.port, "old_fingerprint": old.Fingerprint, "new_fingerprint": cur.Fingerprint}); rerr != nil {
 		return KnownHostInfo{}, rerr
 	} else if e != nil {
 		return KnownHostInfo{}, e

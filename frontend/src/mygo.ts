@@ -272,6 +272,31 @@ export interface CredentialUpdateDTO {
   passphrase: string | null;
 }
 
+/**
+ * DeviceConnDTO 是资产的远程连接配置（#26 PR-A3）。
+ *
+ * 刻意不含主机地址、realm 或 KDC：拨号地址只来自资产台账并经 Guard.AuthorizeDial 判定，realm 与 KDC 由凭据和 krb5 配置决定（ARCHITECTURE.md §10.2）。
+ * 没有任何口令或密钥字段；CAPEM 是公开证书，可以回显。
+ */
+export interface DeviceConnDTO {
+  assetId: string;
+  /** 只在读取时有意义；保存时忽略 */
+  configured: boolean;
+  /** ssh | winrm */
+  protocol: string;
+  /** 0 取协议默认端口 */
+  port: number;
+  /** 仅 winrm */
+  https: boolean;
+  /** 仅 winrm：ntlm | kerberos | basic */
+  winrmAuth: string;
+  /** 仅 winrm HTTPS；需要高风险原生确认 */
+  skipVerify: boolean;
+  caPem: string;
+  defaultCredentialId: string;
+  updatedAt?: string;
+}
+
 /** DirAddDTO 新建条目。 */
 export interface DirAddDTO {
   domainId: string;
@@ -1645,6 +1670,19 @@ export const RemoteService = {
   disconnect: bind<[string, string], number>("RemoteService.Disconnect", (assetID: string, credentialID: string) => [assetID, credentialID]),
   /** Sessions 返回当前已知的远程会话（不含空闲/已回收的）。 */
   sessions: bind<[], RemoteStatusDTO[]>("RemoteService.Sessions", () => []),
+} as const;
+
+/** DeviceConnService 管理资产的远程连接配置。写操作经 access.Guard 并写审计；只读模式下保存与删除被拒绝。 */
+export const DeviceConnService = {
+  /** Delete 删除资产的远程连接配置，并断开该资产上的远程会话。未配置时返回 remote.not_configured。 */
+  delete: bind<[string], void>("DeviceConnService.Delete", (assetID: string) => [assetID]),
+  /** Get 读取资产的远程连接配置。未配置不是错误：返回 Configured 为 false 的空配置。 */
+  get: bind<[string], DeviceConnDTO>("DeviceConnService.Get", (assetID: string) => [assetID]),
+  /**
+   * Save 整行保存资产的远程连接配置。跳过证书校验时由 Go 侧 access.Confirmer 弹出原生高风险确认；
+   * 页面不回传确认凭证，也没有任何确认参数（AGENTS.md「高风险确认不经过页面」）。
+   */
+  save: bind<[DeviceConnDTO], DeviceConnDTO>("DeviceConnService.Save", (in_: DeviceConnDTO) => [in_]),
 } as const;
 
 // ---- Events ----
