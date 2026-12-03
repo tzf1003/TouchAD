@@ -43,6 +43,21 @@ func (s *Service) req(actor access.Actor, action, summary, summaryEN, id, domain
 		Summary: summary, SummaryEN: summaryEN, Detail: detail}
 }
 
+// withGrantReconfirm 给会放宽授权的写入补上第二级原生确认（plan §3.4：手工新建/编辑、CSV 导入使设备由未授权变为已授权时，
+// 按 asset.authorize 两级确认，与范围变更的预览确认一致）。其它动作原样返回。
+func withGrantReconfirm(req access.Request) access.Request {
+	if req.Action != access.ActAssetAuthorize {
+		return req
+	}
+	req.Reconfirm = &access.Reconfirm{
+		Summary:   "再次确认：" + req.Summary,
+		SummaryEN: "Confirm again: " + req.SummaryEN,
+		Risks:     []string{"这次写入会让设备获得授权，之后可对其执行远程操作。"},
+		RisksEN:   []string{"This write grants authorization; remote operations can then run on the device."},
+	}
+	return req
+}
+
 func (s *Service) readCheck(ctx context.Context, actor access.Actor, summary, summaryEN string) error {
 	_, err := s.guard.Check(ctx, s.req(actor, access.ActAssetRead, summary, summaryEN, "", "", nil))
 	return err
@@ -297,7 +312,7 @@ func (s *Service) Create(ctx context.Context, actor access.Actor, in ManualInput
 		return Asset{}, err
 	}
 	grants := grantsOnWrite(snap, nil, a)
-	gr, err := s.guard.Check(ctx, s.req(actor, writeAction(grants), "手工录入设备："+in.Hostname, "Add device: "+in.Hostname, a.ID, "", map[string]any{"op": "create", "hostname": in.Hostname}))
+	gr, err := s.guard.Check(ctx, withGrantReconfirm(s.req(actor, writeAction(grants), "手工录入设备："+in.Hostname, "Add device: "+in.Hostname, a.ID, "", map[string]any{"op": "create", "hostname": in.Hostname})))
 	if err != nil {
 		return Asset{}, err
 	}
@@ -334,7 +349,7 @@ func writeAction(grants bool) string {
 // guarded 先过 Guard（审计「判定」），再执行 run，最后记「结果」。
 // 先授权再读取：被拒绝或只读时不触碰台账数据；run 失败、资产不存在、无变化都会留下操作者的审计记录。
 func (s *Service) guarded(ctx context.Context, actor access.Actor, id, summary, summaryEN, action string, detail map[string]any, run func() (map[string]any, error)) error {
-	gr, err := s.guard.Check(ctx, s.req(actor, action, summary, summaryEN, id, "", detail))
+	gr, err := s.guard.Check(ctx, withGrantReconfirm(s.req(actor, action, summary, summaryEN, id, "", detail)))
 	if err != nil {
 		return err
 	}

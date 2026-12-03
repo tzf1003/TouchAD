@@ -442,6 +442,10 @@ func (g *Guard) check(ctx context.Context, req Request, selfApprovalOK bool) (*G
 		if req.Actor.Kind() == "mcp" {
 			return deny("access.confirm_required", "高风险操作不能由 MCP 直接发起，请提交提案由操作员审批")
 		}
+		if req.Actor == System {
+			// 后台作业没有操作员可以确认；系统自动发起的高风险动作一律拒绝，不弹框（plan §9.1 Guard）。
+			return deny("access.confirm_required", "高风险操作不能由后台作业发起，须由操作员确认")
+		}
 		if d, _ := g.DistinctApprover(ctx); d && !selfApprovalOK {
 			// 已要求审批人不同于发起人，但 Phase 1 只有本机单操作者，没有第二个审批通道（Phase 5/6）。fail closed。
 			return deny("access.approver_required", "已配置「审批人须不同于发起人」，当前没有可用的审批通道；单人使用请在设置里关闭该约束")

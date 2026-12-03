@@ -543,7 +543,7 @@ func (s *Service) Import(ctx context.Context, actor access.Actor, data []byte, o
 	}
 	var ga *access.Grant
 	if len(sopts.grantOK) > 0 {
-		ga, err = s.guard.Check(ctx, s.req(actor, access.ActAssetAuthorize, "导入时授权设备", "Authorize devices on import", "", "", map[string]any{"digest": digest, "count": len(sopts.grantOK)}))
+		ga, err = s.guard.Check(ctx, withGrantReconfirm(s.req(actor, access.ActAssetAuthorize, "导入时授权设备", "Authorize devices on import", "", "", map[string]any{"digest": digest, "count": len(sopts.grantOK)})))
 		if err != nil {
 			return ImportResult{}, gr.Finish(ctx, err, nil)
 		}
