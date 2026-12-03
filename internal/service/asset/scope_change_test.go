@@ -128,6 +128,29 @@ func TestScopeOUAllowAuthorizesGatedDevicesByDigest(t *testing.T) {
 	}
 }
 
+// T6：规则对同步来的设备自动生效，同步结果报告本轮因规则新获授权的台数；没有新设备时为 0。
+func TestSyncReportsDevicesGrantedByRule(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, true)
+	seedWorkstations(t, e)
+	e.openDomain(t)
+	rule := ouAllow(e, "OU=Workstations,DC=corp,DC=example")
+	if _, err := e.applyScope(rule, e.previewScope(t, rule).Digest); err != nil {
+		t.Fatalf("放行规则提交: %v", err)
+	}
+
+	e.dir.put(e.computer("WS03", "aaaaaaaa-0000-0000-0000-000000000013", "OU=Workstations,DC=corp,DC=example"))
+	if r := mustSync(t, e, false); r.AuthorizedByRule != 1 {
+		t.Fatalf("同步来一台命中规则的设备，AuthorizedByRule=%d，期望 1", r.AuthorizedByRule)
+	}
+	if a := byHost(t, e, "WS03"); a.Authorization != store.AuthAuthorized {
+		t.Fatalf("WS03 应因规则自动授权，实际 %q", a.Authorization)
+	}
+	if r := mustSync(t, e, false); r.AuthorizedByRule != 0 {
+		t.Fatalf("没有新设备时 AuthorizedByRule=%d，期望 0", r.AuthorizedByRule)
+	}
+}
+
 func TestScopeDigestRecheckInsideConfirmWritesNothing(t *testing.T) {
 	conf := &scopeConfirm{answer: true}
 	e := scopeEnv(t, conf, true)

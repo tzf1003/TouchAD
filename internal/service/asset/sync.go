@@ -224,10 +224,12 @@ func (s *Service) Sync(ctx context.Context, actor access.Actor, domainID string,
 		return SyncResult{}, err
 	}
 	res, err := s.doSync(ctx, actor, dom, domainName, opts, emit)
+	// 同步按行写目录字段与域归属，授权列在结束时统一重算一次（任何出口都算，失败也算：§7.1）。
+	res.AuthorizedByRule = s.recomputeAfterSync(ctx)
 	detail := map[string]any{}
 	if err == nil {
 		detail = map[string]any{"mode": res.Mode, "fetched": res.Fetched, "added": res.Added, "adopted": res.Adopted, "updated": res.Updated,
-			"markedDeleted": res.MarkedDeleted, "restored": res.Restored, "partial": res.Partial}
+			"markedDeleted": res.MarkedDeleted, "restored": res.Restored, "partial": res.Partial, "authorizedByRule": res.AuthorizedByRule}
 	}
 	if ferr := gr.Finish(ctx, err, detail); ferr != nil {
 		return SyncResult{}, ferr
@@ -237,8 +239,6 @@ func (s *Service) Sync(ctx context.Context, actor access.Actor, domainID string,
 
 func (s *Service) doSync(ctx context.Context, actor access.Actor, dom store.Domain, domainName string, opts SyncOptions, emit func(string, int, int)) (SyncResult, error) {
 	domainID := dom.ID
-	// 同步按行写目录字段与域归属，授权列在结束时统一重算一次（任何出口都算，失败也算：§7.1）。
-	defer s.recomputeAfterSync(ctx)
 	res := SyncResult{DomainID: domainID, StartedAt: ts(s.now())}
 	state, serr := s.st.Assets().GetSyncState(ctx, store.DefaultProjectID, domainID)
 	haveState := serr == nil

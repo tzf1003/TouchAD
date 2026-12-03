@@ -184,6 +184,9 @@ type SyncResult struct {
 	Warnings      []string `json:"warnings,omitempty"`
 	StartedAt     string   `json:"startedAt"`
 	FinishedAt    string   `json:"finishedAt"`
+
+	// AuthorizedByRule 是本轮同步结束后重算时因范围规则新获授权的台数（T6：规则对同步来的设备自动生效）。
+	AuthorizedByRule int `json:"authorizedByRule"`
 }
 
 // SyncStatus 是某个域最近一次同步的摘要。

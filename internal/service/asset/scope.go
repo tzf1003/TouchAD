@@ -102,8 +102,8 @@ func (s *Service) notifyRevoked(ctx context.Context, ids []string) int {
 
 // recomputeAfterSync 在同步结束后（成功、失败或取消都执行）重算授权列（§7.1）。
 // 同步按行写入目录字段与域归属，逐行重算会退化成 O(N²)，所以同步只做一次全量重算。
-// 目录设备的授权在同步中静默生效（T6：规则对同步来的设备自动生效）。
-func (s *Service) recomputeAfterSync(ctx context.Context) {
+// 目录设备的授权在同步中静默生效（T6：规则对同步来的设备自动生效）；返回本次新获授权的台数，供同步结果与审计报告。
+func (s *Service) recomputeAfterSync(ctx context.Context) int {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), scopeTimeout)
 	defer cancel()
 	var ch access.Change
@@ -117,9 +117,10 @@ func (s *Service) recomputeAfterSync(ctx context.Context) {
 	})
 	if err != nil {
 		slog.Error("asset: 同步后重算授权失败，授权列可能滞后（Guard 实时判定，不受影响）", "err", err)
-		return
+		return 0
 	}
 	s.notifyRevoked(cctx, ch.Revoked)
+	return len(ch.Granted)
 }
 
 // deleteAssetRows 删除资产的显式行（kind=asset，每台至多一条）。allowOnly 为真时只删允许行。

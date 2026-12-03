@@ -98,6 +98,9 @@ type lab struct {
 	dir   *directory.Service
 	db    *sqlite.DB
 	rec   *audit.Recorder
+	dom   *domain.Service
+	in    domain.Input // 同一份域输入，删域后用来重新加入
+	rev   *recRevoker
 	domID string
 	ca    string
 }
@@ -113,6 +116,7 @@ func newLab(t *testing.T) *lab {
 	accesstest.EnableWrites(t, db)
 	rec := audit.New(db.Audit())
 	g := access.NewGuard(db, rec, nil, nil)
+	g.SetConfirmer(&scopeConfirm{answer: true}) // 范围写入的两级确认：靶场里自动同意
 	creds := credential.New(db, g, secret.NewVault(&labKS{}))
 	dom := domain.New(db, g, creds, ldapx.NetDialer{})
 	op := access.Local("lab")
@@ -122,15 +126,20 @@ func newLab(t *testing.T) *lab {
 		t.Fatal(err)
 	}
 	ca := labCA(t)
-	info, err := dom.Create(ctx, op, domain.Input{Name: "lab", Servers: []domain.Server{{Host: "dc1.lab.touchad.test", Addr: "127.0.0.1"}}, Port: 10636,
-		Transport: domain.TransportLDAPS, AuthType: domain.AuthSimple, CredentialID: cred.ID, TLSCAPEM: ca, ReadOnly: true})
+	// BaseDN 显式给出：域的 naming_contexts 只在域连接测试后才会记录，OU 规则的校验依赖它。
+	in := domain.Input{Name: "lab", BaseDN: labBase, Servers: []domain.Server{{Host: "dc1.lab.touchad.test", Addr: "127.0.0.1"}}, Port: 10636,
+		Transport: domain.TransportLDAPS, AuthType: domain.AuthSimple, CredentialID: cred.ID, TLSCAPEM: ca, ReadOnly: true}
+	info, err := dom.Create(ctx, op, in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := directory.New(g, dom, time.Minute)
 	t.Cleanup(dir.Close)
 	dom.OnChange(dir.Forget)
-	return &lab{svc: New(db, g, dir), dir: dir, db: db, rec: rec, domID: info.ID, ca: ca}
+	svc := New(db, g, dir)
+	rev := &recRevoker{}
+	svc.SetRevoker(rev)
+	return &lab{svc: svc, dir: dir, db: db, rec: rec, dom: dom, in: in, rev: rev, domID: info.ID, ca: ca}
 }
 
 // admin 打开一条管理员 LDAPS 连接，用来在靶场里直接增删改计算机对象（测试夹具；被测的是服务的读取与同步）。
