@@ -32,17 +32,17 @@
 - **变量名到工具类**：`--x` 对应 `bg-x`、`text-x`、`border-x`，映射在 `styles/theme.css` 的 `@theme inline`。名字不同的只有这几个：`--surface-sunken` 的类是 `sunken`，`--term-background` 的类是 `term`，`--elevation-*` 的类是 `shadow-xs`、`shadow-popover`、`shadow-dialog`，`--font-family-*` 的类是 `font-sans`、`font-mono`。
 - **前端多出来的令牌**：`--primary-hover`、`--destructive-hover`（按钮悬停底色）只在 `styles/tokens.css` 里，设计稿的 `design/mockups/assets/tokens.css` 与 DESIGN-SYSTEM.md 都没有（§4-A3）。
 - **只作底色的令牌**：`primary`、`destructive` 不能当文字或边框色，文字用 `link`、`danger`（`styles/tokens.css` 里这两个变量的注释）。
-- **没有映射成工具类的变量**：`--term-black`、`--term-white`、`--term-cursor`（终端落地时要么补映射，要么直接把变量值交给 xterm.js），以及 `--titlebar-height`、`--sidebar-width`、`--statusbar-height`、`--dialog-width`（用 Tailwind 的变量写法，如 `w-(--sidebar-width)`）。
+- **没有映射成工具类的变量**：`--term-black`、`--term-white`、`--term-cursor`（终端直接读这些变量交给 xterm.js，见 `lib/terminalSession.ts` 的 `THEME_TOKENS`，不补映射），以及 `--titlebar-height`、`--sidebar-width`、`--statusbar-height`、`--dialog-width`（用 Tailwind 的变量写法，如 `w-(--sidebar-width)`）。
 - **变体**：`dark:`、`mac:`、`win:`、`ro:`（只读模式）定义在 `styles/theme.css` 开头的 `@custom-variant`。
 - **自动检查只管颜色**：ESLint 的 `COLOR_RULES` 禁止写死颜色；`styles/tokens.test.ts` 检查对比度、映射是否都有定义、深色是否覆盖全部语义色。尺寸、间距、组件复用没有检查。
 - **间距刻度不是 4px**：根字号是 13px（`styles/theme.css` 的 `html` 规则），Tailwind 的间距基数是 `0.25rem` 且没有被覆盖，所以 1 个刻度是 3.25px。字号与圆角按 px 定义，不受影响。这是负责人确认的现状（#104），不改 `--spacing`，也不改根字号：新代码照常使用刻度，不要用任意值去「补」这个差；需要与刻度无关的结构尺寸时用 `styles/tokens.css` 的固定 px 令牌。
 
 ### 2.3 已定义、还没有人用
 
-`sunken`、`chart-*`、`term-*`、`shadow-popover`、`text-2xs`、`text-2xl`、`.selectable`，以及 `mac:`、`win:`、`ro:` 三个变体。`border-strong` 只用在全局滚动条上。它们多数在等终端、图表、表格这些功能落地；需要时直接用，不要另起一个名字。下面的命令没有输出，就说明仍然没人用：
+`sunken`、`chart-*`、`term-border`、`term-muted`、`term-selection`、`term-red` 到 `term-cyan` 这些颜色类（终端的 ANSI 色由 xterm 直接读变量，见 §2.2；`bg-term` 与 `text-term-foreground` 已在终端里使用）、`shadow-popover`、`text-2xs`、`text-2xl`、`.selectable`，以及 `mac:`、`win:`、`ro:` 三个变体。`border-strong` 只用在全局滚动条上。它们多数在等图表、表格这些功能落地；需要时直接用，不要另起一个名字。下面的命令没有输出，就说明仍然没人用：
 
 ```sh
-grep -rnE 'bg-sunken|-chart-[1-5]|(bg|text|border)-term|shadow-popover|text-2x[sl]|selectable|[" `](mac|win|ro):' \
+grep -rnE 'bg-sunken|-chart-[1-5]|(bg|text|border)-term-(border|muted|selection|red|green|yellow|blue|magenta|cyan)|shadow-popover|text-2x[sl]|selectable|[" `](mac|win|ro):' \
   frontend/src/pages frontend/src/components
 ```
 
@@ -71,6 +71,7 @@ grep -rnE 'bg-sunken|-chart-[1-5]|(bg|text|border)-term|shadow-popover|text-2x[s
 | `NoRuntime` | `components/NoRuntime.tsx` | 没有 Go 运行时时的整页错误态 | 只由 `AppShell` 使用 |
 | `PlaceholderPage` | `pages/PlaceholderPage.tsx` | 尚未实现的页面占位 | 路由先行、页面未做时 |
 | `VirtualList` | `components/VirtualList.tsx` | 固定行高的虚拟滚动列表 | 可能上千行的列表与树（LDAP 树、搜索结果） |
+| `TerminalView` | `components/TerminalView.tsx` | 远程终端的容器：固定高度 `h-80`、黑底（`bg-term`），把会话的 xterm 挂到自己的 `div` 上。卸载只摘下 DOM，不关闭远端会话；关闭由页面的会话注册表负责 | 显示一个远程终端标签时。不要直接 `new Terminal()`：OSC、链接与 WebGL 的约束都在 `lib/terminalSession.ts` 里 |
 | `StageList` | `components/StageList.tsx` | 分阶段结果列表（成功、失败、跳过） | 连接测试这类分步诊断 |
 | `DeleteButton` | `components/DeleteButton.tsx` | 删除按钮加页面内确认 | 删除本地配置项（域、凭据）。目录对象的删除走 `ActionDialog` |
 | `PinPanel`、`PinMismatchCard`、`PinFromDiagnostics` | `components/PinPanel.tsx` | 证书固定的查看、不匹配处理、从诊断结果固定 | 仅域连接相关页面 |
