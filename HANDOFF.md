@@ -1,6 +1,6 @@
 # HANDOFF：在飞状态快照
 
-> 快照时间：2026-12-03。本文只记录「此刻」的状态；合并后清理已完成项。历史以 issue、PR 与 git 记录为准。
+> 快照时间：2026-12-04。本文只记录「此刻」的状态；合并后清理已完成项。历史以 issue、PR 与 git 记录为准。
 
 ## 当前阶段
 
@@ -22,8 +22,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | `claude/phase2-range-data` | #22 的 PR | `deploy/samba-ad` 的 Phase 2 种子（`seed-phase2.sh`，仅 dc-strict：5000 对象大 OU、嵌套/成环组、1600 成员大组、9 台不同 OS 计算机、2 个 GPO、委派账号 `p2-helpdesk`/`p2-limited`、LAPS/BitLocker 带值机密数据与 `p2-secret-reader`）、`integration_phase2_test.go`（权限不足、委派范围、机密屏蔽与 RevealSecret、StartTLS 可改密/明文拒绝）、`docs/ipc.md` 错误码补全、README「目录管理使用说明」 | 草稿；已 rebase 到含 #78 的 master，README 补了 LDIF 使用说明（`docs/ipc.md` 的 LdifService 与错误码由 #78 已写，LDIF 沿用 `directory.write_*` 码，无新增）；评审增量修订（范围续取次数上限 `ErrRangeRounds`、断言收紧）已处理；Samba 实测推迟项见 PR 描述「未做」 |
 | `claude/phase3-asset-ledger` | #24 的 PR | `store` 的 `0004_assets.sql`（`assets`/`asset_tags`/`asset_favorites`/`asset_probes`/`asset_sync_state`）与仓储，`service/asset`（Guard + 两段式审计；LDAP 增量同步与消失标记；手工设备；标签/备注/收藏；CSV 导入预览 + 错误行报告 + digest 核对；CSV/JSON 导出与公式转义）、`ipc.AssetService`、`access` 新动作 `asset.read/write/sync/import/export` | 草稿；评审修订已做（DC 身份用 `invocationId`、水位取搜索前 `highestCommittedUSN`、CSV 转义覆盖空白/全角、Guard 先于读取、导出 keyset、孤儿资产认领；收尾复核连接代次与 DC 身份，不一致放弃本轮；认领核对域 SID）；Samba 集成测试覆盖增/改/移动/删与往返；**不含**授权状态 `SetAuthorized`（#26）、探测（#25）、Computers 页（#30）。迁移编号 0004 若与并行的 #25/#26 冲突，后合并者顺延编号 |
 | `claude/password-two-level` | #93 #94 的 PR（Closes #93、Closes #94） | **凡写口令类属性一律两级原生确认**：单账号 `ResetPassword`/`ChangePassword`、`CreateUser` 的初始口令、计算机账号口令都经 `Guard` 的 `Reconfirm`（第二级文案由 `accountPasswordReconfirm` 后端生成，中英双语，不含口令；第二级取消零写入；两级之间写模式到期/切只读则拒绝写入；审计 `confirm_levels=2`）；`msLAPS-Encrypted*` 导入默认拒绝（`directory.laps_encrypted_attribute`）；写模式到期的拒绝文案改为「写模式已到期…」，不再说「全局只读」；集成用例连续重置两次后断言最早口令 52e；ARCHITECTURE/UI-DESIGN §4.3/§6/ipc/README 统一表述 | 草稿；Samba 集成测试覆盖两级确认、第二级取消保持旧口令、连续两次重置/导入后最早口令 52e、`msLAPS-Encrypted*` 预览无效；**未跑 winlab**；`CreateUser` 带初始口令时新建、`unicodePwd`、最终 UAC 在同一次 Add 里写入，两级确认通过后才发出，任一级取消不留账号；写模式到期的拒绝码为 `access.write_expired`（原为 `access.read_only`，按错误码分支的调用方需同步） |
-| `claude/p3-device-conn` | #26 / #29 的 PR（Refs #26 / #29，不关闭） | 设备连接配置来源（PR-A3）：迁移 `0007_device_conns.sql`（按资产一行、列级写入，不覆写授权列，不含主机/地址/realm/KDC）；`service/deviceconn`（Get 只读；Save/Delete 经 Guard 并两段式审计；skip-verify 恒高风险原生确认；只读模式返回 `access.read_only`）；`asset.DeviceSource` 实现 `remote.Devices` 并在 `internal/app` 注入；`ipc.DeviceConnService`；SSH 按资产配置连靶场，未配置仍 fail closed；`Guard.Refuse` 让拒绝前的远程请求也写审计；`domain.PinsFor` 接入证书钉扎；补 #109 评审项（SetAuthorized 只读透传测试）；清理已合并的 #27、#26 A2 两行 | 草稿；界面留给 #30；winhost（WinRM）只在 CI 跑；winlab 未跑 |
-| `claude/p3-3-probe` | #25 的 PR（Closes #25） | 在线探测（P3-3）：`protocol/svcprobe`（经 `netprobe.ConnectAddr` 做 WinRM 无凭据 Identify 与 SSH banner 识别）、`service/asset` 探测链（只经 `AuthorizeDial`，结果追加到 `asset_probes`，LDAP 设备地址变化经 `SetObservedIP` 回填）、按项目定时调度（迁移 `0008_asset_probe_settings.sql`）、`ipc.AssetService.Probe/ProbeConfig/SetProbeConfig`；计划与取舍写在 PR 描述里 | 草稿，待 CI 与评审；界面留给台账/计算机页；SMB 445 与 RDP 3389 不在本 PR |
+| `claude/p3-7-terminal` | #29 的 PR（Refs #29，不关闭） | 交互终端、命令执行与系统信息（P3-7）：`ipc.RemoteOpsService`（OpenTerminal/TerminalWrite/TerminalResize/TerminalClose/Exec/SystemInfo）；`service/remoteops`（终端上限 16、会话 ID 长度上限 64；SSH 经 `sshconn`、WinRM 经 `remote` 分派）；WinRM 命令走 WinRS + `-EncodedCommand`（超 8000 字符拒绝）；远程管理页（xterm 6 + WebGL，忽略 OSC 52/0/2，OSC 8 只开 http(s)）；会话与历史只在内存里，无迁移 | 草稿，待 CI 与交叉评审；未做项（真实靶机 OSC 检查、winlab、界面截图）与 OSC 8 确认的取舍见 PR 描述 |
 
 
 ## Phase 1 遗留（未完成）
