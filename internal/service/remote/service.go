@@ -209,14 +209,27 @@ func (s *Service) device(ctx context.Context, assetID string) (Device, error) {
 	return d, nil
 }
 
-// refuse 在 Guard 检查之前就拒绝（设备未配置、没有可用凭据等）。这类请求还没进入 Check，原先不留审计；这里补一条拒绝记录（#26 PR-A3），
+// refuse 在 Guard 检查之前就拒绝（范围外、设备未配置、没有可用凭据等）。这类请求还没进入 Check，原先不留审计；这里补一条拒绝记录（#26 PR-A3），
 // 返回的仍是 cause 本身，保留它的错误码。
 func (s *Service) refuse(ctx context.Context, actor access.Actor, action, assetID string, cause error) error {
-	code := errs.Code(cause)
-	if code == "" {
-		code = CodeFailed
+	return s.guard.Refuse(context.WithoutCancel(ctx), access.Request{Actor: actor, Action: action, TargetType: access.TargetAsset, TargetID: assetID}, causeCode(cause), cause)
+}
+
+// causeCode 取错误的码：*errs.Error 与 access.DeniedError 都经 ErrorCode() 暴露码，按接口取（errs.Code 只认前者，会把范围拒绝记成 remote.failed）。
+func causeCode(err error) string {
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) && coded.ErrorCode() != "" {
+		return coded.ErrorCode()
 	}
-	return s.guard.Refuse(context.WithoutCancel(ctx), access.Request{Actor: actor, Action: action, TargetType: access.TargetAsset, TargetID: assetID}, code, cause)
+	return CodeFailed
+}
+
+// scopePrecheck 在读取设备配置之前复核授权范围（#110 评审项）：资产未授权时，即使它也未配置，也先报 access.out_of_scope 并写拒绝记录。
+func (s *Service) scopePrecheck(ctx context.Context, actor access.Actor, action, assetID string) error {
+	if err := s.guard.StillInScope(ctx, store.DefaultProjectID, assetID); err != nil {
+		return s.refuse(ctx, actor, action, assetID, err)
+	}
+	return nil
 }
 
 // withCredential 在请求没有指定凭据时使用设备保存的默认凭据；两者都没有时拒绝。
@@ -358,6 +371,9 @@ func connectRequest(actor access.Actor, d Device, credentialID, username string)
 // Connect 建立（或复用）到资产的会话，并经 report 上报阶段（dns/tcp/tls/auth/shell；复用已有会话时不上报）。
 // 先过 Guard（含范围检查）并写审计；拨号地址只经 Guard 给出的 Route 取得。
 func (s *Service) Connect(ctx context.Context, actor access.Actor, assetID, credentialID string, report diag.Reporter) (Info, error) {
+	if err := s.scopePrecheck(ctx, actor, access.ActRemoteConnect, assetID); err != nil {
+		return Info{}, err
+	}
 	d, err := s.device(ctx, assetID)
 	if err != nil {
 		return Info{}, s.refuse(ctx, actor, access.ActRemoteConnect, assetID, err)
@@ -400,15 +416,6 @@ func (c *countWriter) Write(p []byte) (int, error) {
 	return c.w.Write(p)
 }
 
-// oneLine 压成单行并截断（用于确认框与审计预览；先脱敏）。
-func oneLine(s string, max int) string {
-	s = strings.Join(strings.Fields(redact.String(s)), " ")
-	if r := []rune(s); len(r) > max {
-		return string(r[:max]) + "…"
-	}
-	return s
-}
-
 // execAction 是命令执行请求的 Guard 动作：只读查询走 remote.query，其余走 remote.exec。
 func execAction(readOnly bool) string {
 	if readOnly {
@@ -420,15 +427,15 @@ func execAction(readOnly bool) string {
 func execRequest(actor access.Actor, d Device, req ExecRequest, timeout time.Duration) access.Request {
 	sum := sha256.Sum256([]byte(req.Spec.Line))
 	digest := hex.EncodeToString(sum[:])
-	preview := oneLine(req.Spec.Line, 200)
+	preview := remote.Preview(req.Spec.Line, 200)
 	action := execAction(req.ReadOnly)
 	intent := req.Intent
 	if intent == "" {
-		intent = "在设备 " + d.Name + " 上执行：" + oneLine(req.Spec.Line, 80)
+		intent = "在设备 " + d.Name + " 上执行：" + remote.Preview(req.Spec.Line, 80)
 	}
 	intentEN := req.IntentEN
 	if intentEN == "" {
-		intentEN = "Run on device " + d.Name + ": " + oneLine(req.Spec.Line, 80)
+		intentEN = "Run on device " + d.Name + ": " + remote.Preview(req.Spec.Line, 80)
 	}
 	detail := map[string]any{"asset": d.Name, "protocol": d.Protocol, "credential_id": req.CredentialID, "powershell": req.Spec.PowerShell,
 		"command_len": len(req.Spec.Line), "command_sha256": digest, "timeout_ms": timeout.Milliseconds(), "read_only": req.ReadOnly}
@@ -436,8 +443,8 @@ func execRequest(actor access.Actor, d Device, req ExecRequest, timeout time.Dur
 	// （如 net user x Pa55），无法可靠识别，审计只记哈希、长度与程序名，完整命令只显示在原生确认框里给操作员本人看。
 	if req.ReadOnly {
 		detail["command_preview"] = preview
-	} else if f := strings.Fields(req.Spec.Line); len(f) > 0 {
-		detail["command_program"] = oneLine(f[0], 64)
+	} else {
+		detail["command_program"] = remote.Program(req.Spec.Line)
 	}
 	r := access.Request{Actor: actor, Action: action, ProjectID: projectOf(d), TargetType: access.TargetAsset, TargetID: d.ID,
 		Summary: intent, SummaryEN: intentEN, Digest: digest, Detail: detail}
@@ -465,6 +472,9 @@ func (s *Service) Exec(ctx context.Context, actor access.Actor, req ExecRequest,
 		timeout = maxExecTimeout
 	}
 	action := execAction(req.ReadOnly)
+	if err := s.scopePrecheck(ctx, actor, action, req.AssetID); err != nil {
+		return ExecResult{}, err
+	}
 	d, err := s.device(ctx, req.AssetID)
 	if err != nil {
 		return ExecResult{}, s.refuse(ctx, actor, action, req.AssetID, err)

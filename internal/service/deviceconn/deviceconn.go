@@ -42,6 +42,9 @@ const (
 	reasonDeleted = "连接配置已删除，已断开远程会话"
 )
 
+// errNoRevoker 表示服务没有注入会话撤销器。配置变更必须能断开旧会话，所以宁可拒绝改配置，也不静默跳过撤销。
+var errNoRevoker = errors.New("deviceconn: 未注入远程会话撤销器，拒绝修改连接配置")
+
 // skipVerifyRisk 是跳过证书校验的风险说明，与远程连接动作里的同一风险保持一致。
 const (
 	skipVerifyRisk   = "跳过证书校验并向未验证身份的主机发送已保存的凭据"
@@ -120,7 +123,7 @@ func (s *Service) Get(ctx context.Context, actor access.Actor, assetID string) (
 }
 
 // Save 保存资产的远程连接配置（整行覆盖，不碰资产的授权列）。
-// 内容不合法或资产/默认凭据不存在时，在 Guard.Check 之前拒绝，但仍写一条拒绝记录。
+// 只读模式先于参数校验判定（与 Delete 经 Guard.Check 的顺序对称）；内容不合法或资产/默认凭据不存在时，在 Guard.Check 之前拒绝，但仍写一条拒绝记录。
 // 通过校验后经 Guard：跳过证书校验是高风险动作，仍开启时每次保存都要原生确认。保存后断开该资产上的远程会话。
 func (s *Service) Save(ctx context.Context, actor access.Actor, assetID string, in Input) (store.DeviceConn, error) {
 	raw := rawConn(in)
@@ -128,6 +131,9 @@ func (s *Service) Save(ctx context.Context, actor access.Actor, assetID string, 
 		req := access.Request{Actor: actor, Action: access.ActDeviceConnWrite, TargetType: access.TargetAsset,
 			TargetID: assetID, Detail: configDetail(raw)}
 		return store.DeviceConn{}, s.guard.Refuse(context.WithoutCancel(ctx), req, codeOf(cause), cause)
+	}
+	if err := s.guard.WriteGate(ctx, access.ActDeviceConnWrite, ""); err != nil {
+		return refuse(err)
 	}
 	if assetID == "" {
 		return refuse(errs.New(errs.CodeInvalidArgument, "必须指定资产"))
@@ -165,6 +171,9 @@ func (s *Service) Save(ctx context.Context, actor access.Actor, assetID string, 
 	if err != nil {
 		return store.DeviceConn{}, err
 	}
+	if s.revoker == nil {
+		return store.DeviceConn{}, gr.Finish(ctx, errNoRevoker, configDetail(c))
+	}
 	if err := s.st.DeviceConns().Put(ctx, c); err != nil {
 		return store.DeviceConn{}, gr.Finish(ctx, err, configDetail(c))
 	}
@@ -186,6 +195,9 @@ func (s *Service) Delete(ctx context.Context, actor access.Actor, assetID string
 		Detail: map[string]any{"asset": assetID}})
 	if err != nil {
 		return err
+	}
+	if s.revoker == nil {
+		return gr.Finish(ctx, errNoRevoker, map[string]any{"asset": assetID})
 	}
 	if err := s.st.DeviceConns().Delete(ctx, store.DefaultProjectID, assetID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -311,9 +323,11 @@ func configDetail(c store.DeviceConn) map[string]any {
 	return d
 }
 
+// codeOf 取拒绝或校验错误的码。*errs.Error 与 access.DeniedError 都经 ErrorCode() 暴露码，这里统一按接口取（errs.Code 只认前者）。
 func codeOf(err error) string {
-	if c := errs.Code(err); c != "" {
-		return c
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) && coded.ErrorCode() != "" {
+		return coded.ErrorCode()
 	}
 	return CodeFailed
 }

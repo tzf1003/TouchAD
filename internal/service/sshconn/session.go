@@ -24,6 +24,14 @@ type guarded struct {
 
 var _ remote.Session = (*guarded)(nil)
 
+// SSH 命令与交互终端都在设备上以已保存的凭据执行、可能改变设备状态，因此和 WinRM 的非只读命令一样标为高风险，每次都要原生确认（#29）。
+const (
+	sshExecRisk    = "以所选凭据在远程设备上执行命令；命令可能改变设备状态，且无法撤销。"
+	sshExecRiskEN  = "Run a command on the remote device with the selected credential; it may change device state and cannot be undone."
+	sshShellRisk   = "以所选凭据在远程设备上打开交互终端；终端里输入的命令可能改变设备状态，且不进审计。"
+	sshShellRiskEN = "Open an interactive terminal on the remote device with the selected credential; commands typed there may change device state and are not recorded in the audit."
+)
+
 // request 每次操作都以资产为目标重走 Guard：会话建立之后，授权清单仍须允许这台资产。
 func (g *guarded) request(action, summary string, extra map[string]any) access.Request {
 	d := map[string]any{"host": g.host, "port": g.target.port}
@@ -34,15 +42,31 @@ func (g *guarded) request(action, summary string, extra map[string]any) access.R
 		TargetType: access.TargetAsset, TargetID: g.target.AssetID, Summary: summary, Detail: d}
 }
 
+// highRisk 把请求标为高风险并给出原生确认框的文案；目标是拨号名，操作员据此核对要确认的设备。
+func (g *guarded) highRisk(req access.Request, risk, riskEN string) access.Request {
+	req.Risk = access.RiskHigh
+	req.Risks = []string{risk}
+	req.RisksEN = []string{riskEN}
+	req.Targets = []string{g.host}
+	return req
+}
+
 func (g *guarded) Exec(ctx context.Context, cmd remote.Command, out remote.Streams) (remote.ExecResult, error) {
 	sum := sha256.Sum256([]byte(cmd.Line))
-	detail := map[string]any{"command_sha256": hex.EncodeToString(sum[:]), "command_len": len(cmd.Line)}
-	gr, err := g.svc.guard.Check(ctx, g.request(access.ActRemoteExec, "SSH 执行命令", detail))
+	digest := hex.EncodeToString(sum[:])
+	// 审计只记哈希、长度与程序名（参数里可能有口令）；完整预览只出现在原生确认框里给操作员本人看。
+	detail := map[string]any{"command_sha256": digest, "command_len": len(cmd.Line), "command_program": remote.Program(cmd.Line)}
+	preview := remote.Preview(cmd.Line, 200)
+	req := g.request(access.ActRemoteExec, "在 SSH 设备上执行命令："+remote.Preview(cmd.Line, 80), detail)
+	req.SummaryEN = "Run a command on SSH device: " + remote.Preview(cmd.Line, 80)
+	req.Digest = digest
+	req = g.highRisk(req, sshExecRisk+"命令摘要："+preview, sshExecRiskEN+" Command: "+preview)
+	gr, err := g.svc.guard.Check(ctx, req)
 	if err != nil {
 		return remote.ExecResult{}, err
 	}
 	res, err := g.inner.Exec(ctx, cmd, out)
-	fin := map[string]any{"command_sha256": detail["command_sha256"], "command_len": detail["command_len"], "exit_code": res.ExitCode}
+	fin := map[string]any{"command_sha256": digest, "command_len": len(cmd.Line), "command_program": detail["command_program"], "exit_code": res.ExitCode}
 	if res.Signal != "" {
 		fin["signal"] = res.Signal
 	}
@@ -53,7 +77,9 @@ func (g *guarded) Exec(ctx context.Context, cmd remote.Command, out remote.Strea
 }
 
 func (g *guarded) Shell(ctx context.Context, opts remote.ShellOptions) (remote.Shell, error) {
-	gr, err := g.svc.guard.Check(ctx, g.request(access.ActRemoteShell, "SSH 打开交互终端", map[string]any{"cols": opts.Cols, "rows": opts.Rows}))
+	req := g.highRisk(g.request(access.ActRemoteShell, "在 SSH 设备上打开交互终端", map[string]any{"cols": opts.Cols, "rows": opts.Rows}),
+		sshShellRisk, sshShellRiskEN)
+	gr, err := g.svc.guard.Check(ctx, req)
 	if err != nil {
 		return nil, err
 	}
