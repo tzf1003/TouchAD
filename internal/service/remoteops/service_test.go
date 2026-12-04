@@ -64,15 +64,18 @@ type fakeSSH struct {
 	connects int
 	last     sshconn.ConnectInput
 	shell    *fakeShell
+	shellErr error // 非空时 Shell 直接返回它（例如 remote.ErrShellUnsupported）
 	opts     remote.ShellOptions
 	exec     remote.ExecResult
 	execOut  string
+	sess     *fakeSession // 最近一次 Connect 返回的会话
 }
 
 func (f *fakeSSH) Connect(_ context.Context, _ access.Actor, in sshconn.ConnectInput) (remote.Session, error) {
 	f.connects++
 	f.last = in
-	return &fakeSession{ssh: f}, nil
+	f.sess = &fakeSession{ssh: f}
+	return f.sess, nil
 }
 
 type fakeSession struct {
@@ -89,6 +92,9 @@ func (s *fakeSession) Exec(_ context.Context, _ remote.Command, out remote.Strea
 
 func (s *fakeSession) Shell(_ context.Context, opts remote.ShellOptions) (remote.Shell, error) {
 	s.ssh.opts = opts
+	if s.ssh.shellErr != nil {
+		return nil, s.ssh.shellErr
+	}
 	return s.ssh.shell, nil
 }
 
@@ -364,6 +370,19 @@ func TestWinRMExecForwardsStreamsAndExitCode(t *testing.T) {
 	if !e.win.last.Spec.PowerShell {
 		t.Fatalf("the WinRM request did not run in PowerShell mode")
 	}
+}
+
+// 会话不提供交互终端（remote.ErrShellUnsupported）是能力缺失：给稳定的不支持码而不是连接失败；会话要关，终端不留在表里。
+func TestTerminalWithoutShellCapabilityIsUnsupportedAndSessionClosed(t *testing.T) {
+	e := setup(t)
+	e.ssh.shellErr = remote.ErrShellUnsupported
+
+	_, err := e.svc.OpenTerminal(context.Background(), actor, TerminalInput{SessionID: "t-cap", AssetID: e.sshDev, Cols: 80, Rows: 24}, io.Discard)
+	assertCode(t, err, rsvc.CodeUnsupported)
+	if e.ssh.sess == nil || !e.ssh.sess.closed {
+		t.Fatalf("the SSH session was not closed after the shell was refused")
+	}
+	assertCode(t, e.svc.WriteTerminal("t-cap", []byte("x")), CodeTerminalNotFound)
 }
 
 func TestWinRMTerminalIsRefusedAndAudited(t *testing.T) {
