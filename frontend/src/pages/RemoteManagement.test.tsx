@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/mygo", async () => (await import("@/test/mygoMock")).createMygoMock());
 vi.mock("@/lib/runtime", () => ({ hasRuntime: () => true }));
@@ -11,6 +11,24 @@ vi.mock("mygo-runtime", () => ({
   isMyGo: () => true,
   Channel: class {
     constructor(public onmessage?: (v: unknown) => void) {}
+  },
+}));
+
+// 终端替身：jsdom 没有 WebGL；与 lib/terminalSession.test.ts 同一套替身。
+vi.mock("@xterm/addon-webgl", () => ({
+  WebglAddon: class {
+    activate() {}
+    dispose() {}
+    onContextLoss() {
+      return { dispose() {} };
+    }
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    activate() {}
+    dispose() {}
+    fit() {}
   },
 }));
 
@@ -24,7 +42,7 @@ type Chan = { onmessage?: (chunk: unknown) => void };
 const assets = mygo.AssetService as unknown as Record<"list", Mock>;
 const creds = mygo.CredentialService as unknown as Record<"list", Mock>;
 const conns = mygo.DeviceConnService as unknown as Record<"get", Mock>;
-const remote = mygo.RemoteOpsService as unknown as Record<"exec" | "systemInfo", Mock>;
+const remote = mygo.RemoteOpsService as unknown as Record<"exec" | "systemInfo" | "openTerminal" | "terminalClose", Mock>;
 const system = mygo.SystemService as unknown as Record<"openExternal", Mock>;
 
 const asset: mygo.Asset = {
@@ -178,5 +196,73 @@ describe("外部链接确认框", () => {
     await user.click(screen.getByRole("button", { name: "在浏览器中打开" }));
     expect(system.openExternal).toHaveBeenCalledWith("https://example.com/a");
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("终端会话的释放", () => {
+  const matchMediaOrig = window.matchMedia;
+
+  beforeEach(() => {
+    // jsdom 没有 matchMedia 与 ResizeObserver；xterm 的 open() 会读取前者。
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: (query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
+    });
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    // 远端会话保持运行，直到页面调用 terminalClose。
+    remote.openTerminal.mockImplementation(() => new Promise(() => {}));
+    remote.terminalClose.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: matchMediaOrig });
+    vi.unstubAllGlobals();
+  });
+
+  async function openTerminals(user: ReturnType<typeof userEvent.setup>, count: number) {
+    conns.get.mockResolvedValue(conn({ protocol: "ssh", port: 22 }));
+    const page = renderPage(<RemoteManagement />);
+    await pickDevice(user);
+    for (let i = 0; i < count; i++) {
+      await user.click(await screen.findByRole("button", { name: "新建终端" }));
+    }
+    await waitFor(() => expect(remote.openTerminal).toHaveBeenCalledTimes(count));
+    const sessionIds = remote.openTerminal.mock.calls.map((c) => (c[0] as { sessionId: string }).sessionId);
+    return { ...page, sessionIds };
+  }
+
+  it("关闭标签时结束该标签的远端会话；随后卸载页面不再重复关闭", async () => {
+    const user = userEvent.setup();
+    const { sessionIds, unmount } = await openTerminals(user, 1);
+    await user.click(screen.getByRole("button", { name: "关闭 lab-win01 的终端" }));
+    expect(remote.terminalClose).toHaveBeenCalledWith(sessionIds[0]);
+    expect(screen.queryByRole("button", { name: "关闭 lab-win01 的终端" })).toBeNull();
+    unmount();
+    expect(remote.terminalClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("卸载页面时结束全部仍在运行的远端会话", async () => {
+    const user = userEvent.setup();
+    const { sessionIds, unmount } = await openTerminals(user, 2);
+    unmount();
+    expect(remote.terminalClose).toHaveBeenCalledTimes(2);
+    expect(new Set(remote.terminalClose.mock.calls.map((c) => c[0]))).toEqual(new Set(sessionIds));
   });
 });
