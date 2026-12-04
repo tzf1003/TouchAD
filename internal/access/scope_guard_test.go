@@ -168,6 +168,45 @@ func TestAssetAuthorizeRefusedForMCPAndSystem(t *testing.T) {
 	}
 }
 
+// 不审计结果的动作（AuditAllowed:false，如定时探测）在拨号时被拒绝：拒绝仍须写一条判定记录，
+// 且这次请求之后不再写结果记录（§3.1「拒绝一律写审计」）。解析结果与登记的 IP 不一致，所以在拨号时才被拒绝。
+func TestDialDenialOfUnauditedActionIsAudited(t *testing.T) {
+	ctx := context.Background()
+	r := &fakeResolver{hosts: map[string][]string{"lab01": {"192.0.2.10"}}}
+	g, rec, db := dialGuard(t, r, map[string]ActionSpec{
+		"test.quiet": {Remote: true, MinRisk: RiskLow, AuditAllowed: false},
+	})
+	id, now := store.NewID(), store.Now()
+	if err := db.Assets().Create(ctx, store.Asset{ID: id, ProjectID: store.DefaultProjectID, Source: store.AssetSourceManual,
+		Hostname: "lab01", IP: "192.0.2.20", Authorization: store.AuthUnauthorized, DirState: store.DirStateNone,
+		CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	allowAsset(t, db, id)
+	gr, err := g.Check(ctx, Request{Actor: Local("ops"), Action: "test.quiet", TargetType: TargetAsset, TargetID: id})
+	if err != nil {
+		t.Fatalf("已授权资产的允许动作不应在 Check 被拒绝: %v", err)
+	}
+	if _, err := g.AuthorizeDial(ctx, gr); deniedCode(err) != CodeOutOfScope {
+		t.Fatalf("解析结果与登记的 IP 不一致时应在拨号被拒绝为 %s，得到 %v", CodeOutOfScope, err)
+	}
+	decisions, outcomes := 0, 0
+	for _, rc := range records(t, rec) {
+		if rc.RequestID != gr.RequestID() {
+			continue
+		}
+		switch {
+		case rc.Phase == store.PhaseDecision && rc.Result == store.ResultDenied:
+			decisions++
+		case rc.Phase == store.PhaseOutcome:
+			outcomes++
+		}
+	}
+	if decisions != 1 || outcomes != 0 {
+		t.Fatalf("拨号被拒绝的不审计结果动作应恰好写一条拒绝判定、没有结果记录：判定 %d 条，结果 %d 条", decisions, outcomes)
+	}
+}
+
 func TestReadOnlyRefusesAuthorizeButAllowsDeauthorize(t *testing.T) {
 	ctx := context.Background()
 	g, _, _ := scopeGuard(t, false, nil) // 全新安装，默认只读

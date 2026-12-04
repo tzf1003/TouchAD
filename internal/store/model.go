@@ -317,6 +317,24 @@ type DeviceConnRepo interface {
 	Delete(ctx context.Context, projectID, assetID string) error
 }
 
+// ProbeSettings 是项目的在线探测设置（0008_asset_probe_settings.sql，#25）。
+// 没有记录时由调用方按默认值处理（启用，间隔 1800 秒），见 ARCHITECTURE.md §6.4。
+type ProbeSettings struct {
+	ProjectID   string
+	Enabled     bool
+	IntervalSec int
+	UpdatedBy   string
+	UpdatedAt   time.Time
+}
+
+// ProbeSettingsRepo 管理在线探测设置；按项目隔离，每项目至多一行。
+type ProbeSettingsRepo interface {
+	// Get 不存在返回 ErrNotFound。
+	Get(ctx context.Context, projectID string) (ProbeSettings, error)
+	// Put 新建或整行覆盖。
+	Put(ctx context.Context, s ProbeSettings) error
+}
+
 // AuditRepo 只追加。哈希链由 internal/audit 计算，仓储只负责在一个事务里
 // 读取链尾、写入新行（AppendChained），防止并发写出分叉的链。
 type AuditRepo interface {
@@ -340,6 +358,7 @@ type Store interface {
 	KnownHosts() KnownHostRepo
 	Scopes() ScopeRepo
 	DeviceConns() DeviceConnRepo
+	ProbeSettings() ProbeSettingsRepo
 
 	// InTx 在事务内运行 fn；fn 里只能使用传入的 Store。fn 返回错误则回滚。
 	InTx(ctx context.Context, fn func(tx Store) error) error

@@ -66,11 +66,14 @@ func classifyDNS(err error, host string) *diag.Error {
 		"检查主机名拼写与本机 DNS 设置（域控的 DNS 通常需要指向域内 DNS）；也可以在域设置里手工填写服务器 IP", false, err)
 }
 
+// CodeRefused 是对端明确拒绝连接（RST）的诊断码：主机有应答、端口未开放。在线探测据此把「端口关闭」与「超时」区分开（#25）。
+const CodeRefused = "net.tcp.refused"
+
 func classifyDial(err error, addr string) *diag.Error {
 	var ne net.Error
 	switch {
 	case isRefused(err):
-		return diag.New(diag.StageTCP, "net.tcp.refused", addr+" 拒绝连接", "端口未监听或被防火墙拒绝；确认端口与协议（389/636/3268/3269）", false, err)
+		return diag.New(diag.StageTCP, CodeRefused, addr+" 拒绝连接", "端口未监听或被防火墙拒绝；确认端口与协议（389/636/3268/3269）", false, err)
 	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
 		return diag.New(diag.StageTCP, "net.tcp.timeout", "连接 "+addr+" 超时", "网络不通或被防火墙丢弃；检查路由、VPN 与防火墙", true, err)
 	case errors.Is(err, context.Canceled):

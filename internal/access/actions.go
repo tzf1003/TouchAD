@@ -132,6 +132,14 @@ const (
 	ActAssetDeauthorize = "asset.deauthorize" // 收紧：撤销授权、新增排除规则、删除允许规则、关闭域闸门
 )
 
+// 在线探测（#25）。探测只拨号到 AuthorizeDial 放行的地址、做握手识别、不发送凭据，因此不改变目标，
+// 不受全局只读约束（与 remote.connect 同理）。定时与手动是两个动作，记录量不同（见 ActAssetProbeScheduled）。
+const (
+	ActAssetProbe          = "asset.probe"           // 手工探测一台或多台授权设备：允许与拒绝都写审计
+	ActAssetProbeScheduled = "asset.probe_scheduled" // 定时探测：允许时不写审计（每轮几十台设备会淹没审计）；拒绝仍然必记
+	ActAssetProbeConfig    = "asset.probe_config"    // 修改探测开关与间隔：只改本机数据库，豁免全局只读
+)
+
 // 设备远程连接配置（#26 PR-A3）：按资产保存协议、端口、WinRM 传输与证书校验选项、默认凭据。只改本机数据库，
 // 不改目标环境，但保存/删除是写操作，只读模式下拒绝（不豁免全局只读）。读取不写审计；拒绝与放行都写审计。
 const (
@@ -230,6 +238,10 @@ func DefaultActions() map[string]ActionSpec {
 		// 授权清单：放宽受只读约束且高风险（两级原生确认）；收紧豁免只读、低风险（页面内确认）。
 		ActAssetAuthorize:   {Write: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActAssetDeauthorize: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
+		// 在线探测（#25）：拨号但不改目标，见上方常量的说明。
+		ActAssetProbe:          {MinRisk: RiskLow, AuditAllowed: true, Remote: true},
+		ActAssetProbeScheduled: {MinRisk: RiskLow, AuditAllowed: false, Remote: true},
+		ActAssetProbeConfig:    {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		// 设备远程连接配置：保存里「跳过证书校验」由服务层按内容提为高风险（原生确认）。
 		ActDeviceConnRead:   {MinRisk: RiskLow},
 		ActDeviceConnWrite:  {Write: true, MinRisk: RiskLow, AuditAllowed: true},
