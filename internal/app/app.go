@@ -26,8 +26,10 @@ import (
 	"github.com/tzf1003/touchad/internal/service/directory"
 	"github.com/tzf1003/touchad/internal/service/domain"
 	remotesvc "github.com/tzf1003/touchad/internal/service/remote"
+	"github.com/tzf1003/touchad/internal/service/remoteops"
 	"github.com/tzf1003/touchad/internal/service/security"
 	"github.com/tzf1003/touchad/internal/service/settings"
+	"github.com/tzf1003/touchad/internal/service/sshconn"
 	"github.com/tzf1003/touchad/internal/service/system"
 	"github.com/tzf1003/touchad/internal/store"
 	"github.com/tzf1003/touchad/internal/store/sqlite"
@@ -66,6 +68,7 @@ type App struct {
 	SettingsIP   *ipc.SettingsService
 	RemoteIP     *ipc.RemoteService
 	DeviceConnIP *ipc.DeviceConnService
+	RemoteOpsIP  *ipc.RemoteOpsService
 
 	// Start 之后可用：
 	Store       store.Store
@@ -79,6 +82,8 @@ type App struct {
 	Directory   *directory.Service
 	Remote      *remotesvc.Service
 	DeviceConn  *deviceconn.Service
+	SSHConn     *sshconn.Service
+	RemoteOps   *remoteops.Service
 	AuditLog    *auditlog.Service
 	Operator    access.Actor
 
@@ -98,12 +103,12 @@ func New(env system.Env, deps Deps, log *slog.Logger) *App {
 	return &App{log: log, env: env, deps: deps,
 		System: ipc.NewSystemService(m), Domains: ipc.NewDomainService(m), DirectoryIP: ipc.NewDirectoryService(m), Objects: ipc.NewObjectService(m), LdifIP: ipc.NewLdifService(m), Assets: ipc.NewAssetService(m), Access: ipc.NewAccessService(m),
 		Credential: ipc.NewCredentialService(m), AuditSvc: ipc.NewAuditService(m), SettingsIP: ipc.NewSettingsService(m), RemoteIP: ipc.NewRemoteService(m),
-		DeviceConnIP: ipc.NewDeviceConnService(m)}
+		DeviceConnIP: ipc.NewDeviceConnService(m), RemoteOpsIP: ipc.NewRemoteOpsService(m)}
 }
 
 // Bindings 返回要交给 mygo.Bind 的服务。
 func (a *App) Bindings() []any {
-	return []any{a.System, a.Domains, a.DirectoryIP, a.Objects, a.LdifIP, a.Assets, a.Access, a.Credential, a.AuditSvc, a.SettingsIP, a.RemoteIP, a.DeviceConnIP}
+	return []any{a.System, a.Domains, a.DirectoryIP, a.Objects, a.LdifIP, a.Assets, a.Access, a.Credential, a.AuditSvc, a.SettingsIP, a.RemoteIP, a.DeviceConnIP, a.RemoteOpsIP}
 }
 
 // Start 在 App.WhenReady 之后调用：打开数据库（含迁移）、装配 Guard 与业务服务。
@@ -160,6 +165,9 @@ func (a *App) Start(ctx context.Context) error {
 	a.Remote.SetNotify(ipc.BroadcastRemote)
 	a.Domain.OnChange(func(string) { a.Remote.SweepOutOfScope(context.Background()) }) // 域配置变化后，立即断开已不在范围内的会话
 	a.DeviceConn = deviceconn.New(db, a.Guard, a.Remote)
+	// SSH 设备的交互终端与命令执行（#29）：会话借用远程服务的连接池；Guard 高风险确认与结果审计在 sshconn 的会话里做。
+	a.SSHConn = sshconn.New(db, a.Guard, a.Credentials, a.Remote)
+	a.RemoteOps = remoteops.New(db, a.Guard, winRMExec{next: a.Remote}, a.SSHConn)
 	a.AuditLog = auditlog.New(a.Guard, a.Audit)
 	actor := func() access.Actor { return a.Operator }
 
@@ -181,6 +189,7 @@ func (a *App) Start(ctx context.Context) error {
 	ipc.AttachSettings(a.SettingsIP, a.Settings, actor)
 	ipc.AttachRemote(a.RemoteIP, a.Remote)
 	ipc.AttachDeviceConn(a.DeviceConnIP, a.DeviceConn, actor)
+	ipc.AttachRemoteOps(a.RemoteOpsIP, a.RemoteOps, actor)
 
 	sweepCtx, cancel := context.WithCancel(context.Background())
 	a.stop = cancel
@@ -228,6 +237,9 @@ func (a *App) Close() error {
 	}
 	if a.Directory != nil {
 		a.Directory.Close()
+	}
+	if a.RemoteOps != nil {
+		a.RemoteOps.Close() // 先结束终端（它们借用远程服务的连接），再关远程服务
 	}
 	if a.Remote != nil {
 		a.Remote.Close()

@@ -25,8 +25,8 @@ type RemoteStatusDTO struct {
 
 // RemoteService 暴露远程会话的只读状态与「断开」。
 //
-// 刻意不提供 Connect / Exec：连接与命令执行目前只有 Go 侧内置功能可以发起（设备授权清单 #26 与终端 #28 落地后再按需开放），
-// 页面没有任何能直接下发远程命令的入口；断开是收紧动作，不需要确认。
+// 刻意不在这里提供 Connect / Exec：命令执行、交互终端与系统信息走 RemoteOpsService（remote_ops.go），那里的每个入口都先过授权范围与 Guard。
+// 断开是收紧动作，不需要确认。
 type RemoteService struct {
 	m   *Mapper
 	svc atomic.Pointer[remote.Service]

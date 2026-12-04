@@ -130,7 +130,7 @@ func (s *Service) Save(ctx context.Context, actor access.Actor, assetID string, 
 	refuse := func(cause error) (store.DeviceConn, error) {
 		req := access.Request{Actor: actor, Action: access.ActDeviceConnWrite, TargetType: access.TargetAsset,
 			TargetID: assetID, Detail: configDetail(raw)}
-		return store.DeviceConn{}, s.guard.Refuse(context.WithoutCancel(ctx), req, codeOf(cause), cause)
+		return store.DeviceConn{}, s.guard.Refuse(context.WithoutCancel(ctx), req, errs.CodeOr(cause, CodeFailed), cause)
 	}
 	if err := s.guard.WriteGate(ctx, access.ActDeviceConnWrite, ""); err != nil {
 		return refuse(err)
@@ -321,13 +321,4 @@ func configDetail(c store.DeviceConn) map[string]any {
 		d["ca_sha256"] = hex.EncodeToString(sum[:])
 	}
 	return d
-}
-
-// codeOf 取拒绝或校验错误的码。*errs.Error 与 access.DeniedError 都经 ErrorCode() 暴露码，这里统一按接口取（errs.Code 只认前者）。
-func codeOf(err error) string {
-	var coded interface{ ErrorCode() string }
-	if errors.As(err, &coded) && coded.ErrorCode() != "" {
-		return coded.ErrorCode()
-	}
-	return CodeFailed
 }

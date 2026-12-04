@@ -212,16 +212,8 @@ func (s *Service) device(ctx context.Context, assetID string) (Device, error) {
 // refuse 在 Guard 检查之前就拒绝（范围外、设备未配置、没有可用凭据等）。这类请求还没进入 Check，原先不留审计；这里补一条拒绝记录（#26 PR-A3），
 // 返回的仍是 cause 本身，保留它的错误码。
 func (s *Service) refuse(ctx context.Context, actor access.Actor, action, assetID string, cause error) error {
-	return s.guard.Refuse(context.WithoutCancel(ctx), access.Request{Actor: actor, Action: action, TargetType: access.TargetAsset, TargetID: assetID}, causeCode(cause), cause)
-}
-
-// causeCode 取错误的码：*errs.Error 与 access.DeniedError 都经 ErrorCode() 暴露码，按接口取（errs.Code 只认前者，会把范围拒绝记成 remote.failed）。
-func causeCode(err error) string {
-	var coded interface{ ErrorCode() string }
-	if errors.As(err, &coded) && coded.ErrorCode() != "" {
-		return coded.ErrorCode()
-	}
-	return CodeFailed
+	// errs.CodeOr 按接口取码：access.DeniedError 也经 ErrorCode() 暴露码（errs.Code 只认 *Error，会把范围拒绝记成 remote.failed）。
+	return s.guard.Refuse(context.WithoutCancel(ctx), access.Request{Actor: actor, Action: action, TargetType: access.TargetAsset, TargetID: assetID}, errs.CodeOr(cause, CodeFailed), cause)
 }
 
 // scopePrecheck 在读取设备配置之前复核授权范围（#110 评审项）：资产未授权时，即使它也未配置，也先报 access.out_of_scope 并写拒绝记录。

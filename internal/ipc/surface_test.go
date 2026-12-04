@@ -26,6 +26,7 @@ func TestBoundServicesExportedSurface(t *testing.T) {
 		"SettingsService":   {NewSettingsService(m), []string{"Get", "List", "Set"}},
 		"RemoteService":     {NewRemoteService(m), []string{"Disconnect", "Sessions"}},
 		"DeviceConnService": {NewDeviceConnService(m), []string{"Delete", "Get", "Save"}},
+		"RemoteOpsService":  {NewRemoteOpsService(m), []string{"Exec", "OpenTerminal", "SystemInfo", "TerminalClose", "TerminalResize", "TerminalWrite"}},
 	}
 	for name, c := range cases {
 		typ := reflect.TypeOf(c.svc)
@@ -102,5 +103,23 @@ func TestServicesNotReadyBeforeAttach(t *testing.T) {
 	}
 	if err := NewDeviceConnService(m).Delete(ctx, "a"); !errors.Is(err, ErrNotReady) {
 		t.Errorf("DeviceConnService.Delete: %v", err)
+	}
+	if _, err := NewRemoteOpsService(m).OpenTerminal(ctx, TerminalOpenDTO{}, nil); !errors.Is(err, ErrNotReady) {
+		t.Errorf("RemoteOpsService.OpenTerminal: %v", err)
+	}
+	if _, err := NewRemoteOpsService(m).Exec(ctx, ExecDTO{}, nil); !errors.Is(err, ErrNotReady) {
+		t.Errorf("RemoteOpsService.Exec: %v", err)
+	}
+	if _, err := NewRemoteOpsService(m).SystemInfo(ctx, "a", "c"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("RemoteOpsService.SystemInfo: %v", err)
+	}
+	if err := NewRemoteOpsService(m).TerminalWrite("s", "x"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("RemoteOpsService.TerminalWrite: %v", err)
+	}
+	if err := NewRemoteOpsService(m).TerminalResize("s", 80, 24); !errors.Is(err, ErrNotReady) {
+		t.Errorf("RemoteOpsService.TerminalResize: %v", err)
+	}
+	if err := NewRemoteOpsService(m).TerminalClose("s"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("RemoteOpsService.TerminalClose: %v", err)
 	}
 }
