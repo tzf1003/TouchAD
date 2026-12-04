@@ -32,6 +32,7 @@ type Service struct {
 	mu      sync.Mutex
 	syncing map[string]bool
 	revoker Revoker
+	pins    PinSource // 证书固定来源（WinRM HTTPS 识别，§6.1）
 
 	probeSem chan struct{}                      // 同时探测的设备数上限（手工与定时共用）
 	ports    probePorts                         // WinRM 与 SSH 的端口，测试可换成本机端口

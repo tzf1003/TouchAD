@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/store"
 )
 
 func winhostProbeEnv(t *testing.T) {
@@ -20,17 +21,38 @@ func winhostProbeEnv(t *testing.T) {
 	}
 }
 
-// 授权的本机设备：WinRM 两个端口应当已识别（未授权挑战 401 即 auth_required，或已可用），SSH 应为 available。
+// 授权的本机设备（自签证书的 DNS 名为 localhost）：没有设备 CA 时 WinRM HTTPS 证书不受信，只记为 untrusted_cert 且不发请求；
+// 配上 setup 导出的设备 CA 后两个 WinRM 端口应当已识别（未授权挑战 401 即 auth_required，或已可用），SSH 应为 available。
 func TestProbeWinHostRealServices(t *testing.T) {
 	winhostProbeEnv(t)
 	e := probeEnv(t, &scopeConfirm{answer: true})
-	dev := manualDevice(t, e, "winhost", true)
+	dev := manualDevice(t, e, "localhost", true)
+
 	out, err := e.svc.Probe(ctx(), local, []string{dev.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(out) != 1 || out[0].Error != "" || out[0].Online == nil || !*out[0].Online {
+		t.Fatalf("没有设备 CA 时探测也应成功且在线，实际 %+v", out)
+	}
+	if s := serviceStatesOf(out[0].Services)["winrm_https"]; s != "untrusted_cert" {
+		t.Fatalf("没有设备 CA 时 winrm_https 应为 untrusted_cert（自签证书不在系统根证书里），实际 %q", s)
+	}
+
+	pemBytes, err := os.ReadFile(os.Getenv("TOUCHAD_WINHOST_CERT_PEM"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.DeviceConns().Put(ctx(), store.DeviceConn{ProjectID: store.DefaultProjectID, AssetID: dev.ID,
+		Protocol: "winrm", WinRMHTTPS: true, WinRMAuth: "ntlm", CAPEM: string(pemBytes), UpdatedBy: "tester", UpdatedAt: e.now}); err != nil {
+		t.Fatal(err)
+	}
+	out, err = e.svc.Probe(ctx(), local, []string{dev.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(out) != 1 || out[0].Error != "" {
-		t.Fatalf("探测应成功，实际 %+v", out)
+		t.Fatalf("配上设备 CA 后探测应成功，实际 %+v", out)
 	}
 	if out[0].Online == nil || !*out[0].Online {
 		t.Fatalf("本机靶机应在线，实际 %+v", out[0])

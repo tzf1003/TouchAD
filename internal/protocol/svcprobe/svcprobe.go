@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -21,8 +22,10 @@ import (
 	"time"
 
 	"github.com/tzf1003/touchad/internal/dialaddr"
+	"github.com/tzf1003/touchad/internal/protocol/certpin"
 	"github.com/tzf1003/touchad/internal/protocol/diag"
 	"github.com/tzf1003/touchad/internal/protocol/netprobe"
+	"github.com/tzf1003/touchad/internal/protocol/winrm"
 )
 
 // Name 是被探测的服务。
@@ -38,11 +41,12 @@ const (
 type State string
 
 const (
-	Available    State = "available"     // 识别到服务
-	AuthRequired State = "auth_required" // WinRM 要求认证（401 + WWW-Authenticate）：服务存在，本次不提供凭据
-	Unidentified State = "unidentified"  // TCP 已连上，但不是可识别的握手（或握手超时）
-	Closed       State = "closed"        // 对端明确拒绝连接（RST）：主机有应答，端口未开放
-	Filtered     State = "filtered"      // 超时或不可达：没有应答，不能判断服务是否存在
+	Available     State = "available"      // 识别到服务
+	AuthRequired  State = "auth_required"  // WinRM 要求认证（401 + WWW-Authenticate）：服务存在，本次不提供凭据
+	Unidentified  State = "unidentified"   // TCP 已连上，但不是可识别的握手（或握手超时）
+	UntrustedCert State = "untrusted_cert" // 监听中但证书不受信（固定指纹、CA 或主机名校验未通过）：未发送任何请求，仍视为有应答
+	Closed        State = "closed"         // 对端明确拒绝连接（RST）：主机有应答，端口未开放
+	Filtered      State = "filtered"       // 超时或不可达：没有应答，不能判断服务是否存在
 )
 
 // Answered 报告对端是否给出了应答：TCP 建立，或对端明确拒绝。只有 Filtered 表示没有应答。
@@ -52,9 +56,11 @@ func (s State) Answered() bool { return s != Filtered }
 type Probe struct {
 	Name            Name
 	Port            int
-	Host            string        // WinRM 的 Host 头与 TLS SNI（FQDN 或 IP）；SSH 不用
+	Host            string        // WinRM 的 Host 头与证书校验名（FQDN 或 IP）；SSH 不用
 	ConnectTimeout  time.Duration // TCP 建连超时
 	IdentifyTimeout time.Duration // 建连之后握手读写的总时限
+	Pins            []string      // WinRM HTTPS：设备域已固定的叶证书 SPKI（SHA-256）；有则只认它，不回退 CA
+	CAPEM           string        // WinRM HTTPS：设备配置的 CA（PEM）；没有 pin 时与系统根一起校验
 }
 
 // Result 是一个服务的探测结论。
@@ -160,13 +166,49 @@ func identifyWinRM(c net.Conn, p Probe) (State, string) {
 	return exchangeWinRM(c, p)
 }
 
+// identifyWinRMTLS 先按 §6.1 校验证书，通过后才在该连接上发送未认证的 Identify。
+// 证书不受信（指纹、CA 或主机名不符）记为 UntrustedCert 且不发送任何请求：主机在监听，但不与它交换任何内容。
 func identifyWinRMTLS(ctx context.Context, c net.Conn, p Probe) (State, string) {
-	// 只做未认证的识别，不发送凭据：证书链不校验（与 ldapx「仅取证书」同理）；证书校验与固定属于凭据通道（ARCHITECTURE §6.1）。
-	tc := tls.Client(c, &tls.Config{ServerName: p.Host, MinVersion: tls.VersionTLS12, InsecureSkipVerify: true}) //nolint:gosec // 仅未认证的 Identify，不发送凭据
+	if p.Host == "" {
+		return Unidentified, "缺少证书校验的主机名"
+	}
+	cfg, err := winrm.ClientTLSConfig(p.Host, winrm.TLSOptions{CAPEM: p.CAPEM, Pins: p.Pins})
+	if err != nil {
+		return Unidentified, "设备配置的 CA 不是有效证书"
+	}
+	tc := tls.Client(c, cfg)
 	if err := tc.HandshakeContext(ctx); err != nil {
+		if why := certFailure(err); why != "" {
+			return UntrustedCert, why
+		}
 		return Unidentified, "TLS 握手失败"
 	}
 	return exchangeWinRM(tc, p)
+}
+
+// certFailure 把证书校验失败归为面向人的说明；不是证书问题（网络错误、非 TLS 应答等）时返回空串。
+func certFailure(err error) string {
+	var mismatch *certpin.MismatchError
+	if errors.As(err, &mismatch) {
+		return "证书公钥与已固定的指纹不符"
+	}
+	var verr *tls.CertificateVerificationError
+	if !errors.As(err, &verr) {
+		return ""
+	}
+	var hostErr x509.HostnameError
+	var authErr x509.UnknownAuthorityError
+	var invalid x509.CertificateInvalidError
+	switch {
+	case errors.As(err, &hostErr):
+		return "证书与主机名不符"
+	case errors.As(err, &authErr):
+		return "证书不受系统根证书或设备 CA 信任"
+	case errors.As(err, &invalid):
+		return "证书已过期、未生效或无效"
+	default:
+		return "证书校验失败"
+	}
 }
 
 // exchangeWinRM 发送未认证的 WS-Man Identify 并解读应答：200 且含 IdentifyResponse 为 Available；

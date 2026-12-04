@@ -58,7 +58,7 @@ type ProbeConfig struct {
 type ProbeService struct {
 	Name      string `json:"name"`  // winrm_http | winrm_https | ssh
 	Port      int    `json:"port"`  // 实际探测的端口
-	State     string `json:"state"` // available | auth_required | unidentified | closed | filtered
+	State     string `json:"state"` // available | auth_required | unidentified | closed | filtered | untrusted_cert
 	Detail    string `json:"detail,omitempty"`
 	ElapsedMs int64  `json:"elapsedMs"`
 }
@@ -95,6 +95,15 @@ func probeStateOf(p *store.AssetProbe) *ProbeState {
 
 // SetProbeObserver 注册探测结果的观察者（IPC 层转成 asset:probed 事件）。
 func (s *Service) SetProbeObserver(fn func(ProbeOutcome)) { s.obs.Store(&fn) }
+
+// PinSource 给出主机的证书固定指纹（证书公钥 SPKI 的 SHA-256 十六进制，§6.1）。WinRM HTTPS 识别只按它判定，不回退到系统根证书。
+// domain.Service.PinsFor 满足它；asset 不直接依赖 domain 或 remote。
+type PinSource interface {
+	PinsFor(ctx context.Context, host string) ([]string, error)
+}
+
+// SetPinSource 装配证书固定来源。未装配时整次探测失败（fail closed），不触碰网络。
+func (s *Service) SetPinSource(p PinSource) { s.pins = p }
 
 func (s *Service) emitProbe(o ProbeOutcome) {
 	if fp := s.obs.Load(); fp != nil && *fp != nil {
@@ -277,7 +286,11 @@ func (s *Service) probeOne(ctx context.Context, actor access.Actor, id, action s
 		return abortProbe(ctx, gr, out, svcprobe.ErrNoAddress)
 	}
 
-	results := s.identify(ctx, probeHost(a), sshPort, addrs)
+	trust, err := s.trustFor(ctx, gr, a, id)
+	if err != nil {
+		return abortProbe(ctx, gr, out, err)
+	}
+	results := s.identify(ctx, trust, sshPort, addrs)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		_ = finishGrant(ctx, gr, ctxErr, nil)
 		return out, ctxErr
@@ -309,11 +322,12 @@ func (s *Service) probeOne(ctx context.Context, actor access.Actor, id, action s
 }
 
 // identify 并发识别三个服务；每个服务各自按 addrs 的顺序尝试地址（第一个给出应答的为准）。
-func (s *Service) identify(ctx context.Context, host string, sshPort int, addrs []dialaddr.Addr) []svcprobe.Result {
+// WinRM HTTPS 在证书校验通过后才发送 Identify（§6.4）；trust 只含主机名、公开的固定指纹与 CA，不含凭据。
+func (s *Service) identify(ctx context.Context, trust winRMTrust, sshPort int, addrs []dialaddr.Addr) []svcprobe.Result {
 	probes := []svcprobe.Probe{
-		{Name: svcprobe.WinRMHTTP, Port: s.ports.winrmHTTP, Host: host, ConnectTimeout: probeConnectTimeout, IdentifyTimeout: probeIdentifyTimeout},
-		{Name: svcprobe.WinRMHTTPS, Port: s.ports.winrmHTTPS, Host: host, ConnectTimeout: probeConnectTimeout, IdentifyTimeout: probeIdentifyTimeout},
-		{Name: svcprobe.SSH, Port: sshPort, Host: host, ConnectTimeout: probeConnectTimeout, IdentifyTimeout: probeIdentifyTimeout},
+		{Name: svcprobe.WinRMHTTP, Port: s.ports.winrmHTTP, Host: trust.name, ConnectTimeout: probeConnectTimeout, IdentifyTimeout: probeIdentifyTimeout},
+		{Name: svcprobe.WinRMHTTPS, Port: s.ports.winrmHTTPS, Host: trust.name, Pins: trust.pins, CAPEM: trust.caPEM, ConnectTimeout: probeConnectTimeout, IdentifyTimeout: probeIdentifyTimeout},
+		{Name: svcprobe.SSH, Port: sshPort, Host: trust.name, ConnectTimeout: probeConnectTimeout, IdentifyTimeout: probeIdentifyTimeout},
 	}
 	results := make([]svcprobe.Result, len(probes))
 	var wg sync.WaitGroup
@@ -356,12 +370,18 @@ func (s *Service) appendProbe(ctx context.Context, id string, online *bool, d pr
 	return now, err
 }
 
-// sshPort 取设备的 SSH 端口：设备连接配置是 ssh 且填了端口时用它，否则用缺省端口（22）。
-func (s *Service) sshPort(ctx context.Context, id string) (int, error) {
+// deviceConn 读取设备连接配置；没有配置时返回零值（不是错误）。
+func (s *Service) deviceConn(ctx context.Context, id string) (store.DeviceConn, error) {
 	c, err := s.st.DeviceConns().Get(ctx, store.DefaultProjectID, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return s.ports.ssh, nil
+		return store.DeviceConn{}, nil
 	}
+	return c, err
+}
+
+// sshPort 取设备的 SSH 端口：设备连接配置是 ssh 且填了端口时用它，否则用缺省端口（22）。
+func (s *Service) sshPort(ctx context.Context, id string) (int, error) {
+	c, err := s.deviceConn(ctx, id)
 	if err != nil {
 		return 0, err
 	}
@@ -369,6 +389,38 @@ func (s *Service) sshPort(ctx context.Context, id string) (int, error) {
 		return c.Port, nil
 	}
 	return s.ports.ssh, nil
+}
+
+// winRMTrust 是 WinRM HTTPS 识别的证书校验依据：校验名、公开的固定指纹与设备 CA。只含公开信息，不含凭据。
+type winRMTrust struct {
+	name  string   // 证书校验名与 Host 头：授权的拨号名（gr.DialHost()），与远程会话用同一个名字
+	pins  []string // 固定的证书公钥指纹；有则只按它判定，不回退到 CA 或系统根证书（§6.1）
+	caPEM string   // 设备配置的 CA；没有固定指纹时才用，与系统根证书并用
+}
+
+// trustFor 组装 WinRM HTTPS 的证书校验依据。固定来源未装配或查询失败时返回错误（fail closed），本次探测不触碰网络。
+func (s *Service) trustFor(ctx context.Context, gr *access.Grant, a store.Asset, id string) (winRMTrust, error) {
+	t := winRMTrust{name: gr.DialHost()}
+	if t.name == "" {
+		t.name = probeHost(a)
+	}
+	if s.pins == nil {
+		return winRMTrust{}, errs.New(CodeProbeFailed, "证书固定来源未装配，本次没有探测")
+	}
+	pins, err := s.pins.PinsFor(ctx, t.name)
+	if err != nil {
+		return winRMTrust{}, err
+	}
+	if len(pins) > 0 {
+		t.pins = pins
+		return t, nil
+	}
+	c, err := s.deviceConn(ctx, id)
+	if err != nil {
+		return winRMTrust{}, err
+	}
+	t.caPEM = c.CAPEM
+	return t, nil
 }
 
 func (s *Service) acquireProbe(ctx context.Context) error {

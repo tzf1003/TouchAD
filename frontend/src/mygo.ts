@@ -1088,7 +1088,7 @@ export interface ProbeService {
   name: string;
   /** 实际探测的端口 */
   port: number;
-  /** available | auth_required | unidentified | closed | filtered */
+  /** available | auth_required | unidentified | closed | filtered | untrusted_cert */
   state: string;
   detail?: string;
   elapsedMs: number;

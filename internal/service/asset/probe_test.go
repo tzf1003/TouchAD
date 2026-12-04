@@ -32,7 +32,18 @@ func probeEnv(t *testing.T, conf *scopeConfirm) *env {
 	t.Helper()
 	e := scopeEnv(t, conf, true)
 	e.svc.guard.SetResolver(probeResolver{})
+	e.svc.SetPinSource(fakePins{}) // 默认没有固定指纹；WinRM HTTPS 的信任测试在 probe_trust_test.go 里换成自己的来源
 	return e
+}
+
+// fakePins 是测试用的证书固定来源：按主机名给出指纹；err 非空时整体失败（fail closed）。
+type fakePins struct {
+	pins map[string][]string
+	err  error
+}
+
+func (f fakePins) PinsFor(_ context.Context, host string) ([]string, error) {
+	return f.pins[host], f.err
 }
 
 // listenPort 在 127.0.0.1 上开一个临时端口：每接收一个连接计数一次，并在独立的 goroutine 里交给 handle。

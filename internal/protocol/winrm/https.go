@@ -109,3 +109,11 @@ func tlsConfig(t Target) (*tls.Config, error) {
 	certpin.Apply(cfg, t.Host, t.TLS.Pins, t.TLS.Observer)
 	return cfg, nil
 }
+
+// ClientTLSConfig 是无凭据识别（protocol/svcprobe）使用的 TLS 配置：忽略 o.SkipVerify，始终校验。
+// 信任规则与 HTTPS 传输相同（§6.1）：有 pin 时只比对叶证书 SPKI，不回退 CA 链；否则系统根加 o.CAPEM。
+// 校验不通过时握手失败，调用方不得在该连接上发送任何请求。
+func ClientTLSConfig(host string, o TLSOptions) (*tls.Config, error) {
+	o.SkipVerify = false
+	return tlsConfig(Target{Host: host, TLS: o})
+}

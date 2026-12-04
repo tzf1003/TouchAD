@@ -2,6 +2,7 @@ package svcprobe
 
 import (
 	"context"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
@@ -9,10 +10,12 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/tzf1003/touchad/internal/dialaddr"
+	"github.com/tzf1003/touchad/internal/protocol/certpin"
 )
 
 func loopback(t *testing.T) dialaddr.Addr {
@@ -132,18 +135,101 @@ func TestWinRMChallengeMeansAuthRequired(t *testing.T) {
 	}
 }
 
-func TestWinRMHTTPSIdentifyOverTLS(t *testing.T) {
+// tlsWinRM 起一个 TLS 的 WinRM 端点：计数收到的请求；未认证时回 401，与 TestWinRMChallengeMeansAuthRequired 同理。
+func tlsWinRM(t *testing.T, hits *atomic.Int64) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`<wsmid:IdentifyResponse/>`))
+		hits.Add(1)
+		w.Header().Add("WWW-Authenticate", "Negotiate")
+		w.WriteHeader(http.StatusUnauthorized)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	return srv
+}
 
-	r, err := Check(context.Background(), probe(WinRMHTTPS, portOf(t, srv.Listener.Addr().String())), []dialaddr.Addr{loopback(t)})
+func serverPEM(srv *httptest.Server) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+}
+
+// httpsCheck 以 name 作为证书校验名探测 srv 的 WinRM HTTPS；拨号地址是本机回环（视为已授权）。
+func httpsCheck(t *testing.T, srv *httptest.Server, name string, pins []string, caPEM string) Result {
+	t.Helper()
+	p := probe(WinRMHTTPS, portOf(t, srv.Listener.Addr().String()))
+	p.Host, p.Pins, p.CAPEM = name, pins, caPEM
+	r, err := Check(context.Background(), p, []dialaddr.Addr{loopback(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.State != Available {
-		t.Fatalf("WinRM HTTPS 状态 = %s，期望 available（%s）", r.State, r.Detail)
+	return r
+}
+
+// 设备 CA 信任该证书：校验通过后才发送一次未认证的 Identify。
+func TestWinRMHTTPSTrustedByDeviceCA(t *testing.T) {
+	var hits atomic.Int64
+	srv := tlsWinRM(t, &hits)
+	r := httpsCheck(t, srv, "127.0.0.1", nil, serverPEM(srv))
+	if r.State != AuthRequired {
+		t.Fatalf("状态 = %s，期望 auth_required（%s）", r.State, r.Detail)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("校验通过后应发送一次识别请求，实际 %d 次", n)
+	}
+}
+
+// 没有任何信任材料时，证书不受系统根信任：记为 untrusted_cert（仍视为在线），且一个请求都不发送。
+func TestWinRMHTTPSUntrustedSendsNothing(t *testing.T) {
+	var hits atomic.Int64
+	srv := tlsWinRM(t, &hits)
+	r := httpsCheck(t, srv, "127.0.0.1", nil, "")
+	if r.State != UntrustedCert || !r.State.Answered() {
+		t.Fatalf("状态 = %s，期望 untrusted_cert 且视为有应答（%s）", r.State, r.Detail)
+	}
+	if r.Detail != "证书不受系统根证书或设备 CA 信任" {
+		t.Fatalf("说明 = %q", r.Detail)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("证书不受信时不得发送任何请求，实际 %d 次", n)
+	}
+}
+
+// 有固定指纹时只认该 SPKI，匹配即通过。
+func TestWinRMHTTPSPinnedSPKI(t *testing.T) {
+	var hits atomic.Int64
+	srv := tlsWinRM(t, &hits)
+	pin := certpin.Describe(srv.Certificate()).SPKISHA256
+	r := httpsCheck(t, srv, "127.0.0.1", []string{pin}, "")
+	if r.State != AuthRequired {
+		t.Fatalf("状态 = %s，期望 auth_required（%s）", r.State, r.Detail)
+	}
+	if n := hits.Load(); n != 1 {
+		t.Fatalf("指纹匹配后应发送一次识别请求，实际 %d 次", n)
+	}
+}
+
+// 指纹不符时不回退到 CA：即使设备 CA 信任该证书，也不得通过，且不发送任何请求。
+// httptest 的证书是固定的（另起的服务器与它同指纹），所以这里用一个不可能匹配的指纹。
+func TestWinRMHTTPSPinMismatchDoesNotFallBackToCA(t *testing.T) {
+	var hits atomic.Int64
+	srv := tlsWinRM(t, &hits)
+	r := httpsCheck(t, srv, "127.0.0.1", []string{strings.Repeat("ab", 32)}, serverPEM(srv))
+	if r.State != UntrustedCert || r.Detail != "证书公钥与已固定的指纹不符" {
+		t.Fatalf("状态 = %s（%s），期望 untrusted_cert 且说明为指纹不符", r.State, r.Detail)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("指纹不符时不得发送任何请求，实际 %d 次", n)
+	}
+}
+
+// 证书与校验名不符：即使 CA 信任它也不通过，且不发送任何请求。
+func TestWinRMHTTPSHostnameMismatch(t *testing.T) {
+	var hits atomic.Int64
+	srv := tlsWinRM(t, &hits)
+	r := httpsCheck(t, srv, "other.test", nil, serverPEM(srv))
+	if r.State != UntrustedCert || r.Detail != "证书与主机名不符" {
+		t.Fatalf("状态 = %s（%s），期望 untrusted_cert 且说明为主机名不符", r.State, r.Detail)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Fatalf("主机名不符时不得发送任何请求，实际 %d 次", n)
 	}
 }
 
