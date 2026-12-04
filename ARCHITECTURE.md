@@ -447,7 +447,7 @@ go-ldap v3 的能力边界（对照 v3 源码）：
 - 并发上限 8；TCP 连接超时 3 秒，每项服务识别超时 4 秒；探测可取消，被取消的探测不写记录、不推送结果。
 - 拨号：先经 Guard（手动 `asset.probe`、定时 `asset.probe_scheduled`）再经 `AuthorizeDial` 取得允许的地址；未授权或解析结果不在范围内的设备不发出任何包。
 
-服务识别只做无凭据握手（`protocol/svcprobe`）：WinRM 发送不带认证头的 WS-Man Identify，返回 401 加 `WWW-Authenticate` 即 `auth_required`；SSH 只读版本行（`SSH-` 开头），不做密钥交换。WinRM HTTPS 识别不校验证书链，只为判断服务形态、不发送口令；与 §6.1 证书策略如何统一，留待评审。每项服务的状态为 `available` / `auth_required` / `unidentified`（连上但不是该协议）/ `closed`（连接被拒，说明主机在线）/ `filtered`（超时或不可达，不断言为防火墙拦截）。任一项服务应答即视为在线。
+服务识别只做无凭据握手（`protocol/svcprobe`）：WinRM 发送不带认证头的 WS-Man Identify，返回 401 加 `WWW-Authenticate` 即 `auth_required`；SSH 只读版本行（`SSH-` 开头），不做密钥交换。WinRM HTTPS 识别按 §6.1 校验证书，不跳过校验：该主机有固定指纹（pin）时只认指纹，指纹不符不回退到 CA 或跳过校验；没有 pin 时按系统根证书加设备连接配置的 CA（`device_conns.ca_pem`）校验。证书不受信（主机名不符、不受信的颁发者、已过期、指纹不符等）时，握手在发出任何 HTTP 请求之前失败，因此不发送口令、也不发送 Identify，服务记为 `untrusted_cert`。固定来源出错时整次探测失败，不触碰网络（fail closed）。每项服务的状态为 `available` / `auth_required` / `unidentified`（连上但不是该协议）/ `closed`（连接被拒，说明主机在线）/ `filtered`（超时或不可达，不断言为防火墙拦截）/ `untrusted_cert`（WinRM HTTPS 监听中但证书不受信，见上一段）。任一项服务应答（含 `untrusted_cert`）即视为在线。
 
 结果追加写入 `asset_probes`（最新一行为当前状态，带探测时间），不改授权列；`online` 为 NULL 表示未能判断（如拨号被拒绝）。目录设备的探测地址与登记 IP 不同时，经 `SetObservedIP` 回填（仅已授权的目录设备，撤销逻辑沿用 §3.1 的范围检查）。
 

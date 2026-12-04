@@ -116,7 +116,7 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 事件 `ldif:progress`（`LdifProgressDTO{done,total,failed,skipped}`）。
 
 ### AssetService（#24）
-资产台账：**LDAP 计算机对象**与**在线设备（探测）**是两个独立维度，`AssetDTO` 里分别是 `directory`（`state=present|deleted`、`enabled`、`whenChanged`、`syncedAt`…）与 `probe`（`online`、`probedAt`、`address`、`services[{name,port,state,detail,elapsedMs}]`、`error`；从未探测为 `null`，`online` 为 `null` 表示未能判断。`services.name` 为 `winrm_http|winrm_https|ssh`，`state` 为 `available|auth_required|unidentified|closed|filtered`）。每个字段在 `fieldSources` 里带来源（`ldap`/`manual`/`probe`）与最近变更时间。`authorization` 是授权管理状态（#26，默认 `unauthorized`）：只能经 `SetAuthorized`（本服务）或范围规则（`AccessService`）授予；台账字段变化（IP 改入排除网段、身份变化）只会把它收回为未授权。所有数据都按默认项目读写，表均带 `project_id`。目录来源的字符串一律按纯文本渲染。
+资产台账：**LDAP 计算机对象**与**在线设备（探测）**是两个独立维度，`AssetDTO` 里分别是 `directory`（`state=present|deleted`、`enabled`、`whenChanged`、`syncedAt`…）与 `probe`（`online`、`probedAt`、`address`、`services[{name,port,state,detail,elapsedMs}]`、`error`；从未探测为 `null`，`online` 为 `null` 表示未能判断。`services.name` 为 `winrm_http|winrm_https|ssh`，`state` 为 `available|auth_required|unidentified|closed|filtered|untrusted_cert`；`untrusted_cert` 表示 WinRM HTTPS 监听中但证书不受信，未发送任何请求）。每个字段在 `fieldSources` 里带来源（`ldap`/`manual`/`probe`）与最近变更时间。`authorization` 是授权管理状态（#26，默认 `unauthorized`）：只能经 `SetAuthorized`（本服务）或范围规则（`AccessService`）授予；台账字段变化（IP 改入排除网段、身份变化）只会把它收回为未授权。所有数据都按默认项目读写，表均带 `project_id`。目录来源的字符串一律按纯文本渲染。
 
 | 方法 | 说明 |
 |---|---|
