@@ -52,6 +52,8 @@ $cpus = @(Get-CimInstance -ClassName Win32_Processor)
   osCaption = $os.Caption
   osVersion = $os.Version
   osBuild = $os.BuildNumber
+  servicePack = $os.CSDVersion
+  updateRevision = [int](Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name UBR -ErrorAction SilentlyContinue).UBR
   lastBoot = $os.LastBootUpTime.ToUniversalTime().ToString('o')
   manufacturer = $cs.Manufacturer
   model = $cs.Model
@@ -85,17 +87,20 @@ type TerminalInput struct {
 }
 
 // Info 是 WinRM 设备的系统信息。LastBoot 为 UTC 的 RFC3339 文本，查不到时为空。
+// ServicePack 是 Win32_OperatingSystem.CSDVersion（Windows 10/11 上通常为空）；UpdateRevision 是注册表 UBR，即补丁级别的小版本号，查不到时为 0。
 type Info struct {
-	ComputerName string `json:"computerName"`
-	OSCaption    string `json:"osCaption"`
-	OSVersion    string `json:"osVersion"`
-	OSBuild      string `json:"osBuild"`
-	LastBoot     string `json:"lastBoot"`
-	Manufacturer string `json:"manufacturer"`
-	Model        string `json:"model"`
-	MemoryBytes  uint64 `json:"memoryBytes"`
-	CPUName      string `json:"cpuName"`
-	CPUCores     int    `json:"cpuCores"`
+	ComputerName   string `json:"computerName"`
+	OSCaption      string `json:"osCaption"`
+	OSVersion      string `json:"osVersion"`
+	OSBuild        string `json:"osBuild"`
+	ServicePack    string `json:"servicePack"`
+	UpdateRevision int    `json:"updateRevision"`
+	LastBoot       string `json:"lastBoot"`
+	Manufacturer   string `json:"manufacturer"`
+	Model          string `json:"model"`
+	MemoryBytes    uint64 `json:"memoryBytes"`
+	CPUName        string `json:"cpuName"`
+	CPUCores       int    `json:"cpuCores"`
 }
 
 // Service 是远程管理门面。
@@ -218,15 +223,13 @@ func (s *Service) OpenTerminal(ctx context.Context, actor access.Actor, in Termi
 	defer stop()
 
 	_, copyErr := io.Copy(out, sh)
-	requested := t.isClosed() // 页面关闭、服务关闭或取消让读取结束：不是终端自身的失败
+	requested := t.isClosed() || ctx.Err() != nil // 页面关闭、服务关闭或调用方取消让读取结束：正常结束，不作为错误返回
 	if copyErr != nil {
 		t.closeNow() // 输出写不出去或读失败：先关掉，免得 Wait 一直挂着
 	}
 	code, waitErr := sh.Wait(ctx)
 	t.closeNow()
 	switch {
-	case ctx.Err() != nil:
-		return code, ctx.Err()
 	case requested:
 		return code, nil
 	case copyErr != nil:

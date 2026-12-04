@@ -404,7 +404,7 @@ func TestSystemInfoParsesWinRMOutputAsReadOnlyPowerShell(t *testing.T) {
 	e := setup(t)
 	e.win.stdout = "warning: noise before\n" +
 		`{"computerName":"WLWS1","osCaption":"Microsoft Windows 11 Pro","osVersion":"10.0.22631","osBuild":"22631",` +
-		`"lastBoot":"2026-12-01T08:00:00.0000000Z","manufacturer":"LENOVO","model":"ThinkPad",` +
+		`"servicePack":"","updateRevision":2861,"lastBoot":"2026-12-01T08:00:00.0000000Z","manufacturer":"LENOVO","model":"ThinkPad",` +
 		`"memoryBytes":17179869184,"cpuName":"Intel Core i7","cpuCores":8}` + "\nnoise after\n"
 
 	got, err := e.svc.SystemInfo(context.Background(), actor, e.winDev, "cred-1")
@@ -412,7 +412,7 @@ func TestSystemInfoParsesWinRMOutputAsReadOnlyPowerShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Info{ComputerName: "WLWS1", OSCaption: "Microsoft Windows 11 Pro", OSVersion: "10.0.22631", OSBuild: "22631",
-		LastBoot: "2026-12-01T08:00:00.0000000Z", Manufacturer: "LENOVO", Model: "ThinkPad",
+		UpdateRevision: 2861, LastBoot: "2026-12-01T08:00:00.0000000Z", Manufacturer: "LENOVO", Model: "ThinkPad",
 		MemoryBytes: 17179869184, CPUName: "Intel Core i7", CPUCores: 8}
 	if got != want {
 		t.Fatalf("info = %+v, want %+v", got, want)

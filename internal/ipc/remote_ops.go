@@ -55,16 +55,18 @@ type ExecResultDTO struct {
 
 // DeviceSystemInfoDTO 是 WinRM 设备的系统信息（固定的只读查询）。LastBoot 为 UTC 的 RFC3339 文本，查不到时为空。
 type DeviceSystemInfoDTO struct {
-	ComputerName string `json:"computerName"`
-	OSCaption    string `json:"osCaption"`
-	OSVersion    string `json:"osVersion"`
-	OSBuild      string `json:"osBuild"`
-	LastBoot     string `json:"lastBoot"`
-	Manufacturer string `json:"manufacturer"`
-	Model        string `json:"model"`
-	MemoryBytes  uint64 `json:"memoryBytes"`
-	CPUName      string `json:"cpuName"`
-	CPUCores     int    `json:"cpuCores"`
+	ComputerName   string `json:"computerName"`
+	OSCaption      string `json:"osCaption"`
+	OSVersion      string `json:"osVersion"`
+	OSBuild        string `json:"osBuild"`
+	ServicePack    string `json:"servicePack"`
+	UpdateRevision int    `json:"updateRevision"`
+	LastBoot       string `json:"lastBoot"`
+	Manufacturer   string `json:"manufacturer"`
+	Model          string `json:"model"`
+	MemoryBytes    uint64 `json:"memoryBytes"`
+	CPUName        string `json:"cpuName"`
+	CPUCores       int    `json:"cpuCores"`
 }
 
 // RemoteOpsService 暴露交互终端、命令执行与系统信息（#29）。
@@ -185,8 +187,8 @@ func (s *RemoteOpsService) SystemInfo(ctx context.Context, assetID, credentialID
 		return DeviceSystemInfoDTO{}, s.m.Err(err)
 	}
 	return DeviceSystemInfoDTO{ComputerName: info.ComputerName, OSCaption: info.OSCaption, OSVersion: info.OSVersion, OSBuild: info.OSBuild,
-		LastBoot: info.LastBoot, Manufacturer: info.Manufacturer, Model: info.Model, MemoryBytes: info.MemoryBytes,
-		CPUName: info.CPUName, CPUCores: info.CPUCores}, nil
+		ServicePack: info.ServicePack, UpdateRevision: info.UpdateRevision, LastBoot: info.LastBoot, Manufacturer: info.Manufacturer,
+		Model: info.Model, MemoryBytes: info.MemoryBytes, CPUName: info.CPUName, CPUCores: info.CPUCores}, nil
 }
 
 // chunkWriter 把写入的字节按 base64 经 send 送出；stream 原样传给 send（终端为空串）。

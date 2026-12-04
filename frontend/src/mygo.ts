@@ -303,6 +303,8 @@ export interface DeviceSystemInfoDTO {
   osCaption: string;
   osVersion: string;
   osBuild: string;
+  servicePack: string;
+  updateRevision: number;
   lastBoot: string;
   manufacturer: string;
   model: string;
