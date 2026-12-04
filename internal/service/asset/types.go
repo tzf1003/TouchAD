@@ -71,9 +71,13 @@ type DirectoryState struct {
 }
 
 // ProbeState 是「在线设备」维度：最近一次探测的结果。Asset.Probe 为 nil 表示从未探测。
+// Services 是远程管理服务（WinRM、SSH）的状态；Error 非空表示最近一次探测没有得到判断（错误码）。
 type ProbeState struct {
-	Online   *bool  `json:"online"` // nil = 未能判断
-	ProbedAt string `json:"probedAt"`
+	Online   *bool          `json:"online"` // nil = 未能判断
+	ProbedAt string         `json:"probedAt"`
+	Address  string         `json:"address,omitempty"`
+	Services []ProbeService `json:"services,omitempty"`
+	Error    string         `json:"error,omitempty"`
 }
 
 // Asset 是台账里的一台设备。
@@ -230,7 +234,7 @@ func fromStore(a store.Asset) Asset {
 			USNChanged: a.DirUSN, DeletedAt: tsPtr(a.DirDeletedAt), SyncedAt: tsPtr(a.DirSyncedAt)}
 	}
 	if a.Probe != nil {
-		out.Probe = &ProbeState{Online: a.Probe.Online, ProbedAt: ts(a.Probe.ProbedAt)}
+		out.Probe = probeStateOf(a.Probe)
 	}
 	return out
 }

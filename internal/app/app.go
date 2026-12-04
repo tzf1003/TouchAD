@@ -187,6 +187,7 @@ func (a *App) Start(ctx context.Context) error {
 	go a.sweepWriteMode(sweepCtx)
 	go a.Directory.Run(sweepCtx)
 	go a.Remote.Run(sweepCtx)
+	go assets.RunProbeSchedule(sweepCtx) // 定时在线探测：设置关闭时不发出探测流量（#25）
 	return nil
 }
 

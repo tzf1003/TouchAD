@@ -20,6 +20,9 @@ import (
 // AssetSyncEvent 在目录同步过程中广播进度（只含计数，不含目录数据）。
 var AssetSyncEvent = mygo.NewEvent[asset.SyncProgress]("asset:sync")
 
+// AssetProbedEvent 在每台设备探测结束后广播结果（手工与定时探测共用；被取消的探测不广播）。定时探测只扫描授权清单内的设备；手工探测对未授权设备广播带拒绝码的结果，不发出网络流量。
+var AssetProbedEvent = mygo.NewEvent[asset.ProbeOutcome]("asset:probed")
+
 const maxAssetHandles = 4
 
 type (
@@ -37,6 +40,8 @@ type (
 	AssetImportOptionsDTO = asset.ImportOptions
 	AssetImportResultDTO  = asset.ImportResult
 	AssetProgressDTO      = asset.SyncProgress
+	AssetProbeDTO         = asset.ProbeOutcome
+	AssetProbeConfigDTO   = asset.ProbeConfig
 )
 
 // AssetFileDTO 是已选定的导入文件：页面只拿到句柄、文件名与大小，拿不到路径。
@@ -75,8 +80,10 @@ type AssetService struct {
 func NewAssetService(m *Mapper) *AssetService { return &AssetService{m: m, files: map[string]string{}} }
 
 // AttachAssets 装配实现。p 为空（无窗口环境）时导入导出返回明确错误。
+// 探测结果经 asset:probed 事件推给页面；观察者只在装配时注册一次。
 func AttachAssets(s *AssetService, svc *asset.Service, p FilePicker, actor func() access.Actor) {
 	s.actor = actor
+	svc.SetProbeObserver(func(o asset.ProbeOutcome) { _ = AssetProbedEvent.Broadcast(o) })
 	s.svc.Store(svc)
 	if p != nil {
 		s.picker.Store(&p)
@@ -221,6 +228,37 @@ func (s *AssetService) Scope(ctx context.Context, id string) (AssetScopeVerdictD
 		return AssetScopeVerdictDTO{}, err
 	}
 	out, err := svc.ScopeOf(ctx, a, id)
+	return out, s.m.Err(err)
+}
+
+// Probe 手工探测选中的设备（asset.probe）。每台设备各自过 Guard 并写审计；未授权的设备返回拒绝码，不发出网络流量。
+// 结果同时经 asset:probed 事件广播。
+func (s *AssetService) Probe(ctx context.Context, ids []string) ([]AssetProbeDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return nil, err
+	}
+	out, err := svc.Probe(ctx, a, ids)
+	return out, s.m.Err(err)
+}
+
+// ProbeConfig 读取定时探测的开关与间隔。
+func (s *AssetService) ProbeConfig(ctx context.Context) (AssetProbeConfigDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return AssetProbeConfigDTO{}, err
+	}
+	out, err := svc.ProbeConfig(ctx, a)
+	return out, s.m.Err(err)
+}
+
+// SetProbeConfig 修改定时探测的开关与间隔（间隔 5 分钟到 24 小时）。
+func (s *AssetService) SetProbeConfig(ctx context.Context, in AssetProbeConfigDTO) (AssetProbeConfigDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return AssetProbeConfigDTO{}, err
+	}
+	out, err := svc.SetProbeConfig(ctx, a, in)
 	return out, s.m.Err(err)
 }
 
