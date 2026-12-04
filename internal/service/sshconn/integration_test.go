@@ -169,6 +169,17 @@ func run(t *testing.T, s remote.Session, line string) (string, int) {
 	return strings.TrimSpace(out.String()), res.ExitCode
 }
 
+// hostTrustPrompts 只数主机密钥信任（TOFU）的确认框。SSH 命令本身也是高风险确认（每条一次），不能和它混在一起数。
+func hostTrustPrompts(reqs []access.ConfirmRequest) []access.ConfirmRequest {
+	var out []access.ConfirmRequest
+	for _, r := range reqs {
+		if r.Action == access.ActRemoteSSHHostKeyTrust {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func TestLabTOFUThenConnectWithPasswordAndKey(t *testing.T) {
 	e := labSetup(t, labPort)
 	ctx := context.Background()
@@ -181,11 +192,15 @@ func TestLabTOFUThenConnectWithPasswordAndKey(t *testing.T) {
 		t.Fatalf("exec = %q %d", out, code)
 	}
 	_ = s.Close()
-	if len(e.conf.reqs) != 1 || !strings.Contains(strings.Join(e.conf.reqs[0].Targets, "\n"), "SHA256:") {
-		t.Fatalf("首次连接应弹一次确认框并展示 SHA256 指纹：%+v", e.conf.reqs)
+	tofu := hostTrustPrompts(e.conf.reqs)
+	if len(tofu) != 1 || !strings.Contains(strings.Join(tofu[0].Targets, "\n"), "SHA256:") {
+		t.Fatalf("首次连接应弹一次主机密钥确认框并展示 SHA256 指纹：%+v", e.conf.reqs)
+	}
+	if n := len(e.conf.reqs) - len(tofu); n != 1 {
+		t.Fatalf("一次命令执行应弹一次高风险确认（SSH 命令与 WinRM 一样每条确认）：%d", n)
 	}
 
-	// 第二次（用私钥凭据）：已固定，不再弹框。
+	// 第二次（用私钥凭据）：已固定，不再弹主机密钥确认框。
 	s2, err := e.svc.Connect(ctx, op, e.in(e.keyID))
 	if err != nil {
 		t.Fatal(err)
@@ -194,8 +209,8 @@ func TestLabTOFUThenConnectWithPasswordAndKey(t *testing.T) {
 	if out, _ := run(t, s2, "whoami"); out != labUser {
 		t.Fatalf("whoami = %q", out)
 	}
-	if len(e.conf.reqs) != 1 {
-		t.Fatalf("已固定的主机不应再弹确认框：%d", len(e.conf.reqs))
+	if n := len(hostTrustPrompts(e.conf.reqs)); n != 1 {
+		t.Fatalf("已固定的主机不应再弹主机密钥确认框：%d", n)
 	}
 	hosts, err := e.svc.ListKnownHosts(ctx, store.DefaultProjectID)
 	if err != nil || len(hosts) != 1 || hosts[0].Port != labPort {
