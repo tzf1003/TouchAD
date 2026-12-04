@@ -439,9 +439,19 @@ go-ldap v3 的能力边界（对照 v3 源码）：
 
 ### 6.4 在线探测
 
-`netprobe` 提供 DNS 解析、TCP 连接、TLS 握手的分阶段探测；资产层用它判断「实际在线」与「远程管理服务状态」（5985/5986/22/445 端口可达性 + 协议握手），与 LDAP 里的计算机对象状态分开存储与展示。探测只针对授权清单内的设备，带并发与速率上限。
+`netprobe` 提供 TCP 连接的分阶段探测（不做 DNS，只拨 Guard 给出的已授权地址）；资产层用它判断「实际在线」与「远程管理服务状态」：WinRM 5985/5986、SSH 22 或设备连接配置的端口（SMB 445、RDP 3389 留待后续）。LDAP 中的计算机对象不等于在线主机，两者分开存储与展示。探测只针对授权清单内的设备，带并发与超时上限。
 
-触发方式（负责人已决定）：**定时探测 + 手动探测**。定时探测由 `service/asset` 在应用运行期间调度，间隔按项目配置，也可以按项目关闭（演练项目里常需要保持安静）；默认间隔在 #25 确定。手动探测是台账与计算机详情里的 Probe（`AssetService.Probe(ids, out)`），结果流式返回。两种方式走同一条路径：只探测授权清单内的设备，受同一组并发与速率上限约束，只做端口与协议握手、不发送凭据，结果连同探测时间写入 `asset_probes`，界面显示「最近探测」时间。
+触发方式（负责人已决定）：**定时探测 + 手动探测**，走同一条路径。
+- 定时：`service/asset` 的 `RunProbeSchedule` 在应用运行期间每 30 秒检查一次，到期才扫描一轮。间隔按项目配置，默认 **1800 秒**（30 分钟），可配范围 300–86400 秒；可按项目关闭（关闭时零流量）。重新开启后的下一次检查即扫描。扫描前先用 `PartitionInScope` 筛掉未授权设备，它们不产生拒绝记录，也不被连接。
+- 手动：`AssetService.Probe(ids)`，按设备并行，结果经事件 `asset:probed` 推送，同时作为返回值。
+- 并发上限 8；TCP 连接超时 3 秒，每项服务识别超时 4 秒；探测可取消，被取消的探测不写记录、不推送结果。
+- 拨号：先经 Guard（手动 `asset.probe`、定时 `asset.probe_scheduled`）再经 `AuthorizeDial` 取得允许的地址；未授权或解析结果不在范围内的设备不发出任何包。
+
+服务识别只做无凭据握手（`protocol/svcprobe`）：WinRM 发送不带认证头的 WS-Man Identify，返回 401 加 `WWW-Authenticate` 即 `auth_required`；SSH 只读版本行（`SSH-` 开头），不做密钥交换。WinRM HTTPS 识别不校验证书链，只为判断服务形态、不发送口令；与 §6.1 证书策略如何统一，留待评审。每项服务的状态为 `available` / `auth_required` / `unidentified`（连上但不是该协议）/ `closed`（连接被拒，说明主机在线）/ `filtered`（超时或不可达，不断言为防火墙拦截）。任一项服务应答即视为在线。
+
+结果追加写入 `asset_probes`（最新一行为当前状态，带探测时间），不改授权列；`online` 为 NULL 表示未能判断（如拨号被拒绝）。目录设备的探测地址与登记 IP 不同时，经 `SetObservedIP` 回填（仅已授权的目录设备，撤销逻辑沿用 §3.1 的范围检查）。
+
+审计：手动探测的判定与结果都写审计；定时探测的拒绝一律写审计，允许的结果不逐条审计（`asset.probe_scheduled` 的 `AuditAllowed` 为假，否则每台设备每天约 48 行）。
 
 ### 6.5 诊断模型
 
@@ -478,7 +488,7 @@ type StageResult struct {
 | `AuditService` | P1 查询 / P5 导出 | `List(filter, offset, limit)`、`Verify()`（校验哈希链，断链时给出序号）；P5（#42）：`Export(filter)` | 查询本身不写审计，校验会留痕 |
 | `DirectoryService` | P2 | `Children`、`Entry`、`Search(…, out)`、`AddEntry`、`ModifyEntry`、`DeleteEntry`、`MoveEntry`、`LdifService`（`PickFile`/`Preview`/`Import`/`Export`，#19）、`Trusts(domainId)`、`ACL(domainId, dn)`、`GPOs(domainId)`（#20，只读已实现；ACL 为敏感读取动作 `directory.read_acl`，MCP 暂不暴露）、`SavedQueries`、`RevealSecret(dn, attr)` | 写操作必经 Guard 与审计；敏感属性默认遮蔽，查看经 Guard（§8.3） |
 | `ObjectService`（原计划拆为 `UserService` / `ComputerService` / `GroupService` / `OUService`，实现合为一个按 `kind` 区分的类型化服务） | P2 | `List`、`Get`、`Create*`（用户/组/计算机/OU）、`Update`、`Delete`、`SetEnabled`、`Unlock`、`ResetPassword`/`ChangePassword`、`AddMembers`/`RemoveMembers`、`Move`、`Rename` | 基于目录服务的类型化视图，写入全部委托 `service/directory` 的写管线（Guard、两段式审计、写模式限时、乐观并发）；重置/修改密码仅限加密连接（§6.1），动作 `directory.reset_password`/`directory.change_password` 恒为高风险（原生确认）；类型化的移动与删除恒为高风险；启用用户须先有口令（见 §6.1）；计算机页列出的是目录账户，不是在线设备 |
-| `AssetService` | P3 | `List(filter)`、`Groups`、`Get`、`Create/Update/Delete`（手工设备）、`Sync(domainId, opts)` + `SyncStatus`（#24 已实现，进度事件 `asset:sync`）、`PickImportFile/ImportPreview/Import`、`Export`（#24 已实现）、`SetAuthorized`（#26）、`SetTags`、`SetNote`、`SetFavorite`、`Probe(ids, out)`（#25） | 区分 LDAP 计算机对象与实测在线设备；`Probe` 是手动探测，定时探测由服务内部调度（§6.4） |
+| `AssetService` | P3 | `List(filter)`、`Groups`、`Get`、`Create/Update/Delete`（手工设备）、`Sync(domainId, opts)` + `SyncStatus`（#24 已实现，进度事件 `asset:sync`）、`PickImportFile/ImportPreview/Import`、`Export`（#24 已实现）、`SetAuthorized`（#26）、`SetTags`、`SetNote`、`SetFavorite`、`Probe(ids)`、`ProbeConfig()`、`SetProbeConfig(in)`（#25） | 区分 LDAP 计算机对象与实测在线设备；`Probe` 是手动探测，定时探测由服务内部调度，开关与间隔经 `ProbeConfig`/`SetProbeConfig`（§6.4） |
 | `RemoteService` | P3/P4 | `Connect`、`Disconnect`、`Exec(…, out)`、`OpenTerminal(sessionId, opts, out)`、`TerminalWrite(termId, data)`、`TerminalResize(termId, cols, rows)`、`CloseTerminal(termId)`、`SystemInfo`、`Processes`、`Services`、`EventLogs`、`Files.*`、`Network`、`Disks` | 仅授权清单内设备 |
 | `TaskService` | P5 | `Create`、`Submit`、`Approve`、`Reject`、`Cancel`、`List`、`Get`、`StreamOutput(taskId, out)` | 队列、并发、超时、审批、目标清单确认；`Approve` 由原生确认框完成（§3.1） |
 | `AccessService` | P1 起 | `State()`、`EnableWriteMode(minutes)`、`SetReadOnly()`、`SetDistinctApprover(on)`（P1）；P3：授权清单；P5：操作者、角色、项目、范围 | 开启写模式为高风险且限时（默认 45 分钟），`SetReadOnly` 只做收紧；关闭审批人约束为高风险（§3.1）。不提供「确认」「签发凭证」类方法：高风险确认由 Go 侧原生确认框完成 |
@@ -686,7 +696,7 @@ CI 的局限：Windows CI 的「无运行时」用 `WEBVIEW2_BROWSER_EXECUTABLE_
 | 写操作权限检查 + 审计 | `access`、`audit` | 1（骨架）；2 | #6 #17 |
 | **资产台账** | | | |
 | 主机名、FQDN、IP、所属域、OU、OS、版本、最近登录、标签、备注 | `service/asset`、`store` | 3 | #24（已实现：LDAP 增量同步按「搜索前读取的 `highestCommittedUSN`」水位 + DC `invocationId` 校验 + 每次一次 GUID 枚举发现消失；手工设备可认领；每个字段记来源与时间） |
-| 在线状态、远程管理服务状态（定时 + 手动探测，§6.4） | `service/asset`、`netprobe` | 3 | #25 |
+| 在线状态、远程管理服务状态（定时 + 手动探测，§6.4） | `service/asset`、`netprobe`、`protocol/svcprobe` | 3 | #25 |
 | 授权管理状态 | `service/asset`、`access` | 3 | #26 |
 | 搜索/筛选/分组/收藏/导入导出 | `service/asset`、Computers 页 | 3 | #24（服务与 IPC 已实现：CSV 预览 + 错误行报告 + digest 核对，导出转义 `= + - @`）；页面 #30 |
 | 区分 LDAP 计算机对象与实际在线设备 | `service/asset` | 3 | #24（`directory` 与 `probe` 两个独立维度，列表/导出分列）#25 |

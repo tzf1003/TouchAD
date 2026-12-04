@@ -1056,11 +1056,55 @@ export interface Principal {
   kind: string;
 }
 
-/** ProbeState 是「在线设备」维度：最近一次探测的结果。Asset.Probe 为 nil 表示从未探测。 */
+/** ProbeConfig 是项目的在线探测设置：定时探测开关与间隔（秒）。 */
+export interface ProbeConfig {
+  enabled: boolean;
+  /** 300 到 86400 */
+  intervalSec: number;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+/**
+ * ProbeOutcome 是一台设备的探测结果：手工探测的返回值，也是 asset:probed 事件的内容。
+ * Error 非空表示这台设备没有得到探测结果（未授权、地址不在范围内、已取消、内部错误）；Online 为 nil 表示未能判断。
+ */
+export interface ProbeOutcome {
+  assetId: string;
+  probedAt?: string;
+  online: boolean | null;
+  /** 应答的地址 */
+  address?: string;
+  services?: ProbeService[];
+  /** 错误码 */
+  error?: string;
+  /** 用户可读说明 */
+  message?: string;
+}
+
+/** ProbeService 是一个远程管理服务的识别结果。Detail 只含本程序生成的说明，不含任何目标端返回的原文。 */
+export interface ProbeService {
+  /** winrm_http | winrm_https | ssh */
+  name: string;
+  /** 实际探测的端口 */
+  port: number;
+  /** available | auth_required | unidentified | closed | filtered */
+  state: string;
+  detail?: string;
+  elapsedMs: number;
+}
+
+/**
+ * ProbeState 是「在线设备」维度：最近一次探测的结果。Asset.Probe 为 nil 表示从未探测。
+ * Services 是远程管理服务（WinRM、SSH）的状态；Error 非空表示最近一次探测没有得到判断（错误码）。
+ */
 export interface ProbeState {
   /** nil = 未能判断 */
   online: boolean | null;
   probedAt: string;
+  address?: string;
+  services?: ProbeService[];
+  error?: string;
 }
 
 /** RemoteStatusDTO 是一条远程会话的状态。 */
@@ -1578,6 +1622,13 @@ export const AssetService = {
   list: bind<[AssetListRequest], ListResult>("AssetService.List", (in_: AssetListRequest) => [in_]),
   /** PickImportFile 弹出系统原生「打开文件」对话框选择 CSV。取消时返回空句柄（不是错误）。 */
   pickImportFile: bind<[], AssetFileDTO>("AssetService.PickImportFile", () => []),
+  /**
+   * Probe 手工探测选中的设备（asset.probe）。每台设备各自过 Guard 并写审计；未授权的设备返回拒绝码，不发出网络流量。
+   * 结果同时经 asset:probed 事件广播。
+   */
+  probe: bind<[string[]], ProbeOutcome[]>("AssetService.Probe", (ids: string[]) => [ids]),
+  /** ProbeConfig 读取定时探测的开关与间隔。 */
+  probeConfig: bind<[], ProbeConfig>("AssetService.ProbeConfig", () => []),
   /** ReleaseImportFile 丢弃一个文件句柄（幂等）。 */
   releaseImportFile: bind<[string], void>("AssetService.ReleaseImportFile", (handle: string) => [handle]),
   /** Scope 返回一台设备的范围判定：为什么在范围内、为什么不在（设备详情的授权原因用）。 */
@@ -1588,6 +1639,8 @@ export const AssetService = {
   setFavorite: bind<[string, boolean], Asset>("AssetService.SetFavorite", (id: string, favorite: boolean) => [id, favorite]),
   /** SetNote 设置备注。 */
   setNote: bind<[string, string], Asset>("AssetService.SetNote", (id: string, note: string) => [id, note]),
+  /** SetProbeConfig 修改定时探测的开关与间隔（间隔 5 分钟到 24 小时）。 */
+  setProbeConfig: bind<[ProbeConfig], ProbeConfig>("AssetService.SetProbeConfig", (in_: ProbeConfig) => [in_]),
   /** SetTags 整体替换标签。 */
   setTags: bind<[string, string[]], Asset>("AssetService.SetTags", (id: string, tags: string[]) => [id, tags]),
   /** Sync 从目录同步计算机对象（默认增量；opts.full 强制全量）。进度经 asset:sync 事件广播。 */
@@ -1693,6 +1746,8 @@ export const events = {
   accessChanged: event<AccessStateDTO>("access:changed"),
   /** AssetSyncEvent 在目录同步过程中广播进度（只含计数，不含目录数据）。 */
   assetSync: event<SyncProgress>("asset:sync"),
+  /** AssetProbedEvent 在每台设备探测结束后广播结果（手工与定时探测共用；被取消的探测不广播）。定时探测只扫描授权清单内的设备；手工探测对未授权设备广播带拒绝码的结果，不发出网络流量。 */
+  assetProbed: event<ProbeOutcome>("asset:probed"),
   /** AuditAppendedEvent 在新审计记录写入后广播。 */
   auditAppended: event<AuditRecordDTO>("audit:appended"),
   /** DirectoryConnectionEvent 在目录连接状态变化（连接、降级、重连、断开）时广播。 */

@@ -44,6 +44,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |
 | remote（#27） | `remote.device_not_found` `remote.unsupported_protocol` `remote.invalid_request` `remote.failed` `remote.audit_incomplete` | 远程会话服务；Guard 拒绝沿用 `access.*` |
 | remote 连接配置（#26 PR-A3） | `remote.not_configured`（设备尚未保存远程连接配置，连接前拒绝并审计）`remote.conn_invalid`（配置不合法）`remote.credential_required`（未指定凭据，且设备没有默认凭据） | 配置由 `DeviceConnService` 保存；配置缺失时远程连接一律拒绝 |
+| 在线探测（#25） | `asset.probe_canceled`（探测被取消：不写记录、不推送结果）`asset.probe_failed`（探测过程出错）`invalid_argument`（探测间隔不在 300–86400 秒之间，或未选择设备）。拨号前的未授权拒绝不是错误：该设备的结果带 `access.out_of_scope`，`online` 为空，且不发出任何包 | `AssetService.Probe` / `SetProbeConfig` |
 | 授权范围（#26） | `asset.scope_stale`（预览之后范围或授权状态变了：整笔不写，重新预览后再提交）`asset.still_out_of_scope`（显式授权后仍在范围外：域闸门未开，或被排除规则拦住；整笔回滚）`asset.observed_ip_refused`（探测回填的对象不是已授权的目录设备：手工设备与未授权设备的探测结果不写回台账，`SetObservedIP` 直接拒绝）。提交前的预检在 Guard 之前拒绝、不写审计；确认之后在事务内发现的（确认期间范围或授权状态变了），整笔回滚并写一条失败审计（`gr.Finish`） | 范围预览与授权写入（`AssetService.SetAuthorized`、`AccessService.AddScope` 等） |
 | winrm（#27） | `winrm.dns.*` `winrm.tcp.*` `winrm.tls.*`（含 `winrm.tls.pin_mismatch`、`unknown_authority`、`hostname_mismatch`、`cert_expired`）`winrm.auth.rejected` `winrm.auth.failed` `winrm.kerberos.salt_unsupported` `winrm.shell.*` `winrm.exec_timeout` `winrm.session_closed`（会话已关闭，之后的请求直接拒绝、不再发起认证） `winrm.stdin_unsupported` `winrm.output_write_failed` `winrm.output_too_large` `winrm.cancelled` `winrm.cancel_unverified`（已要求终止但没能确认远端进程退出，按「可能仍在运行」处理） | 随 `stage`（dns/tcp/tls/auth/shell）给出；Kerberos 取票据失败沿用 `ldap.kerberos.*` |
 
@@ -115,7 +116,7 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 事件 `ldif:progress`（`LdifProgressDTO{done,total,failed,skipped}`）。
 
 ### AssetService（#24）
-资产台账：**LDAP 计算机对象**与**在线设备（探测）**是两个独立维度，`AssetDTO` 里分别是 `directory`（`state=present|deleted`、`enabled`、`whenChanged`、`syncedAt`…）与 `probe`（`online`、`probedAt`；从未探测为 `null`，探测由 #25 接入）。每个字段在 `fieldSources` 里带来源（`ldap`/`manual`/`probe`）与最近变更时间。`authorization` 是授权管理状态（#26，默认 `unauthorized`）：只能经 `SetAuthorized`（本服务）或范围规则（`AccessService`）授予；台账字段变化（IP 改入排除网段、身份变化）只会把它收回为未授权。所有数据都按默认项目读写，表均带 `project_id`。目录来源的字符串一律按纯文本渲染。
+资产台账：**LDAP 计算机对象**与**在线设备（探测）**是两个独立维度，`AssetDTO` 里分别是 `directory`（`state=present|deleted`、`enabled`、`whenChanged`、`syncedAt`…）与 `probe`（`online`、`probedAt`、`address`、`services[{name,port,state,detail,elapsedMs}]`、`error`；从未探测为 `null`，`online` 为 `null` 表示未能判断。`services.name` 为 `winrm_http|winrm_https|ssh`，`state` 为 `available|auth_required|unidentified|closed|filtered`）。每个字段在 `fieldSources` 里带来源（`ldap`/`manual`/`probe`）与最近变更时间。`authorization` 是授权管理状态（#26，默认 `unauthorized`）：只能经 `SetAuthorized`（本服务）或范围规则（`AccessService`）授予；台账字段变化（IP 改入排除网段、身份变化）只会把它收回为未授权。所有数据都按默认项目读写，表均带 `project_id`。目录来源的字符串一律按纯文本渲染。
 
 | 方法 | 说明 |
 |---|---|
@@ -131,12 +132,14 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 | `Import(handle, {expectDigest,skipInvalid})` | 必须带预览的 `digest`（文件被换过则拒绝 `asset.import_digest_mismatch`）；有错误行时默认整批拒绝（`asset.import_has_errors`），`skipInvalid` 跳过错误行。已有的目录对象只补 IP/备注/标签（不覆盖目录字段）；手工设备更新其手工字段，标签取并集。先过 Guard（判定记录）再读文件内容与台账；失败（digest 不一致、有错误行等）也写结果记录。**digest 只证明提交的文件字节与预览时相同**，不保证预览之后台账没变——提交时按当前台账重新计算每行动作并在一个事务里写入。手工设备的主机名在项目内唯一（不分域），CSV 文件内按「主机名 + 域」判重、对已有设备按主机名（给了域则再按域）匹配；因此同一份文件里两行同主机名不同域且都要新建手工设备时，第二行报 `asset.hostname_taken` |
 | `AuthorizePreview(id, authorized)` | 授权预览：`ScopePlanDTO`（受影响的设备、`digest`）。只读，不写 |
 | `SetAuthorized(id, authorized, expectDigest)` | 显式授权/取消授权一台设备；`expectDigest` 必须取自 `AuthorizePreview`，否则 `asset.scope_stale`。授权是放宽：`asset.authorize`，受只读约束、两级原生确认，域闸门未开或被排除则 `asset.still_out_of_scope`；取消是收紧：`asset.deauthorize`，不受只读约束、不弹框、两段审计 |
+| `Probe(ids)` | 手动在线探测（#25）：只探测授权清单内的设备，未授权设备在 Guard 处拒绝、不发出任何包；每台返回 `AssetProbeDTO`（`online`、`services`、`address`、`probedAt`、`error`），同时推送事件 `asset:probed`。`asset.probe`（拒绝与结果都写审计）。并发 8，TCP 连接超时 3 秒，服务识别超时 4 秒 |
+| `ProbeConfig()` / `SetProbeConfig({enabled,intervalSec})` | 定时探测开关与间隔（默认开启、1800 秒，可配 300–86400 秒，关闭时零流量）。读取走 `asset.read`；写入走 `asset.probe_config`（豁免全局只读，写审计）。设置 `ProbeConfig` 与 `Probe` 是两条不同的路径，不经 `SettingsService.Set` |
 | `Scope(id)` | 单台设备的范围判定（命中的规则与原因），只读 |
 | `Export({format,filter})` | 先弹原生「保存」对话框，再写 CSV（UTF-8 BOM）或 JSON（临时文件 + 原子改名）。按主机名、ID 的 keyset 分页读库（不用 OFFSET，导出期间有增删也不重复、不漏已存在的行），顺序固定。CSV 中跳过前导空白后以 `= + - @`（含全角 `＝＋－＠`）开头、或以 TAB/CR/LF 开头的单元格前加 `'` 以防公式注入；目录对象列（`dir_*`）与在线探测列（`probe_*`）分列成组 |
 
-事件 `asset:sync`（`AssetProgressDTO{domainId,phase,done,total}`，`phase` 为 `enumerate|fetch|apply|done`，只含计数）。
+事件 `asset:sync`（`AssetProgressDTO{domainId,phase,done,total}`，`phase` 为 `enumerate|fetch|apply|done`，只含计数）。事件 `asset:probed`（`AssetProbeDTO`，每台被探测的设备一条；被取消的探测不推送。定时探测只扫描授权设备，未授权设备不产生事件；手动探测对未授权设备推送带拒绝码的结果）。
 
-Guard 动作：`asset.read`（只读）、`asset.write`、`asset.authorize`（放宽授权：两级原生确认，只读下拒绝）、`asset.deauthorize`（收紧授权：不弹框，只读下放行）、`asset.sync`、`asset.import`（本地台账写入，豁免全局只读开关，与保存的查询一致，仍需 RBAC 并写两段式审计）、`asset.export`（审计）。审计 `detail` 只含计数与标识，不含备注原文。
+Guard 动作：`asset.read`（只读）、`asset.write`、`asset.probe`（手动探测：只读下放行，拒绝与结果都写审计）、`asset.probe_scheduled`（定时探测：只读下放行，拒绝写审计，允许的结果不逐条审计）、`asset.probe_config`（探测开关与间隔：豁免全局只读，写审计）、`asset.authorize`（放宽授权：两级原生确认，只读下拒绝）、`asset.deauthorize`（收紧授权：不弹框，只读下放行）、`asset.sync`、`asset.import`（本地台账写入，豁免全局只读开关，与保存的查询一致，仍需 RBAC 并写两段式审计）、`asset.export`（审计）。审计 `detail` 只含计数与标识，不含备注原文。
 
 ### ObjectService
 
@@ -232,6 +235,7 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.authorize`（�
 | `access:changed` | `AccessStateDTO` | 读写状态变化或写模式到期 |
 | `audit:appended` | `AuditRecordDTO` | 新增审计记录 |
 | `asset:sync` | `AssetProgressDTO` | 资产目录同步进度 |
+| `asset:probed` | `AssetProbeDTO` | 在线探测结果（每台被探测的设备一条；定时探测只含授权设备） |
 | `remote:status` | `RemoteStatusDTO` | 远程会话状态变化（连接中/已连接/重连/断开/认证失败…） |
 
 ## 7. 新增接口的检查清单
