@@ -53,7 +53,7 @@ func labForward(t *testing.T, accepts *atomic.Int64) int {
 }
 
 // TestProbeLabSSHAndZeroContact：授权设备经转发端口探测到靶机的 SSH 版本行，写入在线状态；
-// 定时探测关闭时两台设备都零连接；开启后只有授权设备被连接，未授权设备始终零接触。
+// 定时探测关闭时两台设备都零连接，但手动探测授权设备仍可用；开启后定时探测只连接授权设备，未授权设备始终零接触。
 func TestProbeLabSSHAndZeroContact(t *testing.T) {
 	requireProbeLab(t)
 	e := probeEnv(t, &scopeConfirm{answer: true})
@@ -88,13 +88,21 @@ func TestProbeLabSSHAndZeroContact(t *testing.T) {
 		t.Fatalf("定时探测关闭时靶场收到了 %d 个连接", n)
 	}
 
+	// 手动探测不受定时开关影响：关闭时手动探测授权设备仍然可用，且只连接一次。
+	if _, err := e.svc.Probe(ctx(), local, []string{authorized.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if n := authorizedHits.Load(); n != 1 {
+		t.Fatalf("定时关闭时手动探测应连接靶场 1 次，实际 %d 次", n)
+	}
+
 	setSwitch(true)
 	_ = e.svc.probeTick(ctx(), t0.Add(time.Minute), last)
 	if n := unauthorizedHits.Load(); n != 0 {
 		t.Fatalf("未授权设备收到了 %d 个连接，应当零接触", n)
 	}
-	if n := authorizedHits.Load(); n != 1 {
-		t.Fatalf("授权设备应被探测一次（1 个连接），实际 %d 个", n)
+	if n := authorizedHits.Load(); n != 2 {
+		t.Fatalf("开启后定时探测应再连接一次（共 2 次：手动 1 + 定时 1），实际 %d 次", n)
 	}
 
 	a, err := e.svc.Get(ctx(), local, authorized.ID)
