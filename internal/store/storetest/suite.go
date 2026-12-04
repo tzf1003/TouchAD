@@ -47,6 +47,7 @@ func Run(t *testing.T, newStore Factory) {
 		"设备授权清单存储约束":             testScopes,
 		"资产写入不动授权列":              testAssetWritesKeepAuthorization,
 		"资产远程连接配置整行覆盖与级联":        testDeviceConns,
+		"在线探测设置读写与约束":            testProbeSettings,
 	}
 	for name, fn := range cases {
 		t.Run(name, func(t *testing.T) { fn(t, newStore(t)) })

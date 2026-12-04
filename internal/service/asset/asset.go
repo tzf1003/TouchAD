@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -31,11 +32,17 @@ type Service struct {
 	mu      sync.Mutex
 	syncing map[string]bool
 	revoker Revoker
+	pins    PinSource // 证书固定来源（WinRM HTTPS 识别，§6.1）
+
+	probeSem chan struct{}                      // 同时探测的设备数上限（手工与定时共用）
+	ports    probePorts                         // WinRM 与 SSH 的端口，测试可换成本机端口
+	obs      atomic.Pointer[func(ProbeOutcome)] // 探测结果的观察者（IPC 层发 asset:probed 事件）
 }
 
 // New 构造。dir 可为 nil（无目录能力的环境：同步会返回 asset.no_directory）。
 func New(st store.Store, guard *access.Guard, dir Directory) *Service {
-	return &Service{st: st, guard: guard, dir: dir, now: store.Now, syncing: map[string]bool{}}
+	return &Service{st: st, guard: guard, dir: dir, now: store.Now, syncing: map[string]bool{},
+		probeSem: make(chan struct{}, probeConcurrency), ports: defaultProbePorts}
 }
 
 func (s *Service) req(actor access.Actor, action, summary, summaryEN, id, domainID string, detail map[string]any) access.Request {

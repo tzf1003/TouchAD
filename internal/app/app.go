@@ -181,6 +181,7 @@ func (a *App) Start(ctx context.Context) error {
 	ipc.AttachObjects(a.Objects, a.Directory, actor)
 	assets := asset.New(db, a.Guard, a.Directory)
 	assets.SetRevoker(remoteRevoker{s: a.Remote}) // 资产失去授权或地址变化时断开它的远程会话（plan §3.5）
+	assets.SetPinSource(a.Domain)                 // WinRM HTTPS 识别的证书固定来源（§6.1，与远程会话同一来源）
 	ipc.AttachAssets(a.Assets, assets, a.deps.Files, actor)
 	ipc.AttachAccess(a.Access, a.Security, actor)
 	ipc.AttachAccessScope(a.Access, assets) // 授权清单（范围规则与域闸门）由资产服务执行，挂在访问控制入口下
@@ -196,6 +197,7 @@ func (a *App) Start(ctx context.Context) error {
 	go a.sweepWriteMode(sweepCtx)
 	go a.Directory.Run(sweepCtx)
 	go a.Remote.Run(sweepCtx)
+	go assets.RunProbeSchedule(sweepCtx) // 定时在线探测：设置关闭时不发出探测流量（#25）
 	return nil
 }
 

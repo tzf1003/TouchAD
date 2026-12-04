@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 
@@ -41,8 +42,20 @@ func (g *Guard) judgeAsset(ctx context.Context, projectID, assetID string) (Verd
 }
 
 // denyDial 记录结果并返回拒绝（与 AuthorizeDomainDial 的拒绝路径一致）。
+// 允许时不写审计的动作（asset.probe_scheduled）在拨号阶段被拒绝，也必须留下拒绝记录（§3.1「拒绝一律写审计」）：
+// 这时没有判定记录可以续写，所以补写一条拒绝的判定记录，不再写结果记录。
 func (gr *Grant) denyDial(ctx context.Context, code, reason string) error {
-	return gr.Finish(ctx, &DeniedError{Action: gr.req.Action, Code: code, Reason: reason}, nil)
+	denied := &DeniedError{Action: gr.req.Action, Code: code, Reason: reason}
+	if gr.audited {
+		return gr.Finish(ctx, denied, nil)
+	}
+	gr.audited = true
+	gr.finished.Store(true)
+	gr.once.Do(func() {}) // 之后的 Finish（调用方的收尾）不得再写结果记录：拒绝记录已经是这次的全部审计
+	if _, err := gr.g.rec.Append(ctx, gr.entry(store.PhaseDecision, store.ResultDenied, map[string]any{"code": code, "reason": reason})); err != nil {
+		return fmt.Errorf("access: 拒绝记录写入审计失败: %w", err)
+	}
+	return denied
 }
 
 // AuthorizeDial 给出远程 Grant 的拨号地址（§2.5、§3.3）。地址只来自台账与解析，调用方不能传入。
