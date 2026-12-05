@@ -371,3 +371,37 @@ func TestConfigHasNoHostAddressRealmOrKDCFields(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckCAPEMRejectsNonPEMTextAnywhere(t *testing.T) {
+	ca1 := testCAPEM(t)
+	ca2 := testCAPEM(t)
+
+	// 合法：单张或多张证书，块前/块间/块后允许空白与 CRLF。
+	for _, good := range []string{
+		ca1,
+		"\r\n  " + ca1 + "\r\n\r\n" + ca2 + "  \n",
+	} {
+		if err := checkCAPEM(good); err != nil {
+			t.Errorf("合法 CA PEM 不应被拒绝: %v", err)
+		}
+	}
+
+	// 非法：块前、块间、块后夹杂非 PEM 文本，或未闭合的假 BEGIN 块。
+	cases := []struct {
+		name string
+		pem  string
+	}{
+		{"empty", "   \n\t "},
+		{"leading text", "not pem\n" + ca1},
+		{"text between blocks", ca1 + "\njunk between certs\n" + ca2},
+		{"trailing text", ca1 + "\ntrailing junk"},
+		{"fake begin before cert", "-----BEGIN FAKE-----\n" + ca1},
+		{"unclosed certificate begin before real cert", "-----BEGIN CERTIFICATE-----\njunk\n" + ca1},
+		{"truncated begin header", "-----BEGIN CERTIFICATE\n" + ca1},
+	}
+	for _, c := range cases {
+		if err := checkCAPEM(c.pem); errCode(err) != CodeInvalid {
+			t.Errorf("%s: 期望 %s，实际 %v", c.name, CodeInvalid, err)
+		}
+	}
+}

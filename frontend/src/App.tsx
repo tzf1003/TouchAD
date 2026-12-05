@@ -18,6 +18,7 @@ import { Users } from "@/pages/Users";
 import { LdapExplorer } from "@/pages/LdapExplorer";
 import { Settings } from "@/pages/Settings";
 import { PlaceholderPage } from "@/pages/PlaceholderPage";
+import { RemoteManagement } from "@/pages/RemoteManagement";
 
 /** 已实现的页面；其余导航项显示 PlaceholderPage（说明所属 Phase，不放假数据）。 */
 const IMPLEMENTED: Record<string, React.ReactNode> = {
@@ -32,6 +33,7 @@ const IMPLEMENTED: Record<string, React.ReactNode> = {
   "/group-policies": <GroupPolicies />,
   "/audit-logs": <Audit />,
   "/settings": <Settings />,
+  "/remote-management": <RemoteManagement />,
 };
 
 export function App() {

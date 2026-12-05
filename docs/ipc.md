@@ -31,6 +31,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | 前缀 | 码 | 含义 |
 |---|---|---|
 | 通用 | `internal` `cancelled` `timeout` `invalid_argument` `not_found` `conflict` `app.not_ready` | `app.not_ready` 与 `timeout` 可重试 |
+| system | `system.external_url.invalid` `system.external_url.unavailable` | `SystemService.OpenExternal`：非 http(s)、超长（>2048 字节）或含控制/双向格式字符的地址直接拒绝；无窗口/未装配打开器时返回 unavailable |
 | access（Guard 拒绝） | `access.read_only` `access.write_expired`（写模式已到期自动回只读） `access.domain_read_only` `access.out_of_scope`（远程动作的目标资产不在授权清单内，拨号前拒绝） `access.confirm_required` `access.confirm_declined` `access.confirm_busy` `access.confirm_rate_limited` `access.approver_required` `access.policy` `access.unknown_action` `access.actor` `access.audit_outcome_failed`（动作已执行但结果审计没写进去） | 用户取消原生确认 = `access.confirm_declined`，页面须把相关开关恢复原状并显示「已取消」 |
 | credential | `credential.keystore_unavailable` `credential.in_use` `credential.decrypt_failed` | 钥匙串不可用时拒绝保存凭据 |
 | domain | `domain.name_taken` `domain.pin_needs_tls` `domain.pin_no_such_host` `domain.pin_unchanged` `domain.pin_full` `domain.pin_changed` | pin 相关：明文域不能固定；主机不在服务器列表；公钥已固定；该主机已有 2 个 pin；确认框等待期间该主机的 pin 被别处改动（重新操作即可） |
@@ -40,10 +41,11 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | settings | `settings.key_not_allowed` `settings.invalid_value` | 通用设置只接受界面偏好白名单 |
 | net / ldap | `net.dns.*` `net.tcp.*` `ldap.tls.*`（含 `ldap.tls.pin_mismatch`）`ldap.bind.*` `ldap.kerberos.*` `ldap.rootdse.failed` `ldap.config.*` `ldap.modify.insecure_password` | 来自协议层，随 `stage` 给出失败阶段 |
 | directory | `directory.invalid_filter`（带位置与原因，不发请求）`directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired`（连接重建后旧分页游标失效，重新查询）`directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter`（MCP 来源按敏感属性过滤）`directory.query_name_taken` `directory.query_bad_name` `directory.query_filter_too_long` `directory.query_base_too_long` `directory.query_too_many_attrs` `directory.query_bad_attr`（保存查询的字段校验） | 目录读取与保存查询 |
-| ssh / remote（#28，服务层；IPC 随 #29/#30 绑定） | `ssh.handshake.failed` `ssh.hostkey.changed`（主机密钥与已记录的不一致、或服务器不再提供已固定类型的密钥，**阻断**，未发送凭据；须经「替换主机密钥」显式处置）`ssh.hostkey.rejected` `ssh.hostkey.unsupported` `ssh.hostkey.failed` `ssh.auth.failed` `ssh.key.invalid` `ssh.key.passphrase_required` `ssh.config.invalid` `ssh.session.failed` `ssh.exec.exit_missing` `ssh.connection.lost` `ssh.known_host.not_found` `ssh.known_host.changed`（确认期间已固定的记录被改动，需重新操作）`ssh.known_host.unchanged` `remote.invalid_target` `remote.credential_kind` | 阶段 `dns`/`tcp`/`handshake`/`hostkey`/`auth`；首次连接的主机密钥经原生确认框（SHA256 指纹）固定到 `ssh_known_hosts` |
+| ssh / remote（#28，服务层；#29 起由 `RemoteOpsService` 绑定） | `ssh.handshake.failed` `ssh.hostkey.changed`（主机密钥与已记录的不一致、或服务器不再提供已固定类型的密钥，**阻断**，未发送凭据；须经「替换主机密钥」显式处置）`ssh.hostkey.rejected` `ssh.hostkey.unsupported` `ssh.hostkey.failed` `ssh.auth.failed` `ssh.key.invalid` `ssh.key.passphrase_required` `ssh.config.invalid` `ssh.session.failed` `ssh.exec.exit_missing` `ssh.connection.lost` `ssh.known_host.not_found` `ssh.known_host.changed`（确认期间已固定的记录被改动，需重新操作）`ssh.known_host.unchanged` `remote.invalid_target` `remote.credential_kind` | 阶段 `dns`/`tcp`/`handshake`/`hostkey`/`auth`；首次连接的主机密钥经原生确认框（SHA256 指纹）固定到 `ssh_known_hosts` |
 | 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |
 | remote（#27） | `remote.device_not_found` `remote.unsupported_protocol` `remote.invalid_request` `remote.failed` `remote.audit_incomplete` | 远程会话服务；Guard 拒绝沿用 `access.*` |
 | remote 连接配置（#26 PR-A3） | `remote.not_configured`（设备尚未保存远程连接配置，连接前拒绝并审计）`remote.conn_invalid`（配置不合法）`remote.credential_required`（未指定凭据，且设备没有默认凭据） | 配置由 `DeviceConnService` 保存；配置缺失时远程连接一律拒绝 |
+| remote 终端、命令与系统信息（#29） | `remote.terminal_not_found`（会话不存在或已结束）`remote.terminal_exists`（会话 ID 重复）`remote.terminal_limit`（同时打开的终端达到 16）`remote.sysinfo_failed`（查询返回非零退出码）`remote.sysinfo_invalid`（输出无法解析） | `RemoteOpsService` 的错误码。`remote.unsupported_protocol` 同样用于：SSH 设备的 PowerShell 执行与系统信息、WinRM 设备开终端。Guard 拒绝沿用 `access.*` |
 | 在线探测（#25） | `asset.probe_canceled`（探测被取消：不写记录、不推送结果）`asset.probe_failed`（探测过程出错）`invalid_argument`（探测间隔不在 300–86400 秒之间，或未选择设备）。拨号前的未授权拒绝不是错误：该设备的结果带 `access.out_of_scope`，`online` 为空，且不发出任何包 | `AssetService.Probe` / `SetProbeConfig` |
 | 授权范围（#26） | `asset.scope_stale`（预览之后范围或授权状态变了：整笔不写，重新预览后再提交）`asset.still_out_of_scope`（显式授权后仍在范围外：域闸门未开，或被排除规则拦住；整笔回滚）`asset.observed_ip_refused`（探测回填的对象不是已授权的目录设备：手工设备与未授权设备的探测结果不写回台账，`SetObservedIP` 直接拒绝）。提交前的预检在 Guard 之前拒绝、不写审计；确认之后在事务内发现的（确认期间范围或授权状态变了），整笔回滚并写一条失败审计（`gr.Finish`） | 范围预览与授权写入（`AssetService.SetAuthorized`、`AccessService.AddScope` 等） |
 | winrm（#27） | `winrm.dns.*` `winrm.tcp.*` `winrm.tls.*`（含 `winrm.tls.pin_mismatch`、`unknown_authority`、`hostname_mismatch`、`cert_expired`）`winrm.auth.rejected` `winrm.auth.failed` `winrm.kerberos.salt_unsupported` `winrm.shell.*` `winrm.exec_timeout` `winrm.session_closed`（会话已关闭，之后的请求直接拒绝、不再发起认证） `winrm.stdin_unsupported` `winrm.output_write_failed` `winrm.output_too_large` `winrm.cancelled` `winrm.cancel_unverified`（已要求终止但没能确认远端进程退出，按「可能仍在运行」处理） | 随 `stage`（dns/tcp/tls/auth/shell）给出；Kerberos 取票据失败沿用 `ldap.kerberos.*` |
@@ -55,7 +57,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 |---|---|
 | `Info()` → `SystemInfoDTO` | 版本、平台、是否开发模式、数据目录、操作者 |
 | `Health()` → `HealthDTO` | 各组件状态（数据库、钥匙串…），`status: ok/degraded` |
-| `OpenExternal(url)` | 仅 `http/https`，用系统浏览器打开；其他协议一律拒绝 |
+| `OpenExternal(url)` | 仅 `http/https`（≤2048 字节、无控制/双向格式字符），经 Guard（`system.open_external`，高风险、Go 侧原生确认框展示完整地址、两段式审计）确认后用系统浏览器打开；其他协议或非法地址一律拒绝 |
 
 ### DomainService
 | 方法 | 说明 |
@@ -189,7 +191,7 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.probe`（手动
 **安全相关开关（读写模式、审批人约束、风险阈值）不在这里**，只能走 `AccessService` 的专用方法。
 
 ### RemoteService（#27）
-远程会话的**只读状态与断开**。刻意不提供 `Connect`/`Exec`：连接与命令执行目前只有 Go 侧内置功能能发起（终端 #28 落地后再按需开放），页面没有直接下发远程命令的入口。
+远程会话的**只读状态与断开**。连接、终端与命令执行不在这里，见下方 `RemoteOpsService`（#29）。
 | 方法 | 说明 |
 |---|---|
 | `Sessions()` → `RemoteStatusDTO[]` | 当前会话（设备 × 凭据）及状态 |
@@ -206,6 +208,21 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.probe`（手动
 | `Delete(assetId)` | 删除配置并断开该资产上的远程会话，经 `Guard` 写审计。只读模式返回 `access.read_only` |
 
 `DeviceConnDTO{assetId,configured,protocol,port,https,winrmAuth,skipVerify,caPem,defaultCredentialId,updatedAt}`。`protocol` ∈ `ssh|winrm`；`port` 为 0 时取协议默认端口（ssh 22，WinRM HTTP 5985，HTTPS 5986）；`winrmAuth` ∈ `ntlm|kerberos|basic`，`basic` 只能用于 HTTPS。ssh 配置不得设置 HTTPS、认证方式、跳过校验或 CA。`defaultCredentialId` 必须存在于默认项目。
+
+### RemoteOpsService（#29）
+交互终端、命令执行与系统信息。页面只传资产 ID、凭据 ID 与会话 ID：会话 ID 由页面生成（32 位十六进制），服务端只检查非空与长度上限（64）。拨号地址仍只来自资产记录并经 `Guard.AuthorizeDial`，与 `RemoteService` 相同。高风险确认由 Go 侧 `access.Confirmer` 弹出，方法没有确认参数。
+
+| 方法 | 说明 |
+|---|---|
+| `OpenTerminal(TerminalOpenDTO, Channel<TerminalChunkDTO>)` → `TerminalDoneDTO` | 仅 SSH 设备（OpenSSH PTY）；WinRM 设备返回 `remote.unsupported_protocol`（WinRS 没有 PTY）。每次打开都经高风险确认（动作 `remote.shell`）。**阻塞到终端结束**，输出经通道实时推送；`exitCode` 为远端 shell 退出码，非零不是错误。页面关闭或调用方取消（如关标签）按正常结束处理：返回 nil 错误，`exitCode` 不作保证。会话 ID 重复返回 `remote.terminal_exists`，同时打开的终端达到 16 个返回 `remote.terminal_limit` |
+| `TerminalWrite(sessionID, data)` | `data` 是原始文本（不是 base64）。输入不进审计也不写日志，审计只记打开与结束。未知或已结束的会话返回 `remote.terminal_not_found` |
+| `TerminalResize(sessionID, cols, rows)` | 页面尺寸变化时调用。错误码同上 |
+| `TerminalClose(sessionID)` | 结束终端并释放远端会话。页面关标签或卸载时调用。错误码同上 |
+| `Exec(ExecDTO, Channel<ExecChunkDTO>)` → `ExecResultDTO` | 每条命令都经高风险确认（动作 `remote.exec`）。SSH 设备：`powerShell` 为真返回 `remote.unsupported_protocol`；审计只记命令的 SHA-256、长度、程序名与退出码。WinRM 设备：经 WinRS 执行，PowerShell 模式以 `-EncodedCommand` 传入脚本，完整命令行（`powershell.exe …` 前缀加 base64 编码后的脚本）超过 8000 字符直接报错，不分段。两种设备的审计都不记命令原文（参数里可能有口令）。stdout 与 stderr 分通道实时推送；非零退出码不是错误 |
+| `SystemInfo(assetID, credentialID)` → `DeviceSystemInfoDTO` | WinRM 设备的固定只读 PowerShell 查询，输出 JSON。低风险（动作 `remote.query`），每次都写审计。SSH 设备返回 `remote.unsupported_protocol`；查询返回非零退出码时为 `remote.sysinfo_failed`，输出无法解析时为 `remote.sysinfo_invalid` |
+
+- 终端与命令输出一律是 base64 编码的原始字节：JSON 字符串装不下任意字节，UTF-8 字符也可能被切在两段之间，页面用流式解码器拼接。
+- 会话与命令历史只在页面内存里，不建 `remote_sessions`、`command_history` 表：页面卸载或进程退出即丢失。
 
 ## 4. 审计的两阶段
 

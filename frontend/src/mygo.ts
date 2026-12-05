@@ -297,6 +297,22 @@ export interface DeviceConnDTO {
   updatedAt?: string;
 }
 
+/** DeviceSystemInfoDTO 是 WinRM 设备的系统信息（固定的只读查询）。LastBoot 为 UTC 的 RFC3339 文本，查不到时为空。 */
+export interface DeviceSystemInfoDTO {
+  computerName: string;
+  osCaption: string;
+  osVersion: string;
+  osBuild: string;
+  servicePack: string;
+  updateRevision: number;
+  lastBoot: string;
+  manufacturer: string;
+  model: string;
+  memoryBytes: number;
+  cpuName: string;
+  cpuCores: number;
+}
+
 /** DirAddDTO 新建条目。 */
 export interface DirAddDTO {
   domainId: string;
@@ -530,6 +546,28 @@ export interface EnabledDTO {
   dn: string;
   enabled: boolean;
   expect: ExpectDTO;
+}
+
+/** ExecChunkDTO 是命令输出的一段（base64）。Stream 为 stdout 或 stderr。 */
+export interface ExecChunkDTO {
+  stream: string;
+  data: string;
+}
+
+/**
+ * ExecDTO 是命令执行的入参。CredentialID 为空时使用设备保存的默认凭据。
+ * PowerShell 只对 WinRM 有效；SSH 设备用 PowerShell 模式会被拒绝（remote.unsupported_protocol）。
+ */
+export interface ExecDTO {
+  assetId: string;
+  credentialId: string;
+  line: string;
+  powerShell: boolean;
+}
+
+/** ExecResultDTO 是命令结束时的退出码。非零退出码不是错误。 */
+export interface ExecResultDTO {
+  exitCode: number;
 }
 
 /** Expect 是乐观并发的期望值：UI 打开条目时读到的 whenChanged / uSNChanged。任一非空且与当前不同即视为冲突。 */
@@ -1335,6 +1373,31 @@ export interface SystemInfoDTO {
   operator: string;
 }
 
+/**
+ * TerminalChunkDTO 是终端输出的一段原始字节（base64）。页面解码成 Uint8Array 直接写进 xterm，
+ * 多字节字符被切在两段之间也不会出错（字符串 JSON 装不下任意字节，所以不用字符串）。
+ */
+export interface TerminalChunkDTO {
+  data: string;
+}
+
+/** TerminalDoneDTO 是终端结束时远端的退出码；页面主动关闭时为 0（退出码不是错误）。 */
+export interface TerminalDoneDTO {
+  exitCode: number;
+}
+
+/**
+ * TerminalOpenDTO 是打开交互终端的入参（#29）。只有资产 ID 与凭据 ID：拨号地址只来自资产记录，经 Guard.AuthorizeDial 判定（plan §2.5）。
+ * SessionID 由页面生成，之后用它写入、调整大小与关闭。
+ */
+export interface TerminalOpenDTO {
+  sessionId: string;
+  assetId: string;
+  credentialId: string;
+  cols: number;
+  rows: number;
+}
+
 /** TestResultDTO 是一次连接测试的最终结果。测试失败不是调用失败：诊断在 error / stages 里。 */
 export interface TestResultDTO {
   ok: boolean;
@@ -1455,7 +1518,7 @@ export const SystemService = {
   health: bind<[], HealthDTO>("SystemService.Health", () => []),
   /** Info 返回版本、平台、数据目录与当前操作者。 */
   info: bind<[], SystemInfoDTO>("SystemService.Info", () => []),
-  /** OpenExternal 在系统浏览器打开 http(s) 链接。主窗口禁止一切站外导航，外链只能经此显式动作。 */
+  /** OpenExternal 经 Go 侧原生确认框展示完整地址后，在系统浏览器打开 http(s) 链接。主窗口禁止一切站外导航，外链只能经此显式动作。 */
   openExternal: bind<[string], void>("SystemService.OpenExternal", (url: string) => [url]),
 } as const;
 
@@ -1715,8 +1778,8 @@ export const SettingsService = {
 /**
  * RemoteService 暴露远程会话的只读状态与「断开」。
  *
- * 刻意不提供 Connect / Exec：连接与命令执行目前只有 Go 侧内置功能可以发起（设备授权清单 #26 与终端 #28 落地后再按需开放），
- * 页面没有任何能直接下发远程命令的入口；断开是收紧动作，不需要确认。
+ * 刻意不在这里提供 Connect / Exec：命令执行、交互终端与系统信息走 RemoteOpsService（remote_ops.go），那里的每个入口都先过授权范围与 Guard。
+ * 断开是收紧动作，不需要确认。
  */
 export const RemoteService = {
   /** Disconnect 断开资产上的远程会话；credentialId 为空则断开该资产的全部会话。返回断开的会话数。 */
@@ -1736,6 +1799,34 @@ export const DeviceConnService = {
    * 页面不回传确认凭证，也没有任何确认参数（AGENTS.md「高风险确认不经过页面」）。
    */
   save: bind<[DeviceConnDTO], DeviceConnDTO>("DeviceConnService.Save", (in_: DeviceConnDTO) => [in_]),
+} as const;
+
+/**
+ * RemoteOpsService 暴露交互终端、命令执行与系统信息（#29）。
+ *
+ * 入参只有资产 ID 与凭据 ID，没有地址、realm、KDC 或确认凭证：页面无法指定拨号目标，高风险确认由 Go 侧 access.Confirmer 完成（AGENTS.md）。
+ * 每个调用都进 remoteops 门面：授权范围与配置预检、协议分流、Guard 风险确认与审计都在 Go 侧。
+ */
+export const RemoteOpsService = {
+  /**
+   * Exec 在设备上执行一条命令；stdout 与 stderr 实时经 out 推送（base64），返回远端退出码。
+   * 执行前经 Guard 做高风险确认（SSH 由 sshconn 的会话确认；WinRM 由 remote.Service 确认）。
+   */
+  exec: bind<[ExecDTO, Channel<ExecChunkDTO>], ExecResultDTO>("RemoteOpsService.Exec", (in_: ExecDTO, out: Channel<ExecChunkDTO>) => [in_, out]),
+  /**
+   * OpenTerminal 打开交互终端并阻塞到它结束；输出经 out 实时推送（base64 原始字节）。
+   * 只提供给 SSH 设备（WinRM 设备返回 remote.unsupported_protocol）。打开前经 Guard 做高风险确认（原生确认框，页面不参与）。
+   * 页面关闭通道或导航离开会取消 ctx，终端随之结束；页面主动结束用 TerminalClose。
+   */
+  openTerminal: bind<[TerminalOpenDTO, Channel<TerminalChunkDTO>], TerminalDoneDTO>("RemoteOpsService.OpenTerminal", (in_: TerminalOpenDTO, out: Channel<TerminalChunkDTO>) => [in_, out]),
+  /** SystemInfo 返回 WinRM 设备的系统信息（只读查询，低风险，每次都写审计）。SSH 设备不提供这项查询，门面以不支持的错误拒绝（见 remoteops.SystemInfo）。 */
+  systemInfo: bind<[string, string], DeviceSystemInfoDTO>("RemoteOpsService.SystemInfo", (assetID: string, credentialID: string) => [assetID, credentialID]),
+  /** TerminalClose 结束一个终端（页面关标签时调用）。未知或已结束的会话返回 remote.terminal_not_found。 */
+  terminalClose: bind<[string], void>("RemoteOpsService.TerminalClose", (sessionID: string) => [sessionID]),
+  /** TerminalResize 调整终端的行列数（页面尺寸变化时调用）。 */
+  terminalResize: bind<[string, number, number], void>("RemoteOpsService.TerminalResize", (sessionID: string, cols: number, rows: number) => [sessionID, cols, rows]),
+  /** TerminalWrite 把页面的输入写进终端。输入不进审计（与 sshconn 一致，审计只记打开与结束）。 */
+  terminalWrite: bind<[string, string], void>("RemoteOpsService.TerminalWrite", (sessionID: string, data: string) => [sessionID, data]),
 } as const;
 
 // ---- Events ----

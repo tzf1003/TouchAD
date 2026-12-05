@@ -238,7 +238,7 @@ func TestPinnedTypeGoneIsHostKeyChanged(t *testing.T) {
 	if !hostKeyFailed {
 		t.Fatal("应上报 hostkey 阶段失败")
 	}
-	// 没有固定类型时，同样的握手失败（对端不说 SSH 之类）仍是 handshake 错误，不被误判。
+	// 对照：去掉固定算法限制后，同一台服务器应能正常连接（说明上面失败确实源于固定算法不匹配；非 SSH 对端的握手失败另见 TestNotSSHServerIsHandshakeError）。
 	ep.HostKeyAlgorithms = nil
 	if _, err := Dial(context.Background(), ep, pwAuth("s3cret-pw"), acceptAll, nil); err != nil {
 		t.Fatalf("未固定时应正常连接：%v", err)

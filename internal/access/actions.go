@@ -80,6 +80,10 @@ const (
 	// 「以只读启动」（默认开）：开启=收紧（低风险），关闭=放松（高风险，须原生确认）。
 	ActEnableStartReadOnly  = "access.enable_start_read_only"
 	ActDisableStartReadOnly = "access.disable_start_read_only"
+	// ActSystemOpenExternal 在系统浏览器中打开 http(s) 外部链接（如终端输出里的 OSC 8 超链接）：
+	// 链接可能来自目标设备、不可信，因此属于高风险动作，须由 Go 侧原生确认框展示完整地址后确认，并写入审计。
+	// 打开浏览器不修改目录或远程设备，故不设 Write（只读模式下也可打开经操作员确认的链接）。
+	ActSystemOpenExternal = "system.open_external"
 )
 
 // Phase 2 的动作：目录读取（#15）。
@@ -220,6 +224,7 @@ func DefaultActions() map[string]ActionSpec {
 		ActDisableDistinctApprover: {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActEnableStartReadOnly:     {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskLow, AuditAllowed: true},
 		ActDisableStartReadOnly:    {Write: true, ExemptGlobalReadOnly: true, MinRisk: RiskHigh, AuditAllowed: true},
+		ActSystemOpenExternal:      {MinRisk: RiskHigh, AuditAllowed: true},
 		// 目录读取：只读，不受只读模式约束，不改目标环境。
 		ActDirectoryConnect:       {MinRisk: RiskLow, AuditAllowed: true, Dial: true},
 		ActDirectoryRead:          {MinRisk: RiskLow},

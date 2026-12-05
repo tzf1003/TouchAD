@@ -196,3 +196,26 @@ func TestTitleForShowsStageOnlyForMultiLevel(t *testing.T) {
 		t.Fatalf("两级应标明第几级: %q", got)
 	}
 }
+
+// 终端外链上限 2048 字符，完整地址放进风险项时不得被截断，操作员必须能看到尾部路径与查询参数。
+func TestConfirmDetailShowsMaxLengthExternalURLInFull(t *testing.T) {
+	prefix := "https://example.com/"
+	suffix := "/tail?check=ok"
+	fullURL := prefix + strings.Repeat("a", 2048-len(prefix)-len(suffix)) + suffix
+	req := access.ConfirmRequest{
+		Actor:     "local:op",
+		Action:    access.ActSystemOpenExternal,
+		Risk:      access.RiskHigh,
+		Summary:   "在系统浏览器中打开外部链接",
+		SummaryEN: "Open external link in the system browser",
+		Risks:     []string{"完整地址：" + fullURL},
+		RisksEN:   []string{"Full URL: " + fullURL},
+		Targets:   []string{"example.com"},
+	}
+	for _, lang := range []string{LangZH, LangEN} {
+		d := confirmDetail(req, lang)
+		if !strings.Contains(d, fullURL) {
+			t.Errorf("%s 确认框截断了 2048 字节的完整链接:\n%s", lang, d)
+		}
+	}
+}

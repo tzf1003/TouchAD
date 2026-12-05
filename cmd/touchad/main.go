@@ -78,6 +78,7 @@ func main() {
 		Confirmer: platform.NativeConfirmer{Parent: win.Load, Lang: ui.Language},
 		UI:        ui,
 		Files:     platform.FilePicker{Parent: win.Load, Lang: ui.Language},
+		OpenURL:   mygo.Shell.OpenExternal,
 	}, logger)
 	mygo.Bind(a.Bindings()...)
 

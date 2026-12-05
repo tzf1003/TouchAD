@@ -55,6 +55,16 @@ func Code(err error) string {
 	return ""
 }
 
+// CodeOr 取 err 的稳定错误码：任何实现了 ErrorCode() 的错误都行，包括 access.DeniedError；都没有时返回 fallback。
+// 与 Code 不同，Code 只认 *Error，供既有调用方保持原行为（它们依赖"不是 *Error 就是空串"）。
+func CodeOr(err error, fallback string) string {
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) && coded.ErrorCode() != "" {
+		return coded.ErrorCode()
+	}
+	return fallback
+}
+
 // 常用错误码。
 const (
 	CodeInvalidArgument     = "invalid_argument"

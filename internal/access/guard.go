@@ -576,9 +576,9 @@ func (g *Guard) readOnlyDenial(ctx context.Context, spec ActionSpec, domainID st
 	return "", "", nil
 }
 
-// StillWritable 在实际执行写入前最后一次复核只读状态（Check 之后可能经过确认框、建连等耗时步骤）。
-// 不写审计：调用方把错误交给 Grant.Finish，记入结果审计。
-func (g *Guard) StillWritable(ctx context.Context, action, domainID string) error {
+// WriteGate 只判定只读状态（全局只读与域只读），不写审计。被拒时返回 *DeniedError，码与 Check 的只读拒绝相同。
+// 用于「请求在 Check 之前就不能写」的场景（如保存配置须先于参数校验判只读，与 Delete 的顺序对称）。
+func (g *Guard) WriteGate(ctx context.Context, action, domainID string) error {
 	spec, ok := g.actions[action]
 	if !ok {
 		return &DeniedError{Action: action, Code: "access.unknown_action", Reason: "未注册的操作：" + action}
@@ -588,9 +588,20 @@ func (g *Guard) StillWritable(ctx context.Context, action, domainID string) erro
 		return err
 	}
 	if code != "" {
-		return &DeniedError{Action: action, Code: code, Reason: reason + "（执行前复核，操作未执行）"}
+		return &DeniedError{Action: action, Code: code, Reason: reason}
 	}
 	return nil
+}
+
+// StillWritable 在实际执行写入前最后一次复核只读状态（Check 之后可能经过确认框、建连等耗时步骤）。
+// 不写审计：调用方把错误交给 Grant.Finish，记入结果审计。
+func (g *Guard) StillWritable(ctx context.Context, action, domainID string) error {
+	err := g.WriteGate(ctx, action, domainID)
+	var denied *DeniedError
+	if errors.As(err, &denied) && denied.Code != "access.unknown_action" {
+		return &DeniedError{Action: denied.Action, Code: denied.Code, Reason: denied.Reason + "（执行前复核，操作未执行）"}
+	}
+	return err
 }
 
 // GlobalReadOnly 报告当前是否处于只读：默认只读（fail closed）；写模式到期即视为只读。
