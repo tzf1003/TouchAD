@@ -278,19 +278,30 @@ func normalize(c store.DeviceConn) (store.DeviceConn, error) {
 	return c, nil
 }
 
-// checkCAPEM 要求 CA 是一个或多个 PEM 证书：只接受 CERTIFICATE 块，且每一块都能解析。
+// checkCAPEM 要求 CA 是一个或多个 PEM 证书：只接受 CERTIFICATE 块，每一块都能解析，
+// 且块前、块间、块后除空白外不得夹杂任何非 PEM 文本。
 func checkCAPEM(s string) error {
-	// pem.Decode 会静默跳过 BEGIN 行之前的文字，这里要求内容以 BEGIN 行开头，避免把夹杂的内容当成合法 PEM 保存。
-	if !strings.HasPrefix(strings.TrimSpace(s), "-----BEGIN ") {
-		return errs.New(CodeInvalid, "CA 必须是 PEM 格式的证书")
-	}
-	rest := []byte(s)
+	rest := bytes.TrimSpace([]byte(s))
 	n := 0
-	for {
-		var blk *pem.Block
-		blk, rest = pem.Decode(rest)
-		if blk == nil {
-			break
+	for len(rest) > 0 {
+		// pem.Decode 会静默跳过 BEGIN 行之前的非 PEM 文本（包括两块之间与未闭合的假 BEGIN 行），
+		// 因此每轮都先校验当前首行是完整的 PEM 起始行，且本次解码没有跳过任何前缀或伪造块。
+		line, _, _ := bytes.Cut(rest, []byte("\n"))
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if !bytes.HasPrefix(line, []byte("-----BEGIN ")) || !bytes.HasSuffix(line, []byte("-----")) {
+			return errs.New(CodeInvalid, "CA 必须是 PEM 格式的证书")
+		}
+		headerType := string(line[len("-----BEGIN ") : len(line)-len("-----")])
+		if headerType == "" {
+			return errs.New(CodeInvalid, "CA 必须是 PEM 格式的证书")
+		}
+		blk, next := pem.Decode(rest)
+		if blk == nil || blk.Type != headerType {
+			return errs.New(CodeInvalid, "CA 必须是 PEM 格式的证书")
+		}
+		consumed := rest[:len(rest)-len(next)]
+		if bytes.Contains(consumed[1:], []byte("-----BEGIN ")) {
+			return errs.New(CodeInvalid, "CA 必须是 PEM 格式的证书")
 		}
 		if blk.Type != "CERTIFICATE" {
 			return errs.New(CodeInvalid, "CA 只能是 CERTIFICATE 类型的 PEM")
@@ -299,8 +310,9 @@ func checkCAPEM(s string) error {
 			return errs.New(CodeInvalid, "CA 证书无法解析")
 		}
 		n++
+		rest = bytes.TrimSpace(next)
 	}
-	if n == 0 || len(bytes.TrimSpace(rest)) != 0 {
+	if n == 0 {
 		return errs.New(CodeInvalid, "CA 必须是 PEM 格式的证书")
 	}
 	return nil
