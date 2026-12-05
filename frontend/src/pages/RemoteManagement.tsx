@@ -1,28 +1,36 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { Play, Plus, RefreshCw, X } from "lucide-react";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Play, Plus, RefreshCw, Settings2, ShieldAlert, ShieldCheck, Unplug, X } from "lucide-react";
+import { useEffect, useId, useReducer, useRef, useState } from "react";
 import { Channel } from "mygo-runtime";
+import { DeviceConnDialog } from "@/components/DeviceConnDialog";
 import { ErrorState } from "@/components/ErrorState";
 import { Notice } from "@/components/Notice";
+import { ScopePlanDialog } from "@/components/ScopePlanDialog";
 import { TerminalView } from "@/components/TerminalView";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Check, Field, Select, TextInput } from "@/components/ui/field";
 import { useI18n } from "@/i18n";
+import { useAccessState } from "@/lib/access";
 import { toAppError, type AppError } from "@/lib/errors";
 import { appendCapped, decodeBase64, StreamDecoder } from "@/lib/remoteOutput";
+import { formatIpSourceMeta, scopeVerdictSummary } from "@/lib/scopeError";
 import { TerminalSession, type TerminalState } from "@/lib/terminalSession";
 import {
   AssetService,
   CredentialService,
   DeviceConnService,
+  events,
   RemoteOpsService,
+  RemoteService,
   SystemService,
   type AssetListRequest,
   type DeviceConnDTO,
   type DeviceSystemInfoDTO,
   type ExecChunkDTO,
+  type RemoteStatusDTO,
+  type ScopePlan,
 } from "@/mygo";
 
 /** 设备列表只取目录中存在的对象；能否操作由后端授权检查决定，页面不做范围判断。 */
@@ -99,15 +107,32 @@ function SysInfo({ info }: { info: DeviceSystemInfoDTO }) {
 }
 
 export function RemoteManagement() {
-  const { t, errorText } = useI18n();
+  const { t, lang, errorText } = useI18n();
+  const qc = useQueryClient();
+  const roReasonId = useId();
+  const accessState = useAccessState();
+  const readOnly = accessState.data?.readOnly ?? true;
+
   const assets = useQuery({ queryKey: ["remote", "assets"], queryFn: () => AssetService.list(DEVICE_LIST) });
   const creds = useQuery({ queryKey: ["credentials"], queryFn: () => CredentialService.list() });
+  const sessions = useQuery({ queryKey: ["remote", "sessions"], queryFn: () => RemoteService.sessions() });
 
   const [assetId, setAssetId] = useState("");
   const [pickedCred, setPickedCred] = useState("");
+  const [connDialogOpen, setConnDialogOpen] = useState(false);
+  const [authPlan, setAuthPlan] = useState<{ plan: ScopePlan; authorized: boolean } | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<AppError | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
   const conn = useQuery({
     queryKey: ["remote", "conn", assetId],
     queryFn: () => DeviceConnService.get(assetId),
+    enabled: assetId !== "",
+  });
+  const scopeQ = useQuery({
+    queryKey: ["asset", "scope", assetId],
+    queryFn: () => AssetService.scope(assetId),
     enabled: assetId !== "",
   });
   // 只信任与当前所选设备一致的结果，避免切换设备时短暂显示上一台的状态。
@@ -117,7 +142,55 @@ export function RemoteManagement() {
   const isWinrm = configured && cfg?.protocol === "winrm";
   // 没有手选凭据时用设备的默认凭据；两者都没有则由后端以 remote.credential_required 拒绝。
   const credentialId = pickedCred !== "" ? pickedCred : (cfg?.defaultCredentialId ?? "");
-  const hostname = assets.data?.items.find((a) => a.id === assetId)?.hostname ?? assetId;
+  const selectedAsset = assets.data?.items.find((a) => a.id === assetId);
+  const hostname = selectedAsset?.hostname ?? assetId;
+  const verdict = scopeQ.data;
+  const isAuthorized = verdict ? verdict.authorized : selectedAsset?.authorization === "authorized";
+  const isExcluded = verdict?.excluded === true;
+  const activeSessions = (sessions.data ?? []).filter(
+    (s) => s.assetId === assetId && s.state !== "disconnected" && s.state !== "idle",
+  );
+  const ipMeta = selectedAsset ? formatIpSourceMeta(t, lang, selectedAsset.ip ?? "", selectedAsset.fieldSources?.ip) : null;
+
+  // 订阅后端远程会话状态事件：撤销授权或断开连接后，立即刷新会话与设备授权态。
+  useEffect(() => {
+    const off = events.remoteStatus.on((st: RemoteStatusDTO) => {
+      void qc.invalidateQueries({ queryKey: ["remote", "sessions"] });
+      if (st.state === "disconnected") {
+        void qc.invalidateQueries({ queryKey: ["remote", "assets"] });
+        if (st.assetId === assetId) {
+          void qc.invalidateQueries({ queryKey: ["asset", "scope", assetId] });
+          if (st.reason) {
+            setStatusNotice(t("rm.sessions.disconnected", { reason: st.reason }));
+          }
+        }
+      }
+    });
+    return () => off();
+  }, [qc, assetId, t]);
+
+  async function startAuthToggle(authorize: boolean) {
+    if (assetId === "" || authBusy) return;
+    setAuthBusy(true);
+    setAuthError(null);
+    setStatusNotice(null);
+    try {
+      const plan = await AssetService.authorizePreview(assetId, authorize);
+      setAuthPlan({ plan, authorized: authorize });
+    } catch (e) {
+      setAuthError(toAppError(e));
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  const disconnectAll = useMutation({
+    mutationFn: () => RemoteService.disconnect(assetId, ""),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["remote", "sessions"] });
+    },
+    onError: (e) => setAuthError(toAppError(e)),
+  });
 
   // 终端输出里的外链交由 Go 侧 SystemService.OpenExternal 处理：由 access.Confirmer 弹系统原生确认框展示完整地址。
   const [linkCancelled, setLinkCancelled] = useState(false);
@@ -222,6 +295,9 @@ export function RemoteManagement() {
   function pickDevice(id: string) {
     setAssetId(id);
     setPickedCred("");
+    setAuthPlan(null);
+    setAuthError(null);
+    setStatusNotice(null);
     setOutput("");
     setTruncated(false);
     setExitCode(null);
@@ -289,6 +365,90 @@ export function RemoteManagement() {
           {creds.isError ? <ErrorState error={toAppError(creds.error)} /> : null}
           {assets.data?.items.length === 0 ? <Notice>{t("rm.noDevices")}</Notice> : null}
           {creds.data?.length === 0 ? <Notice>{t("rm.noCredentials")}</Notice> : null}
+          {assetId !== "" && selectedAsset ? (
+            <div className="space-y-2 rounded-md border bg-sunken p-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">{t("rm.auth.status")}</span>
+                  {isAuthorized ? (
+                    <Badge variant="success">
+                      <ShieldCheck />
+                      {t("rm.auth.inScope")}
+                    </Badge>
+                  ) : isExcluded ? (
+                    <Badge variant="destructive">
+                      <ShieldAlert />
+                      {t("rm.auth.excluded")}
+                    </Badge>
+                  ) : (
+                    <Badge variant="secondary">
+                      <ShieldAlert />
+                      {t("rm.auth.outOfScope")}
+                    </Badge>
+                  )}
+                  {configured && cfg ? (
+                    <Badge variant="outline">
+                      {t("rm.conn.summary", {
+                        protocol: cfg.protocol.toUpperCase(),
+                        port: cfg.port || (cfg.protocol === "ssh" ? 22 : cfg.https ? 5986 : 5985),
+                      })}
+                    </Badge>
+                  ) : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {isAuthorized ? (
+                    <Button
+                      size="sm"
+                      variant="destructive-outline"
+                      disabled={authBusy}
+                      onClick={() => void startAuthToggle(false)}
+                    >
+                      {t("rm.auth.revoke")}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={readOnly || authBusy}
+                      aria-describedby={readOnly ? roReasonId : undefined}
+                      onClick={() => void startAuthToggle(true)}
+                    >
+                      {t("rm.auth.authorize")}
+                    </Button>
+                  )}
+                  <Button size="sm" variant="outline" onClick={() => setConnDialogOpen(true)}>
+                    <Settings2 />
+                    {configured ? t("rm.conn.edit") : t("rm.conn.configure")}
+                  </Button>
+                </div>
+              </div>
+              {verdict ? <p className="text-xs text-muted-foreground">{scopeVerdictSummary(t, verdict)}</p> : null}
+              {ipMeta ? <p className="selectable font-mono text-xs text-muted-foreground">{ipMeta}</p> : null}
+              {!isAuthorized && readOnly ? (
+                <p id={roReasonId} className="text-xs text-muted-foreground">
+                  {t("scope.readOnlyHint")}
+                </p>
+              ) : null}
+              {activeSessions.length > 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2 text-xs">
+                  <span className="text-muted-foreground">
+                    {t("rm.sessions.active", { count: activeSessions.length })}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={disconnectAll.isPending}
+                    onClick={() => disconnectAll.mutate()}
+                  >
+                    <Unplug />
+                    {t("rm.sessions.disconnect")}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {statusNotice ? <Notice>{statusNotice}</Notice> : null}
+          {authError ? <ErrorState error={authError} title={t("common.opFailed")} /> : null}
           {conn.isError ? <ErrorState error={toAppError(conn.error)} /> : null}
           {assetId !== "" && conn.isSuccess && !configured ? <Notice tone="warning">{t("rm.notConfigured")}</Notice> : null}
           {isWinrm ? <Notice>{t("rm.winrmNote")}</Notice> : null}
@@ -436,6 +596,60 @@ export function RemoteManagement() {
             {sysinfo.data ? <SysInfo info={sysinfo.data} /> : null}
           </CardContent>
         </Card>
+      ) : null}
+      <ScopePlanDialog
+        plan={authPlan?.plan ?? null}
+        readOnly={readOnly}
+        onClose={() => setAuthPlan(null)}
+        onRefresh={async () => {
+          if (!authPlan || assetId === "") return;
+          const fresh = await AssetService.authorizePreview(assetId, authPlan.authorized);
+          setAuthPlan((cur) => (cur ? { ...cur, plan: fresh } : null));
+        }}
+        onSubmit={async (plan) => {
+          if (!authPlan || assetId === "") return;
+          await AssetService.setAuthorized(assetId, authPlan.authorized, plan.digest);
+          setAuthPlan(null);
+          setStatusNotice(
+            !plan.relax && plan.sessions > 0
+              ? t("scope.updatedClosed", { count: plan.sessions })
+              : t("scope.updated"),
+          );
+          await Promise.all([
+            qc.invalidateQueries({ queryKey: ["remote", "assets"] }),
+            qc.invalidateQueries({ queryKey: ["asset", "scope", assetId] }),
+            qc.invalidateQueries({ queryKey: ["access", "scopes"] }),
+            qc.invalidateQueries({ queryKey: ["remote", "sessions"] }),
+          ]);
+        }}
+      />
+
+      {assetId !== "" ? (
+        <DeviceConnDialog
+          open={connDialogOpen}
+          assetId={assetId}
+          hostname={hostname}
+          current={cfg}
+          credentials={creds.data ?? []}
+          readOnly={readOnly}
+          onClose={() => setConnDialogOpen(false)}
+          onSaved={async () => {
+            setConnDialogOpen(false);
+            setStatusNotice(t("devconn.saved"));
+            await Promise.all([
+              qc.invalidateQueries({ queryKey: ["remote", "conn", assetId] }),
+              qc.invalidateQueries({ queryKey: ["remote", "sessions"] }),
+            ]);
+          }}
+          onDeleted={async () => {
+            setConnDialogOpen(false);
+            setStatusNotice(t("devconn.deleted"));
+            await Promise.all([
+              qc.invalidateQueries({ queryKey: ["remote", "conn", assetId] }),
+              qc.invalidateQueries({ queryKey: ["remote", "sessions"] }),
+            ]);
+          }}
+        />
       ) : null}
     </div>
   );

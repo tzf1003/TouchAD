@@ -56,11 +56,14 @@ import { RemoteManagement } from "./RemoteManagement";
 
 type Mock = ReturnType<typeof vi.fn>;
 type Chan = { onmessage?: (chunk: unknown) => void };
-const assets = mygo.AssetService as unknown as Record<"list", Mock>;
+const assets = mygo.AssetService as unknown as Record<"list" | "scope" | "authorizePreview" | "setAuthorized", Mock>;
+const access = mygo.AccessService as unknown as Record<"state", Mock>;
 const creds = mygo.CredentialService as unknown as Record<"list", Mock>;
-const conns = mygo.DeviceConnService as unknown as Record<"get", Mock>;
+const conns = mygo.DeviceConnService as unknown as Record<"get" | "save" | "delete", Mock>;
+const remoteSvc = mygo.RemoteService as unknown as Record<"sessions" | "disconnect", Mock>;
 const remote = mygo.RemoteOpsService as unknown as Record<"exec" | "systemInfo" | "openTerminal" | "terminalClose", Mock>;
 const system = mygo.SystemService as unknown as Record<"openExternal", Mock>;
+const remoteEvents = mygo.events.remoteStatus as unknown as { emit: (p: unknown) => void };
 
 const asset: mygo.Asset = {
   id: "a1",
@@ -106,8 +109,11 @@ async function pickDevice(user: ReturnType<typeof userEvent.setup>) {
 beforeEach(() => {
   vi.clearAllMocks();
   xtermCapture.linkHandlers = [];
+  access.state.mockResolvedValue({ readOnly: false, distinctApprover: false, startReadOnly: true, defaultMinutes: 45, maxMinutes: 480 });
   assets.list.mockResolvedValue({ items: [asset], total: 1, offset: 0, limit: 200 });
+  assets.scope.mockResolvedValue({ authorized: true, excluded: false, ruleKind: "ou", rulePattern: "ou=workstations,dc=corp,dc=example" });
   creds.list.mockResolvedValue([cred]);
+  remoteSvc.sessions.mockResolvedValue([]);
 });
 
 describe("远程管理页", () => {
@@ -310,5 +316,121 @@ describe("终端会话的释放与外部链接", () => {
     unmount();
     expect(remote.terminalClose).toHaveBeenCalledTimes(2);
     expect(new Set(remote.terminalClose.mock.calls.map((c) => c[0]))).toEqual(new Set(sessionIds));
+  });
+});
+
+describe("远程管理页：授权状态、连接配置与会话同步", () => {
+  it("展示设备授权原因、IP 来源与时间；只读模式下「授权…」禁用，「撤销授权」仍可用", async () => {
+    const user = userEvent.setup();
+    access.state.mockResolvedValue({ readOnly: true, distinctApprover: false, startReadOnly: true, defaultMinutes: 45, maxMinutes: 480 });
+    assets.list.mockResolvedValue({
+      items: [
+        {
+          ...asset,
+          authorization: "unauthorized",
+          fieldSources: { ip: { source: "probe", at: "2026-12-02T03:04:00Z" } },
+        },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 200,
+    });
+    assets.scope.mockResolvedValue({ authorized: false, excluded: false, reason: "域不在范围内" });
+    conns.get.mockResolvedValue(conn({ configured: false, protocol: "", defaultCredentialId: "" }));
+
+    const { unmount } = renderPage(<RemoteManagement />);
+    await pickDevice(user);
+    expect(await screen.findByText("未授权")).toBeInTheDocument();
+    expect(screen.getByText("所在域尚未纳入远程管理范围")).toBeInTheDocument();
+    expect(screen.getByText(/IP 10\.0\.0\.5（来源：探测/)).toBeInTheDocument();
+    const authBtn = screen.getByRole("button", { name: "授权…" });
+    expect(authBtn).toBeDisabled();
+    expect(authBtn).toHaveAttribute("aria-describedby");
+    unmount();
+
+    // 已授权设备在只读模式下仍允许撤销授权（T4），并列出将断开的会话数。
+    assets.list.mockResolvedValue({ items: [asset], total: 1, offset: 0, limit: 200 });
+    assets.scope.mockResolvedValue({ authorized: true, excluded: false, ruleKind: "ou", rulePattern: "ou=workstations,dc=corp,dc=example" });
+    assets.authorizePreview.mockResolvedValue({
+      change: { op: "asset_set", assetId: "a1", authorized: false },
+      relax: false,
+      gained: [],
+      lost: [{ id: "a1", hostname: "lab-win01", domain: "corp.example", ou: "OU=Workstations", ip: "10.0.0.5", isDc: false, enabled: true, source: "ldap" }],
+      digest: "deadbeef12345678",
+      risks: [],
+      risksEn: [],
+      sessions: 2,
+      willDeny: true,
+    });
+    assets.setAuthorized.mockResolvedValue({ ...asset, authorization: "unauthorized" });
+
+    renderPage(<RemoteManagement />);
+    await pickDevice(user);
+    await user.click(await screen.findByRole("button", { name: "撤销授权" }));
+    expect(await screen.findByText("将立即断开 2 个远程会话，正在执行的命令会被中断。")).toBeInTheDocument();
+    expect(screen.getByText("该设备仍被范围规则覆盖，撤销将同时添加一条显式排除规则使其移出范围。")).toBeInTheDocument();
+    const revokeBtns = screen.getAllByRole("button", { name: "撤销授权" });
+    await user.click(revokeBtns[revokeBtns.length - 1]!);
+    await waitFor(() => expect(assets.setAuthorized).toHaveBeenCalledWith("a1", false, "deadbeef12345678"));
+  });
+
+  it("收到 remote:status 断开事件时刷新会话并提示断开原因", async () => {
+    const user = userEvent.setup();
+    conns.get.mockResolvedValue(conn({ protocol: "winrm" }));
+    remoteSvc.sessions.mockResolvedValue([
+      { assetId: "a1", credentialId: "c1", protocol: "winrm", state: "connected", generation: 1, at: "2026-12-05T00:00:00Z" },
+    ]);
+    renderPage(<RemoteManagement />);
+    await pickDevice(user);
+    expect(await screen.findByText("当前活动会话：1 个")).toBeInTheDocument();
+
+    remoteSvc.sessions.mockResolvedValue([]);
+    act(() => {
+      remoteEvents.emit({
+        assetId: "a1",
+        credentialId: "c1",
+        protocol: "winrm",
+        state: "disconnected",
+        reason: "授权已变更，已断开远程会话",
+        generation: 1,
+        at: "2026-12-05T00:01:00Z",
+      });
+    });
+    expect(await screen.findByText("远程会话已断开：授权已变更，已断开远程会话")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("当前活动会话：1 个")).toBeNull());
+  });
+
+  it("配置远程连接：保存成功刷新视图；skipVerify 取消原生确认时恢复勾选且不报错", async () => {
+    const user = userEvent.setup();
+    conns.get.mockResolvedValue(conn({ configured: false, protocol: "", defaultCredentialId: "" }));
+    conns.save.mockRejectedValueOnce(callError("access.confirm_declined")).mockResolvedValueOnce(conn({ protocol: "winrm", port: 5986, https: true, winrmAuth: "kerberos" }));
+
+    renderPage(<RemoteManagement />);
+    await pickDevice(user);
+    await user.click(await screen.findByRole("button", { name: "配置连接" }));
+    await user.selectOptions(await screen.findByLabelText("协议"), "winrm");
+    const skip = screen.getByLabelText("跳过 TLS 证书校验（高风险）");
+    await user.click(skip);
+    expect(skip).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "保存配置" }));
+    expect(await screen.findByText("已取消")).toBeInTheDocument();
+    expect(screen.getByLabelText("跳过 TLS 证书校验（高风险）")).not.toBeChecked();
+
+    await user.selectOptions(screen.getByLabelText("认证方式"), "kerberos");
+    await user.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(conns.save).toHaveBeenLastCalledWith(expect.objectContaining({ assetId: "a1", protocol: "winrm", https: true, winrmAuth: "kerberos", skipVerify: false })));
+    expect(await screen.findByText("远程连接配置已保存。")).toBeInTheDocument();
+  });
+
+  it("远程执行返回 access.out_of_scope 时按原因给出明确说明与出路", async () => {
+    const user = userEvent.setup();
+    conns.get.mockResolvedValue(conn({ protocol: "winrm" }));
+    remote.exec.mockRejectedValue(callError("access.out_of_scope", "地址不符：解析结果与登记的 IP 不一致"));
+    renderPage(<RemoteManagement />);
+    await pickDevice(user);
+    await user.type(await screen.findByLabelText("命令"), "hostname");
+    await user.click(screen.getByRole("button", { name: "执行" }));
+    expect(await screen.findByText("设备已授权，但它现在解析到的地址不在授权范围内。")).toBeInTheDocument();
+    expect(screen.getByText("请核对 DNS 解析结果，或更新台账里的 IP（更新后可能需要重新授权）。")).toBeInTheDocument();
   });
 });

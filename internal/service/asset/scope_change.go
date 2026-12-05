@@ -74,8 +74,8 @@ type ScopePlan struct {
 	RisksEN    []string      `json:"risksEn"`
 	// Sessions 是变更后将被断开的远程会话数（只在 PreviewScope 里填，不进摘要）。
 	Sessions int `json:"sessions"`
-	// denyAfter 表示取消授权后设备仍被范围规则放行，需要补一条显式排除行。
-	denyAfter bool
+	// WillDeny 表示取消授权后设备仍被范围规则放行，将补一条显式排除行使其移出范围。
+	WillDeny bool `json:"willDeny,omitempty"`
 }
 
 // ScopeResult 是提交的结果：实际写入的计划与断开的会话数。
@@ -84,23 +84,49 @@ type ScopeResult struct {
 	Closed int       `json:"closedSessions"`
 }
 
-// ScopeRule 是一条范围规则（资产的显式行不在这里列出，它们经授权操作管理）。
-type ScopeRule struct {
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"`
-	Effect     string    `json:"effect"`
-	DomainID   string    `json:"domainId,omitempty"`
+// ScopeDomainStat 是「项目与范围」界面里每个域的概览（已同步台数、当前在范围内台数、域闸门是否打开）。
+type ScopeDomainStat struct {
+	DomainID        string `json:"domainId"`
+	DomainName      string `json:"domainName"`
+	Open            bool   `json:"open"`
+	SyncedCount     int    `json:"syncedCount"`
+	AuthorizedCount int    `json:"authorizedCount"`
+}
+
+// ScopeAssetRule 是按单台设备显式授予或排除的规则（含设备展示字段与当前生效状态）。
+type ScopeAssetRule struct {
+	RuleID     string    `json:"ruleId"`
+	AssetID    string    `json:"assetId"`
+	Hostname   string    `json:"hostname"`
 	DomainName string    `json:"domainName,omitempty"`
-	Pattern    string    `json:"pattern"`
-	Note       string    `json:"note,omitempty"`
+	IP         string    `json:"ip,omitempty"`
+	Effect     string    `json:"effect"` // allow | deny
+	Source     string    `json:"source"` // ldap | manual
+	Authorized bool      `json:"authorized"`
 	CreatedBy  string    `json:"createdBy"`
 	CreatedAt  time.Time `json:"createdAt"`
 }
 
-// ScopeState 是范围总览：已打开的域与全部规则。
+// ScopeRule 是一条范围规则（资产的显式行单独列在 ExplicitAssets 中，经授权操作管理）。
+type ScopeRule struct {
+	ID           string    `json:"id"`
+	Kind         string    `json:"kind"`
+	Effect       string    `json:"effect"`
+	DomainID     string    `json:"domainId,omitempty"`
+	DomainName   string    `json:"domainName,omitempty"`
+	Pattern      string    `json:"pattern"`
+	Note         string    `json:"note,omitempty"`
+	MatchedCount int       `json:"matchedCount"`
+	CreatedBy    string    `json:"createdBy"`
+	CreatedAt    time.Time `json:"createdAt"`
+}
+
+// ScopeState 是范围总览：已打开的域、域统计、全部范围规则与按资产显式规则。
 type ScopeState struct {
-	OpenDomainIDs []string    `json:"openDomainIds"`
-	Rules         []ScopeRule `json:"rules"`
+	OpenDomainIDs  []string          `json:"openDomainIds"`
+	Domains        []ScopeDomainStat `json:"domains"`
+	Rules          []ScopeRule       `json:"rules"`
+	ExplicitAssets []ScopeAssetRule  `json:"explicitAssets"`
 }
 
 // ScopeVerdict 是单台设备的判定结果（设备详情里展示「为什么在/不在范围内」）。
@@ -215,7 +241,7 @@ func (s *Service) SetAuthorized(ctx context.Context, actor access.Actor, id stri
 	return s.Get(ctx, access.System, id)
 }
 
-// ListScopes 列出已打开的域与全部范围规则（只读）。
+// ListScopes 列出已打开的域、域统计、全部范围规则（含命中设备数）与按资产显式规则（只读）。
 func (s *Service) ListScopes(ctx context.Context, actor access.Actor) (ScopeState, error) {
 	if err := s.readCheck(ctx, actor, "查看授权范围规则", "View scope rules"); err != nil {
 		return ScopeState{}, err
@@ -236,18 +262,102 @@ func (s *Service) ListScopes(ctx context.Context, actor access.Actor) (ScopeStat
 	if err != nil {
 		return ScopeState{}, err
 	}
-	out := ScopeState{OpenDomainIDs: []string{}, Rules: []ScopeRule{}}
+	facts, err := s.st.Assets().ScopeFacts(ctx, store.DefaultProjectID)
+	if err != nil {
+		return ScopeState{}, err
+	}
+	gate := make(map[string]bool, len(open))
+	out := ScopeState{
+		OpenDomainIDs:  make([]string, 0, len(open)),
+		Domains:        make([]ScopeDomainStat, 0, len(doms)),
+		Rules:          []ScopeRule{},
+		ExplicitAssets: []ScopeAssetRule{},
+	}
 	for _, o := range open {
+		gate[o.DomainID] = true
 		out.OpenDomainIDs = append(out.OpenDomainIDs, o.DomainID)
+	}
+	synced := make(map[string]int, len(doms))
+	authed := make(map[string]int, len(doms))
+	factsByID := make(map[string]store.ScopeFact, len(facts))
+	activeFacts := make([]store.ScopeFact, 0, len(facts))
+	for _, f := range facts {
+		factsByID[f.ID] = f
+		if f.DirState == store.DirStateDeleted {
+			continue
+		}
+		activeFacts = append(activeFacts, f)
+		if f.Source == store.AssetSourceLDAP && f.DomainID != "" {
+			synced[f.DomainID]++
+			if access.Decide(f, gate, rules).Authorized {
+				authed[f.DomainID]++
+			}
+		}
+	}
+	for _, d := range doms {
+		out.Domains = append(out.Domains, ScopeDomainStat{
+			DomainID:        d.ID,
+			DomainName:      d.Name,
+			Open:            gate[d.ID],
+			SyncedCount:     synced[d.ID],
+			AuthorizedCount: authed[d.ID],
+		})
 	}
 	for _, r := range rules {
 		if r.Kind == store.ScopeKindAsset {
+			f, ok := factsByID[r.AssetID]
+			host := r.AssetID
+			domName, ip, src := "", "", ""
+			isAuth := false
+			if ok {
+				host, domName, ip, src = assetDisplayHost(f), f.DomainName, f.IP, f.Source
+				if domName == "" && f.DomainID != "" {
+					domName = names[f.DomainID]
+				}
+				isAuth = access.Decide(f, gate, rules).Authorized
+			}
+			out.ExplicitAssets = append(out.ExplicitAssets, ScopeAssetRule{
+				RuleID: r.ID, AssetID: r.AssetID, Hostname: host, DomainName: domName, IP: ip,
+				Effect: r.Effect, Source: src, Authorized: isAuth, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt,
+			})
 			continue
 		}
-		out.Rules = append(out.Rules, ScopeRule{ID: r.ID, Kind: r.Kind, Effect: r.Effect, DomainID: r.DomainID,
-			DomainName: names[r.DomainID], Pattern: r.Pattern, Note: r.Note, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt})
+		hits := 0
+		for _, f := range activeFacts {
+			if access.RuleMatches(f, r) {
+				hits++
+			}
+		}
+		out.Rules = append(out.Rules, ScopeRule{
+			ID: r.ID, Kind: r.Kind, Effect: r.Effect, DomainID: r.DomainID,
+			DomainName: names[r.DomainID], Pattern: r.Pattern, Note: r.Note,
+			MatchedCount: hits, CreatedBy: r.CreatedBy, CreatedAt: r.CreatedAt,
+		})
 	}
+	sort.SliceStable(out.ExplicitAssets, func(i, j int) bool {
+		a, b := out.ExplicitAssets[i], out.ExplicitAssets[j]
+		if a.Effect != b.Effect {
+			return a.Effect == store.ScopeAllow
+		}
+		if a.Hostname != b.Hostname {
+			return a.Hostname < b.Hostname
+		}
+		return a.AssetID < b.AssetID
+	})
 	return out, nil
+}
+
+func assetDisplayHost(f store.ScopeFact) string {
+	if f.Hostname != "" {
+		return f.Hostname
+	}
+	if f.FQDN != "" {
+		return f.FQDN
+	}
+	if f.IP != "" {
+		return f.IP
+	}
+	return f.ID
 }
 
 // ScopeOf 返回一台设备的范围判定：为什么在范围内或不在（只读，实时判定，§2.4）。
@@ -311,7 +421,7 @@ func planScope(ctx context.Context, st store.Store, in ScopeChange) (ScopePlan, 
 			r2 = append(r2, store.HostScope{Kind: store.ScopeKindAsset, Effect: store.ScopeAllow, AssetID: c.AssetID})
 		} else if access.Decide(f, g2, r2).Authorized {
 			// 显式允许删掉后设备仍被范围规则放行：补一条显式排除，否则「取消授权」成功返回却仍在线（§4.1）。
-			p.denyAfter = true
+			p.WillDeny = true
 			r2 = append(r2, store.HostScope{Kind: store.ScopeKindAsset, Effect: store.ScopeDeny, AssetID: c.AssetID})
 		}
 	}
@@ -476,7 +586,7 @@ func mutateScope(ctx context.Context, tx store.Store, p ScopePlan, actor access.
 			return sc.CreateHostScope(ctx, store.HostScope{ID: store.NewID(), ProjectID: store.DefaultProjectID,
 				Kind: store.ScopeKindAsset, Effect: store.ScopeAllow, AssetID: c.AssetID, CreatedBy: string(actor), CreatedAt: now})
 		}
-		if p.denyAfter {
+		if p.WillDeny {
 			return sc.CreateHostScope(ctx, store.HostScope{ID: store.NewID(), ProjectID: store.DefaultProjectID,
 				Kind: store.ScopeKindAsset, Effect: store.ScopeDeny, AssetID: c.AssetID, CreatedBy: string(actor), CreatedAt: now})
 		}

@@ -67,6 +67,11 @@ func Decide(f store.ScopeFact, gate map[string]bool, rules []store.HostScope) Ve
 	return Verdict{Reason: ReasonUnauthorized}
 }
 
+// RuleMatches 报告一条范围规则是否命中资产（不含域闸门与删除态；供界面统计规则命中设备数，与 Guard 实时判定共用同一套规则）。
+func RuleMatches(f store.ScopeFact, r store.HostScope) bool {
+	return scopeMatches(f, &r)
+}
+
 // scopeMatches 报告一条规则是否命中资产（§2.3）。
 func scopeMatches(f store.ScopeFact, r *store.HostScope) bool {
 	switch r.Kind {
