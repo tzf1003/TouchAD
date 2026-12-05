@@ -132,8 +132,8 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 | `PickImportFile()` / `ReleaseImportFile(handle)` | 原生「打开文件」对话框选 CSV；页面只持有不透明句柄（最多 4 个），拿不到路径；文件 ≤5 MiB |
 | `ImportPreview(handle)` | 试运行：逐行给出 `create\|update\|unchanged\|error`，**所有错误行**带行号、字段与错误码，返回文件 SHA-256 `digest`；不写库。支持 UTF-8 BOM、`,` `;` Tab 分隔、中英文表头别名；以 `'` 开头且去掉前导 `'` 后像公式的单元格会被还原一个 `'`（导出时原值本身以 `'` 开头且像公式的也多加一个，往返不丢信息） |
 | `Import(handle, {expectDigest,skipInvalid})` | 必须带预览的 `digest`（文件被换过则拒绝 `asset.import_digest_mismatch`）；有错误行时默认整批拒绝（`asset.import_has_errors`），`skipInvalid` 跳过错误行。已有的目录对象只补 IP/备注/标签（不覆盖目录字段）；手工设备更新其手工字段，标签取并集。先过 Guard（判定记录）再读文件内容与台账；失败（digest 不一致、有错误行等）也写结果记录。**digest 只证明提交的文件字节与预览时相同**，不保证预览之后台账没变——提交时按当前台账重新计算每行动作并在一个事务里写入。手工设备的主机名在项目内唯一（不分域），CSV 文件内按「主机名 + 域」判重、对已有设备按主机名（给了域则再按域）匹配；因此同一份文件里两行同主机名不同域且都要新建手工设备时，第二行报 `asset.hostname_taken` |
-| `AuthorizePreview(id, authorized)` | 授权预览：`ScopePlanDTO`（受影响的设备、`digest`）。只读，不写 |
-| `SetAuthorized(id, authorized, expectDigest)` | 显式授权/取消授权一台设备；`expectDigest` 必须取自 `AuthorizePreview`，否则 `asset.scope_stale`。授权是放宽：`asset.authorize`，受只读约束、两级原生确认，域闸门未开或被排除则 `asset.still_out_of_scope`；取消是收紧：`asset.deauthorize`，不受只读约束、不弹框、两段审计 |
+| `AuthorizePreview(id, authorized)` / `AuthorizeBatchPreview(ids, authorized)` | 单台或批量授权预览：`ScopePlanDTO`（受影响的设备、`digest`）。只读，不写 |
+| `SetAuthorized(id, authorized, expectDigest)` / `SetAuthorizedBatch(ids, authorized, expectDigest)` | 显式授权/取消授权单台或多台设备；`expectDigest` 必须取自对应的预览，否则 `asset.scope_stale`。授权是放宽：`asset.authorize`，受只读约束、两级原生确认，任一目标设备域闸门未开或被排除则 `asset.still_out_of_scope` 整笔拒绝；取消是收紧：`asset.deauthorize`，不受只读约束、不弹框、两段审计 |
 | `Probe(ids)` | 手动在线探测（#25）：只探测授权清单内的设备，未授权设备在 Guard 处拒绝、不发出任何包；每台返回 `AssetProbeDTO`（`online`、`services`、`address`、`probedAt`、`error`），同时推送事件 `asset:probed`。`asset.probe`（拒绝与结果都写审计）。并发 8，TCP 连接超时 3 秒，服务识别超时 4 秒 |
 | `ProbeConfig()` / `SetProbeConfig({enabled,intervalSec})` | 定时探测开关与间隔（默认开启、1800 秒，可配 300–86400 秒，关闭时零流量）。读取走 `asset.read`；写入走 `asset.probe_config`（豁免全局只读，写审计）。设置 `ProbeConfig` 与 `Probe` 是两条不同的路径，不经 `SettingsService.Set` |
 | `Scope(id)` | 单台设备的范围判定（命中的规则与原因），只读 |

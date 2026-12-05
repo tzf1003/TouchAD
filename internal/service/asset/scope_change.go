@@ -21,11 +21,12 @@ import (
 // 范围变更的操作（plan §4.1）。放宽（授予、开域、加放行、删排除）走 asset.authorize（两级原生确认）；
 // 收紧（撤销、关域、加排除、删放行）走 asset.deauthorize（不弹原生框，只读允许，写审计）。
 const (
-	OpDomainOpen  = "domain_open"
-	OpDomainClose = "domain_close"
-	OpRuleAdd     = "rule_add"
-	OpRuleDelete  = "rule_delete"
-	OpAssetSet    = "asset_set"
+	OpDomainOpen    = "domain_open"
+	OpDomainClose   = "domain_close"
+	OpRuleAdd       = "rule_add"
+	OpRuleDelete    = "rule_delete"
+	OpAssetSet      = "asset_set"
+	OpAssetBatchSet = "asset_batch_set"
 )
 
 // scopeStaleMsg 与 CodeScopeStale 配套：确认期间范围变了，预览的摘要不再成立。
@@ -33,15 +34,16 @@ const scopeStaleMsg = "授权范围在确认期间发生了变化，本次写入
 
 // ScopeChange 是一次范围变更的请求（预览与提交共用）。只读取 Op 用到的字段。
 type ScopeChange struct {
-	Op         string `json:"op"`
-	DomainID   string `json:"domainId,omitempty"`
-	Kind       string `json:"kind,omitempty"`
-	Effect     string `json:"effect,omitempty"`
-	Pattern    string `json:"pattern,omitempty"`
-	RuleID     string `json:"ruleId,omitempty"`
-	AssetID    string `json:"assetId,omitempty"`
-	Authorized bool   `json:"authorized,omitempty"`
-	Note       string `json:"note,omitempty"`
+	Op         string   `json:"op"`
+	DomainID   string   `json:"domainId,omitempty"`
+	Kind       string   `json:"kind,omitempty"`
+	Effect     string   `json:"effect,omitempty"`
+	Pattern    string   `json:"pattern,omitempty"`
+	RuleID     string   `json:"ruleId,omitempty"`
+	AssetID    string   `json:"assetId,omitempty"`
+	AssetIDs   []string `json:"assetIds,omitempty"`
+	Authorized bool     `json:"authorized,omitempty"`
+	Note       string   `json:"note,omitempty"`
 }
 
 // ScopeDevice 是预览里一台受影响设备的展示字段（§4.2）。
@@ -191,6 +193,13 @@ func (s *Service) ApplyScope(ctx context.Context, actor access.Actor, in ScopeCh
 	switch p.Change.Op {
 	case OpAssetSet:
 		req.TargetType, req.TargetID = access.TargetAsset, p.Change.AssetID
+	case OpAssetBatchSet:
+		req.TargetType = access.TargetAsset
+		if len(p.Change.AssetIDs) == 1 {
+			req.TargetID = p.Change.AssetIDs[0]
+		} else {
+			req.TargetID = fmt.Sprintf("batch:%d", len(p.Change.AssetIDs))
+		}
 	case OpRuleAdd, OpRuleDelete:
 		req.TargetType, req.TargetID, req.DomainID = "scope_rule", p.Change.RuleID, p.Change.DomainID
 	default:
@@ -208,7 +217,9 @@ func (s *Service) ApplyScope(ctx context.Context, actor access.Actor, in ScopeCh
 	// 放行的设备都是 Guard 已确认过的 Gained；Lost 只会被收回，不需要 grant。
 	opts := &scopeOpts{targets: changedIDs(p), grantOK: gainedIDs(p)}
 	if p.Change.Op == OpAssetSet && p.Change.Authorized {
-		opts.mustAuthorize = p.Change.AssetID
+		opts.mustAuthorize = []string{p.Change.AssetID}
+	} else if p.Change.Op == OpAssetBatchSet && p.Change.Authorized {
+		opts.mustAuthorize = p.Change.AssetIDs
 	}
 	err = s.scopeTx(ctx, opts, func(tx store.Store) error {
 		again, err := planScope(ctx, tx, in)
@@ -239,6 +250,11 @@ func (s *Service) SetAuthorized(ctx context.Context, actor access.Actor, id stri
 		return Asset{}, err
 	}
 	return s.Get(ctx, access.System, id)
+}
+
+// SetAuthorizedBatch 批量显式授权或取消授权多台设备（§4.1 / §5.4）：一次预览、一次两级原生确认、一个事务提交。
+func (s *Service) SetAuthorizedBatch(ctx context.Context, actor access.Actor, ids []string, authorized bool, expectDigest string) (ScopeResult, error) {
+	return s.ApplyScope(ctx, actor, ScopeChange{Op: OpAssetBatchSet, AssetIDs: ids, Authorized: authorized}, expectDigest)
 }
 
 // ListScopes 列出已打开的域、域统计、全部范围规则（含命中设备数）与按资产显式规则（只读）。
@@ -400,7 +416,7 @@ func planScope(ctx context.Context, st store.Store, in ScopeChange) (ScopePlan, 
 
 	// 在副本上施加变更，得到变更后的域门与规则；原快照不动。
 	g2, r2 := copyGate(gate), append([]store.HostScope(nil), rules...)
-	var target *store.ScopeFact
+	var targets []store.ScopeFact
 	switch c.Op {
 	case OpDomainOpen:
 		g2[c.DomainID] = true
@@ -415,7 +431,7 @@ func planScope(ctx context.Context, st store.Store, in ScopeChange) (ScopePlan, 
 		if err != nil {
 			return ScopePlan{}, notFound(err)
 		}
-		target = &f
+		targets = []store.ScopeFact{f}
 		r2 = dropAssetRows(r2, c.AssetID, !c.Authorized)
 		if c.Authorized {
 			r2 = append(r2, store.HostScope{Kind: store.ScopeKindAsset, Effect: store.ScopeAllow, AssetID: c.AssetID})
@@ -423,6 +439,22 @@ func planScope(ctx context.Context, st store.Store, in ScopeChange) (ScopePlan, 
 			// 显式允许删掉后设备仍被范围规则放行：补一条显式排除，否则「取消授权」成功返回却仍在线（§4.1）。
 			p.WillDeny = true
 			r2 = append(r2, store.HostScope{Kind: store.ScopeKindAsset, Effect: store.ScopeDeny, AssetID: c.AssetID})
+		}
+	case OpAssetBatchSet:
+		targets = make([]store.ScopeFact, 0, len(c.AssetIDs))
+		for _, id := range c.AssetIDs {
+			f, err := st.Assets().ScopeFactOf(ctx, store.DefaultProjectID, id)
+			if err != nil {
+				return ScopePlan{}, notFound(err)
+			}
+			targets = append(targets, f)
+			r2 = dropAssetRows(r2, id, !c.Authorized)
+			if c.Authorized {
+				r2 = append(r2, store.HostScope{Kind: store.ScopeKindAsset, Effect: store.ScopeAllow, AssetID: id})
+			} else if access.Decide(f, g2, r2).Authorized {
+				p.WillDeny = true
+				r2 = append(r2, store.HostScope{Kind: store.ScopeKindAsset, Effect: store.ScopeDeny, AssetID: id})
+			}
 		}
 	}
 
@@ -439,9 +471,22 @@ func planScope(ctx context.Context, st store.Store, in ScopeChange) (ScopePlan, 
 			p.Lost = append(p.Lost, scopeDevice(f, after))
 		}
 	}
-	if target != nil && c.Authorized {
-		if v := access.Decide(*target, g2, r2); !v.Authorized {
-			p.Blocked = blockedBy(*target, v)
+	if len(targets) > 0 && c.Authorized {
+		var blockedCount int
+		var firstHost, firstReason string
+		for _, tf := range targets {
+			if v := access.Decide(tf, g2, r2); !v.Authorized {
+				blockedCount++
+				if firstReason == "" {
+					firstHost = assetDisplayHost(tf)
+					firstReason = blockedBy(tf, v)
+				}
+			}
+		}
+		if blockedCount == 1 && len(targets) == 1 {
+			p.Blocked = firstReason
+		} else if blockedCount > 0 {
+			p.Blocked = fmt.Sprintf("%d 台设备授权后仍不在范围内（例如 %s：%s）", blockedCount, firstHost, firstReason)
 		}
 	}
 	sortDevices(p.Gained)
@@ -520,6 +565,24 @@ func normalizeChange(ctx context.Context, st store.Store, in ScopeChange, gate m
 		}
 		c.AssetID, c.Authorized = in.AssetID, in.Authorized
 		return c, nil, nil
+
+	case OpAssetBatchSet:
+		seen := make(map[string]bool, len(in.AssetIDs))
+		ids := make([]string, 0, len(in.AssetIDs))
+		for _, raw := range in.AssetIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		if len(ids) == 0 {
+			return c, nil, errs.New(errs.CodeInvalidArgument, "请至少选择一台资产")
+		}
+		sort.Strings(ids)
+		c.AssetIDs, c.Authorized = ids, in.Authorized
+		return c, nil, nil
 	}
 	return c, nil, errs.New(errs.CodeInvalidArgument, "未知的范围操作")
 }
@@ -591,6 +654,37 @@ func mutateScope(ctx context.Context, tx store.Store, p ScopePlan, actor access.
 				Kind: store.ScopeKindAsset, Effect: store.ScopeDeny, AssetID: c.AssetID, CreatedBy: string(actor), CreatedAt: now})
 		}
 		return nil
+	case OpAssetBatchSet:
+		for _, id := range c.AssetIDs {
+			if err := deleteAssetRows(ctx, tx, id, !c.Authorized); err != nil {
+				return err
+			}
+			if c.Authorized {
+				if err := sc.CreateHostScope(ctx, store.HostScope{ID: store.NewID(), ProjectID: store.DefaultProjectID,
+					Kind: store.ScopeKindAsset, Effect: store.ScopeAllow, AssetID: id, CreatedBy: string(actor), CreatedAt: now}); err != nil {
+					return err
+				}
+			}
+		}
+		if !c.Authorized && p.WillDeny {
+			snap, err := access.LoadScopeSnapshot(ctx, tx, store.DefaultProjectID)
+			if err != nil {
+				return err
+			}
+			for _, id := range c.AssetIDs {
+				f, err := tx.Assets().ScopeFactOf(ctx, store.DefaultProjectID, id)
+				if err != nil {
+					return notFound(err)
+				}
+				if snap.Decide(f).Authorized {
+					if err := sc.CreateHostScope(ctx, store.HostScope{ID: store.NewID(), ProjectID: store.DefaultProjectID,
+						Kind: store.ScopeKindAsset, Effect: store.ScopeDeny, AssetID: id, CreatedBy: string(actor), CreatedAt: now}); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return nil
 	}
 	return errs.New(errs.CodeInvalidArgument, "未知的范围操作")
 }
@@ -626,7 +720,7 @@ func relaxes(c ScopeChange) bool {
 		return c.Effect == store.ScopeAllow
 	case OpRuleDelete:
 		return c.Effect == store.ScopeDeny
-	case OpAssetSet:
+	case OpAssetSet, OpAssetBatchSet:
 		return c.Authorized
 	}
 	return false
@@ -761,6 +855,11 @@ func summarize(p ScopePlan) (string, string) {
 			return "删除放行规则：" + c.Pattern, "Remove allow rule: " + c.Pattern
 		}
 		return "删除排除规则：" + c.Pattern, "Remove deny rule: " + c.Pattern
+	case OpAssetBatchSet:
+		if c.Authorized {
+			return "批量授权设备", "Authorize devices"
+		}
+		return "批量取消授权设备", "Deauthorize devices"
 	}
 	if c.Authorized {
 		return "授权设备", "Authorize device"

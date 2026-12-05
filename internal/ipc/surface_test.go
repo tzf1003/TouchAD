@@ -17,7 +17,7 @@ func TestBoundServicesExportedSurface(t *testing.T) {
 	}{
 		"DomainService":     {NewDomainService(m), []string{"Create", "Delete", "Discover", "Get", "List", "PinCertificate", "Test", "TestDraft", "UnpinCertificate", "Update"}},
 		"DirectoryService":  {NewDirectoryService(m), []string{"ACL", "AddEntry", "Children", "CloseCursor", "Connect", "Connection", "DeleteEntry", "DeleteQuery", "Disconnect", "Entry", "GPOs", "ListQueries", "ModifyEntry", "MoveEntry", "RenameEntry", "RevealSecret", "SaveQuery", "Schema", "Search", "Trusts", "ValidateFilter"}},
-		"AssetService":      {NewAssetService(m), []string{"AuthorizePreview", "Create", "Delete", "Export", "Get", "Groups", "Import", "ImportPreview", "List", "PickImportFile", "Probe", "ProbeConfig", "ReleaseImportFile", "Scope", "SetAuthorized", "SetFavorite", "SetNote", "SetProbeConfig", "SetTags", "Sync", "SyncStatus", "Update"}},
+		"AssetService":      {NewAssetService(m), []string{"AuthorizeBatchPreview", "AuthorizePreview", "Create", "Delete", "Export", "Get", "Groups", "Import", "ImportPreview", "List", "PickImportFile", "Probe", "ProbeConfig", "ReleaseImportFile", "Scope", "SetAuthorized", "SetAuthorizedBatch", "SetFavorite", "SetNote", "SetProbeConfig", "SetTags", "Sync", "SyncStatus", "Update"}},
 		"LdifService":       {NewLdifService(m), []string{"CancelImport", "Export", "Import", "PickFile", "Preview", "ReleaseFile"}},
 		"ObjectService":     {NewObjectService(m), []string{"AddMembers", "ChangePassword", "CreateComputer", "CreateGroup", "CreateOU", "CreateUser", "Delete", "Get", "List", "Move", "RemoveMembers", "Rename", "ResetPassword", "SetEnabled", "Unlock", "Update"}},
 		"AccessService":     {NewAccessService(m), []string{"AddScope", "EnableWriteMode", "ListScopes", "PreviewScope", "RemoveScope", "SetDistinctApprover", "SetDomainScope", "SetReadOnly", "SetStartReadOnly", "State"}},
@@ -82,6 +82,9 @@ func TestServicesNotReadyBeforeAttach(t *testing.T) {
 	}
 	if _, err := NewAssetService(m).SetAuthorized(ctx, "a", true, "d"); !errors.Is(err, ErrNotReady) {
 		t.Errorf("AssetService.SetAuthorized: %v", err)
+	}
+	if _, err := NewAssetService(m).SetAuthorizedBatch(ctx, []string{"a"}, true, "d"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("AssetService.SetAuthorizedBatch: %v", err)
 	}
 	if _, err := NewRemoteService(m).Sessions(); !errors.Is(err, ErrNotReady) {
 		t.Errorf("RemoteService.Sessions: %v", err)

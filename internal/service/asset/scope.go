@@ -36,8 +36,8 @@ type scopeOpts struct {
 	targets []string
 	// grantOK 是 Guard 已按 asset.authorize 判定过的新授权资产（两级确认已通过）。
 	grantOK []string
-	// mustAuthorize 非空：显式授权后该设备必须在范围内，否则整笔回滚（§4.1）。
-	mustAuthorize string
+	// mustAuthorize 非空：显式授权后这些设备必须全部在范围内，否则整笔回滚（§4.1）。
+	mustAuthorize []string
 	// revoke 是提交后额外断开会话的资产。删除的资产不在重算结果里，要靠这里通知。
 	revoke []string
 	// closed 是提交后实际断开的会话数，由 scopeTx 写入，调用方在 scopeTx 返回后读取（写审计用）。
@@ -72,8 +72,8 @@ func (s *Service) scopeTx(ctx context.Context, opts *scopeOpts, fn func(tx store
 		if len(grantViolations(c.Granted, opts)) > 0 {
 			return errs.New(CodeScopeStale, scopeStaleMsg)
 		}
-		if opts.mustAuthorize != "" {
-			f, err := tx.Assets().ScopeFactOf(ctx, store.DefaultProjectID, opts.mustAuthorize)
+		for _, id := range opts.mustAuthorize {
+			f, err := tx.Assets().ScopeFactOf(ctx, store.DefaultProjectID, id)
 			if err != nil {
 				return notFound(err)
 			}

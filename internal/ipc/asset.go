@@ -211,6 +211,16 @@ func (s *AssetService) AuthorizePreview(ctx context.Context, id string, authoriz
 	return out, s.m.Err(err)
 }
 
+// AuthorizeBatchPreview 预览批量显式授权或取消授权多台设备的影响（只读）。结果的 digest 交给 SetAuthorizedBatch。
+func (s *AssetService) AuthorizeBatchPreview(ctx context.Context, ids []string, authorized bool) (ScopePlanDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return ScopePlanDTO{}, err
+	}
+	out, err := svc.PreviewScope(ctx, a, asset.ScopeChange{Op: asset.OpAssetBatchSet, AssetIDs: ids, Authorized: authorized})
+	return out, s.m.Err(err)
+}
+
 // SetAuthorized 显式授权或取消授权一台设备。expectDigest 必须取自 AuthorizePreview；授权（放宽）走两级原生确认框，取消授权不弹框。
 func (s *AssetService) SetAuthorized(ctx context.Context, id string, authorized bool, expectDigest string) (AssetDTO, error) {
 	svc, a, err := s.ready()
@@ -218,6 +228,16 @@ func (s *AssetService) SetAuthorized(ctx context.Context, id string, authorized 
 		return AssetDTO{}, err
 	}
 	out, err := svc.SetAuthorized(ctx, a, id, authorized, expectDigest)
+	return out, s.m.Err(err)
+}
+
+// SetAuthorizedBatch 批量显式授权或取消授权多台设备。expectDigest 必须取自 AuthorizeBatchPreview；授权走两级原生确认框，取消授权不弹框。
+func (s *AssetService) SetAuthorizedBatch(ctx context.Context, ids []string, authorized bool, expectDigest string) (ScopeResultDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return ScopeResultDTO{}, err
+	}
+	out, err := svc.SetAuthorizedBatch(ctx, a, ids, authorized, expectDigest)
 	return out, s.m.Err(err)
 }
 
