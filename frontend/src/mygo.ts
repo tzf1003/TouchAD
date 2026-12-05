@@ -1518,7 +1518,7 @@ export const SystemService = {
   health: bind<[], HealthDTO>("SystemService.Health", () => []),
   /** Info 返回版本、平台、数据目录与当前操作者。 */
   info: bind<[], SystemInfoDTO>("SystemService.Info", () => []),
-  /** OpenExternal 在系统浏览器打开 http(s) 链接。主窗口禁止一切站外导航，外链只能经此显式动作。 */
+  /** OpenExternal 经 Go 侧原生确认框展示完整地址后，在系统浏览器打开 http(s) 链接。主窗口禁止一切站外导航，外链只能经此显式动作。 */
   openExternal: bind<[string], void>("SystemService.OpenExternal", (url: string) => [url]),
 } as const;
 

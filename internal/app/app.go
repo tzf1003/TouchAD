@@ -41,6 +41,7 @@ type Deps struct {
 	Confirmer access.Confirmer // 原生确认对话框
 	UI        UIPrefs          // 原生窗口外观与原生对话框语言（可为 nil：无窗口环境）
 	Files     ipc.FilePicker   // 原生文件对话框（LDIF 导入导出；可为 nil：无窗口环境）
+	OpenURL   system.Opener    // 系统浏览器打开外链（mygo.Shell.OpenExternal；可为 nil：无窗口环境）
 }
 
 // UIPrefs 把界面偏好同步到原生层：窗口外观（深浅色）随 ui.theme，原生确认框语言随 ui.language。
@@ -141,7 +142,7 @@ func (a *App) Start(ctx context.Context) error {
 		a.log.Info("以只读启动：已丢弃上次未到期的写模式")
 	}
 
-	sys := system.New(a.env)
+	sys := system.New(a.env, a.Guard, a.deps.OpenURL)
 	sys.AddCheck(func(ctx context.Context) system.Component {
 		if _, err := db.Settings().Get(ctx, "health.probe"); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return system.Component{Name: "database", Status: "unavailable", Detail: redact.String(err.Error())}
@@ -174,7 +175,7 @@ func (a *App) Start(ctx context.Context) error {
 	a.Domain.SetNotify(ipc.BroadcastDomain)
 	a.Audit.SetNotify(func(r store.AuditRecord) { ipc.BroadcastAudit(auditlog.ToRecord(r)) })
 
-	ipc.AttachSystem(a.System, sys)
+	ipc.AttachSystem(a.System, sys, actor)
 	ipc.AttachDomain(a.Domains, a.Domain, actor)
 	ipc.AttachDirectory(a.DirectoryIP, a.Directory, queries, actor)
 	ipc.AttachLdif(a.LdifIP, a.Directory, a.deps.Files, actor)

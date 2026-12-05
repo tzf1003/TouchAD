@@ -9,17 +9,19 @@ import { RemoteOpsService, type TerminalChunkDTO } from "@/mygo";
 /**
  * 交互终端的页面侧会话（不依赖 React）。远端会话由 RemoteOpsService.OpenTerminal 承载：
  * 输出以 base64 原始字节推送并只写入 xterm（不进 DOM 文本），键入以原始文本写回，尺寸变化经 TerminalResize 同步。
- * 终端输出来自目标设备，不可信：不加载剪贴板、图像等插件，OSC 0/2/52 被吞掉，链接只经确认框打开（ARCHITECTURE.md §10）。
+ * 终端输出来自目标设备，不可信：不加载剪贴板、图像等插件，OSC 0/2/52 被吞掉，链接经 Go 侧原生确认框打开（ARCHITECTURE.md §10）。
  */
 
 type LinkHandler = NonNullable<ITerminalOptions["linkHandler"]>;
 
 /** 超长地址无法让操作员核对，直接拒绝。 */
 const MAX_LINK_LENGTH = 2048;
+/** 控制字符与不可见格式字符（含双向文本控制符）：避免确认框里展示的地址与实际打开的不一致。 */
+const UNSAFE_URL_CHARS = /[\p{Cc}\p{Cf}]/u;
 
-/** 返回可以交给确认框的规范化 http(s) 地址；其他协议或无法解析的文本返回 null。 */
+/** 返回可以交给 Go 侧原生确认框的规范化 http(s) 地址；其他协议、含控制字符、超长或无法解析的文本返回 null。 */
 export function webLinkURL(text: string): string | null {
-  if (text.length > MAX_LINK_LENGTH) return null;
+  if (text.length > MAX_LINK_LENGTH || UNSAFE_URL_CHARS.test(text)) return null;
   let url: URL;
   try {
     url = new URL(text);
@@ -30,7 +32,7 @@ export function webLinkURL(text: string): string | null {
 }
 
 /**
- * OSC 8 超链接的点击处理：只把合法的 http(s) 地址交给 onLink（页面弹出确认框，显示的就是将要打开的地址）。
+ * OSC 8 超链接的点击处理：只把合法的 http(s) 地址交给 onLink（由 Go 侧原生确认框展示完整地址并确认后再在系统浏览器打开）。
  * 这里不调用 window.open，也不改变 location：窗口不导航。
  */
 export function makeLinkHandler(onLink: (url: string) => void): LinkHandler {
@@ -67,7 +69,7 @@ export interface TerminalSessionOptions {
   onChange: () => void;
   /** 进入终态（closed 或 failed）时调用一次，用于记录本次历史。 */
   onFinish?: (state: TerminalState) => void;
-  /** 终端里的 http(s) 链接被点击时调用，页面据此弹出确认框。 */
+  /** 终端里的 http(s) 链接被点击时调用，交由 Go 侧原生确认框确认后在系统浏览器打开。 */
   onLink?: (url: string) => void;
 }
 

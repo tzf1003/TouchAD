@@ -324,6 +324,7 @@ export const zhCN = {
   "err.access.read_only": "当前为只读模式，写操作被拒绝",
   "err.access.write_expired": "写模式已到期，已自动回到只读，写操作被拒绝；需要时请重新开启写模式",
   "err.access.domain_read_only": "此域设为只读，写操作被拒绝",
+  "err.access.confirm_required": "此高风险操作需要通过系统确认框确认",
   "err.access.confirm_declined": "已取消（未在系统确认框中确认）",
   "err.access.confirm_busy": "已有一个确认框在等待处理",
   "err.access.confirm_rate_limited": "刚取消过确认，请稍后再试",
@@ -334,6 +335,8 @@ export const zhCN = {
   "err.credential.in_use": "该凭据仍被域或设备连接配置引用，请先修改或删除相关域或设备连接配置",
   "err.domain.name_taken": "已有同名的域",
   "err.app.not_ready": "后端正在启动，请稍后重试",
+  "err.system.external_url.invalid": "只允许打开 http/https 链接，且长度不能超过 2048 字节或包含控制字符",
+  "err.system.external_url.unavailable": "当前环境无法打开系统浏览器",
   "err.internal": "发生内部错误，详情见本地日志",
   "domains.status.tlsError": "证书不符",
   "pin.title": "已固定的服务器证书",
@@ -867,9 +870,7 @@ export const zhCN = {
   "rm.sysinfo.field.memory": "内存",
   "rm.sysinfo.field.cpu": "处理器",
   "rm.sysinfo.field.cores": "核心数",
-  "rm.link.title": "打开外部链接？",
-  "rm.link.desc": "终端输出中的链接来自目标设备，地址未经验证。请核对完整地址后，再决定是否在系统浏览器中打开。",
-  "rm.link.open": "在浏览器中打开",
+  "rm.link.failed": "无法打开外部链接",
 } as const;
 
 export type MessageKey = keyof typeof zhCN;

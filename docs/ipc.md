@@ -31,6 +31,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | 前缀 | 码 | 含义 |
 |---|---|---|
 | 通用 | `internal` `cancelled` `timeout` `invalid_argument` `not_found` `conflict` `app.not_ready` | `app.not_ready` 与 `timeout` 可重试 |
+| system | `system.external_url.invalid` `system.external_url.unavailable` | `SystemService.OpenExternal`：非 http(s)、超长（>2048 字节）或含控制/双向格式字符的地址直接拒绝；无窗口/未装配打开器时返回 unavailable |
 | access（Guard 拒绝） | `access.read_only` `access.write_expired`（写模式已到期自动回只读） `access.domain_read_only` `access.out_of_scope`（远程动作的目标资产不在授权清单内，拨号前拒绝） `access.confirm_required` `access.confirm_declined` `access.confirm_busy` `access.confirm_rate_limited` `access.approver_required` `access.policy` `access.unknown_action` `access.actor` `access.audit_outcome_failed`（动作已执行但结果审计没写进去） | 用户取消原生确认 = `access.confirm_declined`，页面须把相关开关恢复原状并显示「已取消」 |
 | credential | `credential.keystore_unavailable` `credential.in_use` `credential.decrypt_failed` | 钥匙串不可用时拒绝保存凭据 |
 | domain | `domain.name_taken` `domain.pin_needs_tls` `domain.pin_no_such_host` `domain.pin_unchanged` `domain.pin_full` `domain.pin_changed` | pin 相关：明文域不能固定；主机不在服务器列表；公钥已固定；该主机已有 2 个 pin；确认框等待期间该主机的 pin 被别处改动（重新操作即可） |
@@ -56,7 +57,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 |---|---|
 | `Info()` → `SystemInfoDTO` | 版本、平台、是否开发模式、数据目录、操作者 |
 | `Health()` → `HealthDTO` | 各组件状态（数据库、钥匙串…），`status: ok/degraded` |
-| `OpenExternal(url)` | 仅 `http/https`，用系统浏览器打开；其他协议一律拒绝 |
+| `OpenExternal(url)` | 仅 `http/https`（≤2048 字节、无控制/双向格式字符），经 Guard（`system.open_external`，高风险、Go 侧原生确认框展示完整地址、两段式审计）确认后用系统浏览器打开；其他协议或非法地址一律拒绝 |
 
 ### DomainService
 | 方法 | 说明 |

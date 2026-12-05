@@ -68,8 +68,9 @@ func titleFor(base string, req access.ConfirmRequest) string {
 const (
 	maxListedTargets = 5
 	// maxRiskItemRunes 是单条风险项的显示上限。风险项由 Go 服务层用常量模板生成，但模板里可以插入来自目标环境的数据
-	// （如证书的主题/颁发者），所以每条都要经 sanitize 并受此上限约束——不要因为「是常量模板」就放宽 sanitize。
-	maxRiskItemRunes = 600
+	// （如证书的主题/颁发者，或最长 2048 字节的外部链接完整地址），所以每条都要经 sanitize 并受此上限约束——
+	// 不要因为「是常量模板」就放宽 sanitize；上限须大于完整外链长度与前缀之和，避免地址被截断。
+	maxRiskItemRunes = 2200
 )
 
 // confirmDetail 由 Go 根据请求生成对话框正文：动作、发起者、风险、目标数量与前若干项、内容摘要前缀。

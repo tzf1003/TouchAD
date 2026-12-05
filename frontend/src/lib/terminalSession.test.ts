@@ -81,8 +81,10 @@ describe("链接策略", () => {
     expect(webLinkURL("not a url")).toBeNull();
   });
 
-  it("超长地址不交给确认框", () => {
+  it("超长或含控制/双向格式字符的地址不交给确认框", () => {
     expect(webLinkURL(`https://example.com/${"a".repeat(2100)}`)).toBeNull();
+    expect(webLinkURL("https://example.com/a\nb")).toBeNull();
+    expect(webLinkURL("https://example.com/\u202eevil")).toBeNull();
   });
 
   it("点击链接只调用 onLink（进入确认流），不打开新窗口", () => {

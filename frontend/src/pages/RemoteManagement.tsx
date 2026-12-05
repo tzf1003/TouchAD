@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ExternalLink, Play, Plus, RefreshCw, X } from "lucide-react";
+import { Play, Plus, RefreshCw, X } from "lucide-react";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { Channel } from "mygo-runtime";
 import { ErrorState } from "@/components/ErrorState";
@@ -8,15 +8,6 @@ import { TerminalView } from "@/components/TerminalView";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogTitle,
-  DialogFooter,
-  DialogHeader,
-} from "@/components/ui/dialog";
 import { Check, Field, Select, TextInput } from "@/components/ui/field";
 import { useI18n } from "@/i18n";
 import { toAppError, type AppError } from "@/lib/errors";
@@ -77,46 +68,6 @@ function formatGiB(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 }
 
-/**
- * 外部链接确认框：终端输出里的链接来自目标环境、地址未经验证，必须先显示完整地址再由用户确认。
- * 这是页面内的普通确认（不回传任何凭证，也不新增 IPC）；打开动作本身由 SystemService.OpenExternal 校验协议。
- */
-export function LinkConfirm({ url, onClose }: { url: string | null; onClose: () => void }) {
-  const { t } = useI18n();
-  const open = useMutation({ mutationFn: (u: string) => SystemService.openExternal(u) });
-  return (
-    <AlertDialog
-      open={url !== null}
-      onOpenChange={(o) => {
-        if (!o) onClose();
-      }}
-    >
-      <AlertDialogContent>
-        <DialogHeader>
-          <AlertDialogTitle>{t("rm.link.title")}</AlertDialogTitle>
-          <AlertDialogDescription>{t("rm.link.desc")}</AlertDialogDescription>
-        </DialogHeader>
-        <p className="break-all rounded-md border p-2 font-mono text-xs">{url}</p>
-        {open.isError ? <ErrorState error={toAppError(open.error)} title={t("common.opFailed")} /> : null}
-        <DialogFooter>
-          <AlertDialogCancel asChild>
-            <Button variant="outline">{t("common.cancel")}</Button>
-          </AlertDialogCancel>
-          <Button
-            disabled={open.isPending}
-            onClick={() => {
-              if (url !== null) open.mutate(url, { onSuccess: onClose });
-            }}
-          >
-            <ExternalLink />
-            {t("rm.link.open")}
-          </Button>
-        </DialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-}
-
 function SysInfo({ info }: { info: DeviceSystemInfoDTO }) {
   const { t } = useI18n();
   const none = t("common.none");
@@ -168,7 +119,18 @@ export function RemoteManagement() {
   const credentialId = pickedCred !== "" ? pickedCred : (cfg?.defaultCredentialId ?? "");
   const hostname = assets.data?.items.find((a) => a.id === assetId)?.hostname ?? assetId;
 
-  const [pendingLink, setPendingLink] = useState<string | null>(null);
+  // 终端输出里的外链交由 Go 侧 SystemService.OpenExternal 处理：由 access.Confirmer 弹系统原生确认框展示完整地址。
+  const [linkCancelled, setLinkCancelled] = useState(false);
+  const openLink = useMutation({
+    mutationFn: async (url: string) => {
+      setLinkCancelled(false);
+      await SystemService.openExternal(url);
+    },
+    onError: (e) => {
+      if (toAppError(e).code === "access.confirm_declined") setLinkCancelled(true);
+    },
+  });
+  const linkError = openLink.error && toAppError(openLink.error).code !== "access.confirm_declined" ? toAppError(openLink.error) : null;
 
   // 终端会话：标签页状态在 React 里，远端会话的生命周期由 registry 统一兜底（卸载时全部释放）。
   const [registry] = useState(() => new Map<string, TerminalSession>());
@@ -185,7 +147,7 @@ export function RemoteManagement() {
       credentialId,
       label: hostname,
       onChange: () => rerender(),
-      onLink: (url) => setPendingLink(url),
+      onLink: (url) => openLink.mutate(url),
     });
     registry.set(session.id, session);
     setTabs((prev) => [...prev, session]);
@@ -264,6 +226,8 @@ export function RemoteManagement() {
     setTruncated(false);
     setExitCode(null);
     setExecError(null);
+    setLinkCancelled(false);
+    openLink.reset();
     sysinfo.reset();
   }
 
@@ -369,6 +333,8 @@ export function RemoteManagement() {
               </div>
             ) : null}
             {active ? <TerminalView key={active.id} session={active} /> : null}
+            {linkCancelled ? <Notice>{t("common.cancelled")}</Notice> : null}
+            {linkError ? <ErrorState error={linkError} title={t("rm.link.failed")} /> : null}
             {active && active.status.kind === "failed" ? (
               <ErrorState error={active.status.error} title={t("rm.terminal.failed")} />
             ) : null}
@@ -471,8 +437,6 @@ export function RemoteManagement() {
           </CardContent>
         </Card>
       ) : null}
-
-      <LinkConfirm url={pendingLink} onClose={() => setPendingLink(null)} />
     </div>
   );
 }

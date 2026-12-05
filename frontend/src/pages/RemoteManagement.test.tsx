@@ -1,7 +1,24 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const xtermCapture = vi.hoisted(() => ({
+  linkHandlers: [] as Array<{ activate: (e: MouseEvent, text: string, range: never) => void }>,
+}));
+
+vi.mock("@xterm/xterm", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@xterm/xterm")>();
+  class TrackedTerminal extends actual.Terminal {
+    constructor(options?: ConstructorParameters<typeof actual.Terminal>[0]) {
+      super(options);
+      if (options?.linkHandler) {
+        xtermCapture.linkHandlers.push(options.linkHandler as (typeof xtermCapture.linkHandlers)[number]);
+      }
+    }
+  }
+  return { ...actual, Terminal: TrackedTerminal };
+});
 
 vi.mock("@/mygo", async () => (await import("@/test/mygoMock")).createMygoMock());
 vi.mock("@/lib/runtime", () => ({ hasRuntime: () => true }));
@@ -35,7 +52,7 @@ vi.mock("@xterm/addon-fit", () => ({
 import { I18nProvider } from "@/i18n";
 import * as mygo from "@/mygo";
 import { ThemeProvider } from "@/lib/theme";
-import { LinkConfirm, RemoteManagement } from "./RemoteManagement";
+import { RemoteManagement } from "./RemoteManagement";
 
 type Mock = ReturnType<typeof vi.fn>;
 type Chan = { onmessage?: (chunk: unknown) => void };
@@ -88,6 +105,7 @@ async function pickDevice(user: ReturnType<typeof userEvent.setup>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  xtermCapture.linkHandlers = [];
   assets.list.mockResolvedValue({ items: [asset], total: 1, offset: 0, limit: 200 });
   creds.list.mockResolvedValue([cred]);
 });
@@ -177,29 +195,7 @@ describe("远程管理页", () => {
   });
 });
 
-describe("外部链接确认框", () => {
-  it("取消时不打开链接", async () => {
-    const user = userEvent.setup();
-    const onClose = vi.fn();
-    renderPage(<LinkConfirm url="https://example.com/a" onClose={onClose} />);
-    expect(screen.getByText("https://example.com/a")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "取消" }));
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(system.openExternal).not.toHaveBeenCalled();
-  });
-
-  it("确认后才交给 SystemService.OpenExternal（协议校验在 Go 侧）", async () => {
-    const user = userEvent.setup();
-    const onClose = vi.fn();
-    system.openExternal.mockResolvedValue(undefined);
-    renderPage(<LinkConfirm url="https://example.com/a" onClose={onClose} />);
-    await user.click(screen.getByRole("button", { name: "在浏览器中打开" }));
-    expect(system.openExternal).toHaveBeenCalledWith("https://example.com/a");
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-  });
-});
-
-describe("终端会话的释放", () => {
+describe("终端会话的释放与外部链接", () => {
   const matchMediaOrig = window.matchMedia;
 
   beforeEach(() => {
@@ -247,6 +243,56 @@ describe("终端会话的释放", () => {
     const sessionIds = remote.openTerminal.mock.calls.map((c) => (c[0] as { sessionId: string }).sessionId);
     return { ...page, sessionIds };
   }
+
+  function linkHandler() {
+    const handler = xtermCapture.linkHandlers[0];
+    if (!handler) throw new Error("expected terminal linkHandler");
+    return handler;
+  }
+
+  it("点击终端中的外链直接交给 SystemService.OpenExternal（走 Go 原生确认框），不弹页内对话框", async () => {
+    const user = userEvent.setup();
+    system.openExternal.mockResolvedValue(undefined);
+    await openTerminals(user, 1);
+    const handler = linkHandler();
+
+    act(() => {
+      handler.activate(new MouseEvent("click"), "javascript:alert(1)", {} as never);
+    });
+    expect(system.openExternal).not.toHaveBeenCalled();
+
+    act(() => {
+      handler.activate(new MouseEvent("click"), "https://example.com/a", {} as never);
+    });
+    await waitFor(() => expect(system.openExternal).toHaveBeenCalledWith("https://example.com/a"));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("原生确认框取消外链时显示已取消提示，不显示错误态", async () => {
+    const user = userEvent.setup();
+    system.openExternal.mockRejectedValue(callError("access.confirm_declined"));
+    await openTerminals(user, 1);
+    const handler = linkHandler();
+
+    act(() => {
+      handler.activate(new MouseEvent("click"), "https://example.com/cancel", {} as never);
+    });
+    expect(await screen.findByText("已取消")).toBeInTheDocument();
+    expect(screen.queryByText("无法打开外部链接")).toBeNull();
+  });
+
+  it("打开外链失败（非取消）时显示本地化错误提示", async () => {
+    const user = userEvent.setup();
+    system.openExternal.mockRejectedValue(callError("system.external_url.invalid"));
+    await openTerminals(user, 1);
+    const handler = linkHandler();
+
+    act(() => {
+      handler.activate(new MouseEvent("click"), "https://example.com/fail", {} as never);
+    });
+    expect(await screen.findByText("无法打开外部链接")).toBeInTheDocument();
+    expect(screen.getByText("只允许打开 http/https 链接，且长度不能超过 2048 字节或包含控制字符")).toBeInTheDocument();
+  });
 
   it("关闭标签时结束该标签的远端会话；随后卸载页面不再重复关闭", async () => {
     const user = userEvent.setup();
