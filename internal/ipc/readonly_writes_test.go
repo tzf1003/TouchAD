@@ -48,6 +48,13 @@ func TestReadOnlyWritesReturnReadOnlyCodeThroughIPC(t *testing.T) {
 	if _, err := as.SetAuthorized(ctx, "a1", true, plan.Digest); ipcErrCode(t, err) != "access.read_only" {
 		t.Fatalf("AssetService.SetAuthorized 只读：期望 access.read_only，实际 %v", err)
 	}
+	batchPlan, err := as.AuthorizeBatchPreview(ctx, []string{"a1"}, true)
+	if err != nil {
+		t.Fatalf("只读下批量预览应允许: %v", err)
+	}
+	if _, err := as.SetAuthorizedBatch(ctx, []string{"a1"}, true, batchPlan.Digest); ipcErrCode(t, err) != "access.read_only" {
+		t.Fatalf("AssetService.SetAuthorizedBatch 只读：期望 access.read_only，实际 %v", err)
+	}
 	rules, err := db.Scopes().ListHostScopes(ctx, store.DefaultProjectID)
 	if err != nil {
 		t.Fatal(err)

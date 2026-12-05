@@ -202,6 +202,28 @@ describe("总览：固定证书到期提示", () => {
     await screen.findByText("linux/amd64");
     expect(screen.queryByText(/到期/)).toBeNull();
   });
+
+  it("展示真实的资产总数、已授权数、在线/离线探测数与活动会话数（不造假）", async () => {
+    m.SystemService!.info!.mockResolvedValue({ version: "x", os: "linux", arch: "amd64", dev: true, dataDir: "/d", operator: "op" });
+    m.SystemService!.health!.mockResolvedValue({ status: "ok", components: [] });
+    m.DomainService!.list!.mockResolvedValue([dom()]);
+    m.AssetService!.list!.mockImplementation(async (req: mygo.AssetListRequest) => {
+      if (req.filter.authorization === "authorized") return { items: [], total: 4, offset: 0, limit: 1 };
+      if (req.filter.online === "online") return { items: [], total: 3, offset: 0, limit: 1 };
+      if (req.filter.online === "offline") return { items: [], total: 2, offset: 0, limit: 1 };
+      return { items: [], total: 10, offset: 0, limit: 1 };
+    });
+    m.RemoteService!.sessions!.mockResolvedValue([
+      { assetId: "a1", credentialId: "c1", protocol: "ssh", state: "connected", generation: 1, at: "2026-12-05T00:00:00Z" },
+      { assetId: "a2", credentialId: "c1", protocol: "winrm", state: "disconnected", generation: 1, at: "2026-12-05T00:00:00Z" },
+    ]);
+    renderPage(<Overview />);
+    expect(await screen.findByText("10")).toBeInTheDocument();
+    expect(screen.getByText("4")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+    expect(screen.getByText("离线 2 · 未探测/未知 5")).toBeInTheDocument();
+    expect(screen.getByText("已配置域 1 个")).toBeInTheDocument();
+  });
 });
 
 describe("设置页", () => {

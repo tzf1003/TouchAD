@@ -48,6 +48,10 @@ function describeBasis(t: Translate, plan: ScopePlan): string {
       return t("scope.plan.basis.ruleDelete", { effect, pattern: c.pattern || "" });
     case "asset_set":
       return c.authorized ? t("scope.plan.basis.assetAuthorize") : t("scope.plan.basis.assetRevoke");
+    case "asset_batch_set":
+      return c.authorized
+        ? t("scope.plan.basis.assetBatchAuthorize", { count: c.assetIds?.length ?? 0 })
+        : t("scope.plan.basis.assetBatchRevoke", { count: c.assetIds?.length ?? 0 });
     default:
       return c.op;
   }

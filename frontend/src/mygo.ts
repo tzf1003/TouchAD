@@ -1221,6 +1221,7 @@ export interface ScopeChange {
   pattern?: string;
   ruleId?: string;
   assetId?: string;
+  assetIds?: string[];
   authorized?: boolean;
   note?: string;
 }
@@ -1695,6 +1696,8 @@ export const LdifService = {
 
 /** AssetService 是资产台账的绑定适配层：授权与审计全部在 asset.Service（Guard），本层不做判断。 */
 export const AssetService = {
+  /** AuthorizeBatchPreview 预览批量显式授权或取消授权多台设备的影响（只读）。结果的 digest 交给 SetAuthorizedBatch。 */
+  authorizeBatchPreview: bind<[string[], boolean], ScopePlan>("AssetService.AuthorizeBatchPreview", (ids: string[], authorized: boolean) => [ids, authorized]),
   /** AuthorizePreview 预览显式授权或取消授权一台设备会让哪些设备获得或失去授权（只读）。结果的 digest 交给 SetAuthorized。 */
   authorizePreview: bind<[string, boolean], ScopePlan>("AssetService.AuthorizePreview", (id: string, authorized: boolean) => [id, authorized]),
   /** Create 手工录入一台非域设备（或尚未同步的设备）。 */
@@ -1728,6 +1731,8 @@ export const AssetService = {
   scope: bind<[string], ScopeVerdict>("AssetService.Scope", (id: string) => [id]),
   /** SetAuthorized 显式授权或取消授权一台设备。expectDigest 必须取自 AuthorizePreview；授权（放宽）走两级原生确认框，取消授权不弹框。 */
   setAuthorized: bind<[string, boolean, string], Asset>("AssetService.SetAuthorized", (id: string, authorized: boolean, expectDigest: string) => [id, authorized, expectDigest]),
+  /** SetAuthorizedBatch 批量显式授权或取消授权多台设备。expectDigest 必须取自 AuthorizeBatchPreview；授权走两级原生确认框，取消授权不弹框。 */
+  setAuthorizedBatch: bind<[string[], boolean, string], ScopeResult>("AssetService.SetAuthorizedBatch", (ids: string[], authorized: boolean, expectDigest: string) => [ids, authorized, expectDigest]),
   /** SetFavorite 收藏或取消收藏。 */
   setFavorite: bind<[string, boolean], Asset>("AssetService.SetFavorite", (id: string, favorite: boolean) => [id, favorite]),
   /** SetNote 设置备注。 */

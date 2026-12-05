@@ -80,6 +80,8 @@ grep -rnE 'bg-sunken|-chart-[1-5]|(bg|text|border)-term-(border|muted|selection|
 | `AddScopeRuleDialog` | `components/AddScopeRuleDialog.tsx` | 新增范围规则表单（OU / 主机名 / IP/CIDR）与实时影响预览；只读下自动限制为排除规则 | 设置「项目与范围」 |
 | `ExplicitAssetsDialog` | `components/ExplicitAssetsDialog.tsx` | 按资产显式授权/排除列表及单台授权/撤销入口 | 设置「项目与范围」 |
 | `DeviceConnDialog` | `components/DeviceConnDialog.tsx` | 设备远程连接配置（SSH / WinRM 协议、端口、HTTPS、认证、CA、默认凭据），不含主机地址与确认凭证 | 远程管理页与资产详情（#30） |
+| `AssetStatus`（`OnlineStatusDot`、`DirectoryStatusBadge`、`AuthorizationBadge`、`RemoteSessionStateBadge`） | `components/AssetStatus.tsx` | 资产在线三态点（实心绿/实心灰/空心点）、目录对象状态、授权状态与远程会话 8 状态机徽标 | 计算机台账、计算机详情、远程管理页（#30） |
+| `RemoteWorkspace`、`DeviceSysInfoGrid` | `components/RemoteWorkspace.tsx` | 可复用的远程工作区（SSH 多标签交互终端、命令执行与内存历史、WinRM 系统信息），未授权设备禁用并关联原因 | 远程管理页与计算机详情 Terminal Tab（#30） |
 
 ### 3.3 布局 `components/layout/`
 

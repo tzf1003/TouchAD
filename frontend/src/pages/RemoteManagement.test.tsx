@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const xtermCapture = vi.hoisted(() => ({
@@ -432,5 +433,74 @@ describe("远程管理页：授权状态、连接配置与会话同步", () => {
     await user.click(screen.getByRole("button", { name: "执行" }));
     expect(await screen.findByText("设备已授权，但它现在解析到的地址不在授权范围内。")).toBeInTheDocument();
     expect(screen.getByText("请核对 DNS 解析结果，或更新台账里的 IP（更新后可能需要重新授权）。")).toBeInTheDocument();
+  });
+
+  it("会话总览可辨识全部 8 种连接状态机状态、协议、凭据名与单会话断开", async () => {
+    const user = userEvent.setup();
+    const now = new Date().toISOString();
+    remoteSvc.sessions.mockResolvedValue([
+      { assetId: "a1", credentialId: "c1", protocol: "ssh", state: "connecting", generation: 1, at: now },
+      { assetId: "a1", credentialId: "c1", protocol: "winrm", state: "connected", generation: 2, at: now },
+      { assetId: "a1", credentialId: "c1", protocol: "winrm", state: "degraded", reason: "重连中", generation: 3, at: now },
+      { assetId: "a1", credentialId: "c1", protocol: "ssh", state: "auth_failed", code: "ssh.auth.failed", generation: 4, at: now },
+      { assetId: "a1", credentialId: "c1", protocol: "winrm", state: "unreachable", generation: 5, at: now },
+      { assetId: "a1", credentialId: "c1", protocol: "winrm", state: "tls_error", generation: 6, at: now },
+      { assetId: "a1", credentialId: "c1", protocol: "ssh", state: "disconnected", generation: 7, at: now },
+      { assetId: "a1", credentialId: "c1", protocol: "ssh", state: "idle", generation: 8, at: now },
+    ]);
+    remoteSvc.disconnect.mockResolvedValue(1);
+
+    renderPage(<RemoteManagement />);
+    expect(await screen.findByText("连接中")).toBeInTheDocument();
+    expect(screen.getByText("已连接")).toBeInTheDocument();
+    expect(screen.getByText("连接降级")).toBeInTheDocument();
+    expect(screen.getByText("认证失败")).toBeInTheDocument();
+    expect(screen.getByText("主机不可达")).toBeInTheDocument();
+    expect(screen.getByText("TLS 错误")).toBeInTheDocument();
+    expect(screen.getByText("已断开")).toBeInTheDocument();
+    expect(screen.getByText("空闲")).toBeInTheDocument();
+    expect(screen.getAllByText("lab-admin (Administrator)").length).toBeGreaterThan(0);
+
+    // 断开单条会话调用 RemoteService.disconnect(assetId, credentialId)
+    const connectedRow = screen.getByText("已连接").closest("tr")!;
+    await user.click(within(connectedRow).getByRole("button", { name: "断开" }));
+    await waitFor(() => expect(remoteSvc.disconnect).toHaveBeenCalledWith("a1", "c1"));
+  });
+
+  it("未授权设备即使已保存连接配置，新建终端、执行与系统信息查询入口均禁用并关联原因", async () => {
+    const user = userEvent.setup();
+    assets.list.mockResolvedValue({
+      items: [{ ...asset, authorization: "unauthorized" }],
+      total: 1,
+      offset: 0,
+      limit: 200,
+    });
+    assets.scope.mockResolvedValue({ authorized: false, excluded: false, reason: "域不在范围内" });
+    conns.get.mockResolvedValue(conn({ protocol: "ssh", port: 22 }));
+
+    renderPage(<RemoteManagement />);
+    await pickDevice(user);
+    expect(await screen.findByText("该设备不在授权范围内，终端、命令执行与系统信息入口已禁用。")).toBeInTheDocument();
+    const newTermBtn = screen.getByRole("button", { name: "新建终端" });
+    expect(newTermBtn).toBeDisabled();
+    expect(newTermBtn).toHaveAttribute("aria-describedby");
+    expect(screen.getByRole("button", { name: "执行" })).toBeDisabled();
+  });
+
+  it("支持从 ?assetId=... 路由直达目标设备并提供详情跳转链接", async () => {
+    conns.get.mockResolvedValue(conn({ protocol: "winrm" }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <I18nProvider>
+        <ThemeProvider>
+          <QueryClientProvider client={client}>
+            <MemoryRouter initialEntries={["/remote-management?assetId=a1"]}>
+              <RemoteManagement />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </ThemeProvider>
+      </I18nProvider>,
+    );
+    expect(await screen.findByRole("link", { name: "查看计算机详情" })).toHaveAttribute("href", "/computers/a1");
   });
 });

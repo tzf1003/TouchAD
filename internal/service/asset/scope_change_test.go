@@ -379,3 +379,97 @@ func TestListScopesReportsDomainStatsRuleHitsAndExplicitAssets(t *testing.T) {
 		t.Fatalf("次条显式规则应为已排除的 WS01：%+v", state.ExplicitAssets[1])
 	}
 }
+
+type fakeRevoker struct {
+	count   int
+	revoked [][]string
+}
+
+func (r *fakeRevoker) RevokeAssets(_ context.Context, _ string, ids []string) int {
+	r.revoked = append(r.revoked, append([]string(nil), ids...))
+	return r.count
+}
+
+func (r *fakeRevoker) CountByAssets(_ string, ids []string) int {
+	if len(ids) == 0 {
+		return 0
+	}
+	return r.count
+}
+
+func TestSetAuthorizedBatchAuthorizeAndRevoke(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, true)
+	rev := &fakeRevoker{count: 2}
+	e.svc.SetRevoker(rev)
+	seedWorkstations(t, e)
+
+	ws1, ws2 := byHost(t, e, "WS01"), byHost(t, e, "WS02")
+
+	// 域闸门尚未打开：批量授权预览标出 blocked，提交直接拒绝且不弹原生确认框。
+	blockedPlan := e.previewScope(t, ScopeChange{Op: OpAssetBatchSet, AssetIDs: []string{ws1.ID, ws2.ID}, Authorized: true})
+	if blockedPlan.Blocked == "" {
+		t.Fatalf("域未开放时批量授权预览应返回 Blocked，实际为空")
+	}
+	if _, err := e.svc.SetAuthorizedBatch(ctx(), local, []string{ws1.ID, ws2.ID}, true, blockedPlan.Digest); codeOf(err) != CodeStillOutOfScope {
+		t.Fatalf("域未开放时提交批量授权应返回 %s，实际 %v", CodeStillOutOfScope, err)
+	}
+	if conf.calls != 0 {
+		t.Fatalf("被预检拦下不应弹出确认框，实际 %d 次", conf.calls)
+	}
+
+	// 打开域后，批量授权走一次两级原生确认、一次事务提交。
+	e.openDomain(t)
+	beforeCalls := conf.calls
+	batchAuth := ScopeChange{Op: OpAssetBatchSet, AssetIDs: []string{ws2.ID, ws1.ID, ws1.ID}, Authorized: true}
+	plan := e.previewScope(t, batchAuth)
+	if !plan.Relax || plan.Blocked != "" || len(plan.Gained) != 2 {
+		t.Fatalf("批量授权预览异常：relax=%v blocked=%q gained=%d", plan.Relax, plan.Blocked, len(plan.Gained))
+	}
+	if _, err := e.svc.SetAuthorizedBatch(ctx(), local, []string{ws1.ID, ws2.ID}, true, "wrong-digest"); codeOf(err) != CodeScopeStale {
+		t.Fatalf("摘要过期应返回 %s，实际 %v", CodeScopeStale, err)
+	}
+	if conf.calls != beforeCalls {
+		t.Fatalf("摘要过期不应弹框，确认次数 %d -> %d", beforeCalls, conf.calls)
+	}
+	if _, err := e.svc.SetAuthorizedBatch(ctx(), local, []string{ws1.ID, ws2.ID}, true, plan.Digest); err != nil {
+		t.Fatalf("批量授权提交失败: %v", err)
+	}
+	if conf.calls != beforeCalls+2 {
+		t.Fatalf("批量授权应走一次两级确认（+2），实际 %d -> %d", beforeCalls, conf.calls)
+	}
+	for _, host := range []string{"WS01", "WS02"} {
+		if a := byHost(t, e, host); a.Authorization != store.AuthAuthorized {
+			t.Fatalf("%s 应已授权，实际 %q", host, a.Authorization)
+		}
+	}
+
+	// 叠加一条 OU 允许规则，再切回只读模式：批量撤销授权在只读下仍允许（T4）、不弹原生确认框、补显式排除行并断开会话。
+	ouRule := ouAllow(e, "OU=Workstations,DC=corp,DC=example")
+	if _, err := e.applyScope(ouRule, e.previewScope(t, ouRule).Digest); err != nil {
+		t.Fatalf("加 OU 规则: %v", err)
+	}
+	if err := e.db.Security().Set(ctx(), access.SettingReadOnly, []byte("true")); err != nil {
+		t.Fatal(err)
+	}
+	beforeRevoke := conf.calls
+	revokePlan := e.previewScope(t, ScopeChange{Op: OpAssetBatchSet, AssetIDs: []string{ws1.ID, ws2.ID}, Authorized: false})
+	if revokePlan.Relax || !revokePlan.WillDeny || len(revokePlan.Lost) != 2 || revokePlan.Sessions != 2 {
+		t.Fatalf("批量撤销预览异常：%+v", revokePlan)
+	}
+	res, err := e.svc.SetAuthorizedBatch(ctx(), local, []string{ws1.ID, ws2.ID}, false, revokePlan.Digest)
+	if err != nil {
+		t.Fatalf("只读下批量撤销应允许: %v", err)
+	}
+	if conf.calls != beforeRevoke {
+		t.Fatalf("批量撤销不弹原生确认框，确认次数 %d -> %d", beforeRevoke, conf.calls)
+	}
+	if res.Closed != 2 || len(rev.revoked) != 1 {
+		t.Fatalf("批量撤销应断开 2 个会话：closed=%d calls=%v", res.Closed, rev.revoked)
+	}
+	for _, host := range []string{"WS01", "WS02"} {
+		if a := byHost(t, e, host); a.Authorization != store.AuthUnauthorized {
+			t.Fatalf("%s 应已撤销，实际 %q", host, a.Authorization)
+		}
+	}
+}
