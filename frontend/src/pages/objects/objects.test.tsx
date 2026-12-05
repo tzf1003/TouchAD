@@ -14,9 +14,9 @@ vi.mock("mygo-runtime", () => ({
 import { I18nProvider } from "@/i18n";
 import * as mygo from "@/mygo";
 import { ThemeProvider } from "@/lib/theme";
-import { Computers } from "../Computers";
 import { Users } from "../Users";
 import { accountState, ouTree, splitDn } from "./config";
+import { ObjectsPage } from "./ObjectsPage";
 
 type Mock = ReturnType<typeof vi.fn>;
 const m = mygo as unknown as Record<string, Record<string, Mock>>;
@@ -138,10 +138,10 @@ describe("用户页", () => {
   });
 });
 
-describe("计算机页", () => {
+describe("目录对象视图：计算机", () => {
   it("说明这里是目录对象而不是在线设备", async () => {
     m.ObjectService!.list!.mockResolvedValue(page([obj({ kind: "computer", name: "WS01", dn: `CN=WS01,${BASE}`, samAccountName: "WS01$", dnsHostName: "ws01.lab.touchad.test" })]));
-    renderPage(<Computers />);
+    renderPage(<ObjectsPage kind="computer" />);
     expect(await screen.findByText("ws01.lab.touchad.test")).toBeInTheDocument();
     expect(screen.getByText(/不代表主机在线/)).toBeInTheDocument();
   });

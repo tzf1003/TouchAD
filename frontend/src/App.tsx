@@ -12,6 +12,7 @@ import { Domains } from "@/pages/Domains";
 import { Overview } from "@/pages/Overview";
 import { GroupPolicies } from "@/pages/GroupPolicies";
 import { Computers } from "@/pages/Computers";
+import { ComputerDetail } from "@/pages/computers/ComputerDetail";
 import { Groups } from "@/pages/Groups";
 import { OrganizationalUnits } from "@/pages/OrganizationalUnits";
 import { Users } from "@/pages/Users";
@@ -49,6 +50,7 @@ export function App() {
               {NAV_ITEMS.map((n) => (
                 <Route key={n.path} path={n.path} element={IMPLEMENTED[n.path] ?? <PlaceholderPage />} />
               ))}
+              <Route path="/computers/:assetId" element={<ComputerDetail />} />
               <Route path="*" element={<PlaceholderPage />} />
             </Route>
           </Routes>
