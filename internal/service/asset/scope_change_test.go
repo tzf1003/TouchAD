@@ -312,3 +312,70 @@ func TestScopeRuleValidation(t *testing.T) {
 		t.Fatalf("同样的规则再加一次应返回 %s，实际 %v", errs.CodeConflict, err)
 	}
 }
+
+func TestListScopesReportsDomainStatsRuleHitsAndExplicitAssets(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, true)
+	seedWorkstations(t, e)
+	e.openDomain(t)
+
+	// 添加一条命中的 OU 允许规则与一条 0 命中的 OU 允许规则。
+	hitRule := ouAllow(e, "OU=Workstations,DC=corp,DC=example")
+	if _, err := e.applyScope(hitRule, e.previewScope(t, hitRule).Digest); err != nil {
+		t.Fatalf("OU 允许规则: %v", err)
+	}
+	emptyRule := ouAllow(e, "OU=Kiosks,DC=corp,DC=example")
+	if _, err := e.applyScope(emptyRule, e.previewScope(t, emptyRule).Digest); err != nil {
+		t.Fatalf("0 命中 OU 规则: %v", err)
+	}
+
+	// 对 WS01 执行撤销授权：因仍被 OU 规则覆盖，预览应标出 WillDeny，并落成显式排除行。
+	ws1 := byHost(t, e, "WS01")
+	revoke := ScopeChange{Op: OpAssetSet, AssetID: ws1.ID, Authorized: false}
+	rp := e.previewScope(t, revoke)
+	if !rp.WillDeny || rp.Relax || len(rp.Lost) != 1 || rp.Lost[0].ID != ws1.ID {
+		t.Fatalf("被规则覆盖的设备撤销预览：willDeny=%v relax=%v lost=%+v", rp.WillDeny, rp.Relax, rp.Lost)
+	}
+	if _, err := e.svc.SetAuthorized(ctx(), local, ws1.ID, false, rp.Digest); err != nil {
+		t.Fatalf("撤销 WS01: %v", err)
+	}
+
+	// 再录入一台手工设备并显式授权。
+	manual, err := e.svc.Create(ctx(), local, ManualInput{Hostname: "jump-01", IP: "10.9.0.10"})
+	if err != nil {
+		t.Fatalf("新建手工设备: %v", err)
+	}
+	gp := e.previewScope(t, ScopeChange{Op: OpAssetSet, AssetID: manual.ID, Authorized: true})
+	if _, err := e.svc.SetAuthorized(ctx(), local, manual.ID, true, gp.Digest); err != nil {
+		t.Fatalf("授权手工设备: %v", err)
+	}
+
+	state, err := e.svc.ListScopes(ctx(), local)
+	if err != nil {
+		t.Fatalf("ListScopes: %v", err)
+	}
+	if len(state.Domains) != 1 {
+		t.Fatalf("域统计条数 = %d，期望 1", len(state.Domains))
+	}
+	d := state.Domains[0]
+	if d.DomainID != e.dom.ID || !d.Open || d.SyncedCount != 2 || d.AuthorizedCount != 1 {
+		t.Fatalf("域统计不符：%+v（期望 open=true synced=2 authorized=1）", d)
+	}
+	hits := map[string]int{}
+	for _, r := range state.Rules {
+		hits[r.Pattern] = r.MatchedCount
+	}
+	if hits["ou=workstations,dc=corp,dc=example"] != 2 || hits["ou=kiosks,dc=corp,dc=example"] != 0 {
+		t.Fatalf("规则命中数不符：%v", hits)
+	}
+	if len(state.ExplicitAssets) != 2 {
+		t.Fatalf("按资产显式规则数 = %d，期望 2：%+v", len(state.ExplicitAssets), state.ExplicitAssets)
+	}
+	// allow 排在 deny 前面。
+	if state.ExplicitAssets[0].AssetID != manual.ID || state.ExplicitAssets[0].Effect != store.ScopeAllow || !state.ExplicitAssets[0].Authorized {
+		t.Fatalf("首条显式规则应为已授权的 manual：%+v", state.ExplicitAssets[0])
+	}
+	if state.ExplicitAssets[1].AssetID != ws1.ID || state.ExplicitAssets[1].Effect != store.ScopeDeny || state.ExplicitAssets[1].Authorized {
+		t.Fatalf("次条显式规则应为已排除的 WS01：%+v", state.ExplicitAssets[1])
+	}
+}

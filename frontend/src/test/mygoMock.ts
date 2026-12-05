@@ -32,13 +32,14 @@ export function createMygoMock() {
     ObjectService: service("addMembers", "changePassword", "createComputer", "createGroup", "createOU", "createUser", "delete", "get", "list", "move", "removeMembers", "rename", "resetPassword", "setEnabled", "unlock", "update"),
     DirectoryService: service("acl", "addEntry", "children", "closeCursor", "connect", "connection", "deleteEntry", "deleteQuery", "disconnect", "entry", "gpOs", "listQueries", "modifyEntry", "moveEntry", "renameEntry", "revealSecret", "saveQuery", "schema", "search", "trusts", "validateFilter"),
     LdifService: service("cancelImport", "export", "import", "pickFile", "preview", "releaseFile"),
-    AccessService: service("enableWriteMode", "setDistinctApprover", "setReadOnly", "setStartReadOnly", "state"),
+    AccessService: service("addScope", "enableWriteMode", "listScopes", "previewScope", "removeScope", "setDistinctApprover", "setDomainScope", "setReadOnly", "setStartReadOnly", "state"),
     CredentialService: service("create", "delete", "list", "update"),
-    AssetService: service("list"),
+    AssetService: service("authorizePreview", "get", "list", "scope", "setAuthorized"),
+    RemoteService: service("disconnect", "sessions"),
     DeviceConnService: service("delete", "get", "save"),
     RemoteOpsService: service("exec", "openTerminal", "systemInfo", "terminalClose", "terminalResize", "terminalWrite"),
     AuditService: service("list", "verify"),
     SettingsService: service("get", "list", "set"),
-    events: { accessChanged: event(), auditAppended: event(), domainStatus: event(), domainConnection: event(), ldifProgress: event() },
+    events: { accessChanged: event(), assetProbed: event(), assetSync: event(), auditAppended: event(), domainStatus: event(), domainConnection: event(), ldifProgress: event(), remoteStatus: event() },
   };
 }

@@ -1196,6 +1196,22 @@ export interface SavedQueryInputDTO {
   attributes: string[];
 }
 
+/** ScopeAssetRule 是按单台设备显式授予或排除的规则（含设备展示字段与当前生效状态）。 */
+export interface ScopeAssetRule {
+  ruleId: string;
+  assetId: string;
+  hostname: string;
+  domainName?: string;
+  ip?: string;
+  /** allow | deny */
+  effect: string;
+  /** ldap | manual */
+  source: string;
+  authorized: boolean;
+  createdBy: string;
+  createdAt: string;
+}
+
 /** ScopeChange 是一次范围变更的请求（预览与提交共用）。只读取 Op 用到的字段。 */
 export interface ScopeChange {
   op: string;
@@ -1225,6 +1241,15 @@ export interface ScopeDevice {
   reason?: string;
 }
 
+/** ScopeDomainStat 是「项目与范围」界面里每个域的概览（已同步台数、当前在范围内台数、域闸门是否打开）。 */
+export interface ScopeDomainStat {
+  domainId: string;
+  domainName: string;
+  open: boolean;
+  syncedCount: number;
+  authorizedCount: number;
+}
+
 /**
  * ScopePlan 是一次变更的预览：受影响设备、摘要、风险说明与阻断原因。Digest 只保证「预览之后范围没变」，
  * 不是确认凭证；确认仍由 Guard 的两级原生框完成（§4.2）。
@@ -1241,6 +1266,8 @@ export interface ScopePlan {
   risksEn: string[];
   /** Sessions 是变更后将被断开的远程会话数（只在 PreviewScope 里填，不进摘要）。 */
   sessions: number;
+  /** WillDeny 表示取消授权后设备仍被范围规则放行，将补一条显式排除行使其移出范围。 */
+  willDeny?: boolean;
 }
 
 /** ScopeResult 是提交的结果：实际写入的计划与断开的会话数。 */
@@ -1249,7 +1276,7 @@ export interface ScopeResult {
   closedSessions: number;
 }
 
-/** ScopeRule 是一条范围规则（资产的显式行不在这里列出，它们经授权操作管理）。 */
+/** ScopeRule 是一条范围规则（资产的显式行单独列在 ExplicitAssets 中，经授权操作管理）。 */
 export interface ScopeRule {
   id: string;
   kind: string;
@@ -1258,14 +1285,17 @@ export interface ScopeRule {
   domainName?: string;
   pattern: string;
   note?: string;
+  matchedCount: number;
   createdBy: string;
   createdAt: string;
 }
 
-/** ScopeState 是范围总览：已打开的域与全部规则。 */
+/** ScopeState 是范围总览：已打开的域、域统计、全部范围规则与按资产显式规则。 */
 export interface ScopeState {
   openDomainIds: string[];
+  domains: ScopeDomainStat[];
   rules: ScopeRule[];
+  explicitAssets: ScopeAssetRule[];
 }
 
 /** ScopeVerdict 是单台设备的判定结果（设备详情里展示「为什么在/不在范围内」）。 */

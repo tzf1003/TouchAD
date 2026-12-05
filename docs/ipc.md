@@ -169,8 +169,8 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.probe`（手动
 | `SetReadOnly()` | 立即回到只读（低风险） |
 | `SetStartReadOnly(on)` | 「启动时恢复只读」（默认开）：应用重启后即使上次写模式未到期也回到只读；关闭它是高风险（原生确认） |
 | `SetDistinctApprover(on)` | 「审批人须不同于发起人」。开启时单人模式的高风险操作会被 `access.approver_required` 拒绝；关闭它本身是高风险、允许本人确认 |
-| `ListScopes()` | 项目范围规则：域闸门，以及项目级与域级的允许、排除规则（只读） |
-| `PreviewScope(ScopeChangeDTO)` | 预览一次范围变更（新增或删除规则、开关域闸门）：返回受影响设备与 `digest`，不写 |
+| `ListScopes()` | 项目范围规则：已打开的域列表、各域已同步与范围内台数统计（`domains`）、全部非资产规则及当前命中设备数（`rules[].matchedCount`），以及按资产显式授权/排除清单（`explicitAssets`）（只读） |
+| `PreviewScope(ScopeChangeDTO)` | 预览一次范围变更（新增或删除规则、开关域闸门）：返回受影响设备、`digest`、风险项、将断开的会话数（`sessions`）与撤销后是否需补显式排除（`willDeny`），不写 |
 | `AddScope(ScopeChangeDTO, expectDigest)` / `RemoveScope(ruleId, expectDigest)` / `SetDomainScope(domainId, open, expectDigest)` | 范围变更。放宽（新增允许规则、删除排除规则、打开域闸门）走 `asset.authorize`；收紧（新增排除规则、删除允许规则、关闭域闸门）走 `asset.deauthorize`。两段式审计 |
 
 默认**只读**（失败即关闭）。事件 `access:changed`（`AccessStateDTO`）：状态变化或写模式到期时广播。

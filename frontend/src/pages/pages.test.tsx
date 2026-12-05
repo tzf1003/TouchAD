@@ -206,9 +206,11 @@ describe("总览：固定证书到期提示", () => {
 
 describe("设置页", () => {
   const state = { readOnly: true, distinctApprover: false, defaultMinutes: 45, maxMinutes: 480 };
+  const emptyScopes = { openDomainIds: [], domains: [], rules: [], explicitAssets: [] };
   it("开启写模式被取消：仍是只读，提示已取消", async () => {
     m.SettingsService!.list!.mockResolvedValue({});
     m.AccessService!.state!.mockResolvedValue(state);
+    m.AccessService!.listScopes!.mockResolvedValue(emptyScopes);
     m.AccessService!.enableWriteMode!.mockRejectedValue(callError("access.confirm_declined"));
     const user = userEvent.setup();
     renderPage(<Settings />);
@@ -221,6 +223,7 @@ describe("设置页", () => {
     m.SettingsService!.list!.mockResolvedValue({});
     m.SettingsService!.set!.mockResolvedValue(undefined);
     m.AccessService!.state!.mockResolvedValue(state);
+    m.AccessService!.listScopes!.mockResolvedValue(emptyScopes);
     const user = userEvent.setup();
     renderPage(<Settings />);
     await user.selectOptions(await screen.findByLabelText("语言"), "en");

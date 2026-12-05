@@ -76,6 +76,10 @@ grep -rnE 'bg-sunken|-chart-[1-5]|(bg|text|border)-term-(border|muted|selection|
 | `DeleteButton` | `components/DeleteButton.tsx` | 删除按钮加页面内确认 | 删除本地配置项（域、凭据）。目录对象的删除走 `ActionDialog` |
 | `PinPanel`、`PinMismatchCard`、`PinFromDiagnostics` | `components/PinPanel.tsx` | 证书固定的查看、不匹配处理、从诊断结果固定 | 仅域连接相关页面 |
 | `TrustPanel` | `components/TrustPanel.tsx` | 可折叠的域信任关系表 | 仅域连接相关页面 |
+| `ScopePlanDialog` | `components/ScopePlanDialog.tsx` | 可复用的授权/撤销影响清单与确认框：放宽方向展示完整清单与摘要后交由 Go 原生确认框；收紧方向走 `AlertDialog` 页内确认并展示将断开的会话数；支持 `asset.scope_stale` 重新预览 | 设置「项目与范围」、远程管理页与资产台账（#30）的范围/授权变更 |
+| `AddScopeRuleDialog` | `components/AddScopeRuleDialog.tsx` | 新增范围规则表单（OU / 主机名 / IP/CIDR）与实时影响预览；只读下自动限制为排除规则 | 设置「项目与范围」 |
+| `ExplicitAssetsDialog` | `components/ExplicitAssetsDialog.tsx` | 按资产显式授权/排除列表及单台授权/撤销入口 | 设置「项目与范围」 |
+| `DeviceConnDialog` | `components/DeviceConnDialog.tsx` | 设备远程连接配置（SSH / WinRM 协议、端口、HTTPS、认证、CA、默认凭据），不含主机地址与确认凭证 | 远程管理页与资产详情（#30） |
 
 ### 3.3 布局 `components/layout/`
 

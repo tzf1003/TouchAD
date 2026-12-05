@@ -12,6 +12,7 @@ import { toAppError } from "@/lib/errors";
 import { isDensity, PREF_DENSITY, useSavePrefs, type Density } from "@/lib/prefs";
 import { useTheme, type ThemePreference } from "@/lib/theme";
 import { AccessService, SettingsService } from "@/mygo";
+import { ScopeSection } from "./settings/ScopeSection";
 
 /** 关键安全开关（写模式、审批人约束）一律走 AccessService 专用方法，由 Guard 弹系统原生确认框；这里不碰通用 SettingsService。 */
 function AccessSection() {
@@ -146,10 +147,11 @@ function AppearanceSection() {
 export function Settings() {
   const { t } = useI18n();
   return (
-    <div className="max-w-3xl space-y-4">
+    <div className="max-w-4xl space-y-4">
       <h1 className="text-xl font-semibold">{t("settings.title")}</h1>
       <AppearanceSection />
       <AccessSection />
+      <ScopeSection />
     </div>
   );
 }
