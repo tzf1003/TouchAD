@@ -473,3 +473,46 @@ func TestSetAuthorizedBatchAuthorizeAndRevoke(t *testing.T) {
 		}
 	}
 }
+
+// 批量授权里混有可放行设备与被排除设备：整批在写入前被拦下（不弹框、不留下部分授权），
+// 可放行的那台单独授权仍然成功，说明拦截只针对被阻断的成员。
+func TestBatchAuthorizeMixedAllowedAndBlockedRollsBack(t *testing.T) {
+	conf := &scopeConfirm{answer: true}
+	e := scopeEnv(t, conf, true)
+	seedWorkstations(t, e)
+	e.openDomain(t)
+	deny := ScopeChange{Op: OpRuleAdd, Kind: store.ScopeKindHostname, Effect: store.ScopeDeny, Pattern: "WS02"}
+	if _, err := e.applyScope(deny, e.previewScope(t, deny).Digest); err != nil {
+		t.Fatalf("排除规则: %v", err)
+	}
+
+	ws1, ws2 := byHost(t, e, "WS01"), byHost(t, e, "WS02")
+	batch := ScopeChange{Op: OpAssetBatchSet, AssetIDs: []string{ws1.ID, ws2.ID}, Authorized: true}
+	p := e.previewScope(t, batch)
+	if p.Blocked == "" || len(p.Gained) != 1 || p.Gained[0].ID != ws1.ID {
+		t.Fatalf("混合批量预览异常：blocked=%q gained=%+v，期望只放行 WS01 且标记 WS02 被阻断", p.Blocked, p.Gained)
+	}
+	before := conf.calls
+	if _, err := e.applyScope(batch, p.Digest); codeOf(err) != CodeStillOutOfScope {
+		t.Fatalf("混合批量应整批拒绝并返回 %s，实际 %v", CodeStillOutOfScope, err)
+	}
+	if conf.calls != before {
+		t.Fatalf("整批被拦下不应弹出确认框，确认次数 %d -> %d", before, conf.calls)
+	}
+	for _, host := range []string{"WS01", "WS02"} {
+		if a := byHost(t, e, host); a.Authorization != store.AuthUnauthorized {
+			t.Fatalf("整批回滚后 %s 应保持未授权，实际 %q", host, a.Authorization)
+		}
+	}
+
+	single := ScopeChange{Op: OpAssetBatchSet, AssetIDs: []string{ws1.ID}, Authorized: true}
+	if _, err := e.applyScope(single, e.previewScope(t, single).Digest); err != nil {
+		t.Fatalf("单独授权可放行的 WS01 应成功: %v", err)
+	}
+	if a := byHost(t, e, "WS01"); a.Authorization != store.AuthAuthorized {
+		t.Fatalf("WS01 应已授权，实际 %q", a.Authorization)
+	}
+	if a := byHost(t, e, "WS02"); a.Authorization != store.AuthUnauthorized {
+		t.Fatalf("被排除的 WS02 不应被授权，实际 %q", a.Authorization)
+	}
+}

@@ -263,6 +263,34 @@ func likeEscape(s string) string {
 // latestOnline 是「最近一次探测的在线结果」子查询：从未探测或结果为空都得到 NULL。
 const latestOnline = `(SELECT p.online FROM asset_probes p WHERE p.asset_id = a.id ORDER BY p.probed_at DESC, p.id DESC LIMIT 1)`
 
+// groupWhere 把选中的分组翻译成与 Groups 同源的成员条件：键为空串是「未设置」（列为空串或没有标签）。
+// 域按 domain_name 分组（孤儿设备保留域名，domain_id 可能为空）；OU 与 OS 精确匹配，不含子树与子串。
+func groupWhere(g store.AssetGroupRef) (string, []any, bool) {
+	switch g.By {
+	case "domain":
+		if g.Key == "" {
+			return `a.domain_name = ''`, nil, true
+		}
+		return `a.domain_name = ? COLLATE NOCASE`, []any{g.Key}, true
+	case "ou":
+		if g.Key == "" {
+			return `a.ou = ''`, nil, true
+		}
+		return `a.ou = ? COLLATE NOCASE`, []any{g.Key}, true
+	case "os":
+		if g.Key == "" {
+			return `a.os = ''`, nil, true
+		}
+		return `a.os = ? COLLATE NOCASE`, []any{g.Key}, true
+	case "tag":
+		if g.Key == "" {
+			return `NOT EXISTS (SELECT 1 FROM asset_tags t WHERE t.asset_id = a.id)`, nil, true
+		}
+		return `EXISTS (SELECT 1 FROM asset_tags t WHERE t.asset_id = a.id AND t.tag = ? COLLATE NOCASE)`, []any{g.Key}, true
+	}
+	return "", nil, false
+}
+
 // assetWhere 生成 WHERE 子句（表别名固定为 a）；项目条件永远是第一项。
 func assetWhere(projectID string, f store.AssetFilter) (string, []any) {
 	cond := []string{`a.project_id = ?`}
@@ -314,6 +342,15 @@ func assetWhere(projectID string, f store.AssetFilter) (string, []any) {
 		cond = append(cond, latestOnline+` = 0`)
 	case "unknown":
 		cond = append(cond, latestOnline+` IS NULL`)
+	}
+	if f.Group != nil {
+		// 未知分组方式在 service 层已拒绝；这里失败关闭（不匹配任何设备），不静默放行全部设备。
+		gc, gargs, ok := groupWhere(*f.Group)
+		if !ok {
+			gc = `1 = 0`
+		}
+		cond = append(cond, gc)
+		args = append(args, gargs...)
 	}
 	if f.Authorization != "" {
 		cond = append(cond, `a.authorization = ?`)
@@ -505,7 +542,8 @@ func (r assetRepo) Groups(ctx context.Context, projectID string, f store.AssetFi
 	var q string
 	switch by {
 	case "domain":
-		q = `SELECT a.domain_name AS k, COUNT(*) FROM assets a WHERE ` + where + ` GROUP BY k ORDER BY (k = ''), k COLLATE NOCASE`
+		// 与 groupWhere 的 NOCASE 比较一致：大小写不同的同名域落在同一分组，列表与计数同源。
+		q = `SELECT a.domain_name AS k, COUNT(*) FROM assets a WHERE ` + where + ` GROUP BY k COLLATE NOCASE ORDER BY (k = ''), k COLLATE NOCASE`
 	case "ou":
 		q = `SELECT a.ou AS k, COUNT(*) FROM assets a WHERE ` + where + ` GROUP BY k COLLATE NOCASE ORDER BY (k = ''), k COLLATE NOCASE`
 	case "os":

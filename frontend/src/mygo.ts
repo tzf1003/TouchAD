@@ -605,6 +605,8 @@ export interface Filter {
   /** online | offline | unknown */
   online: string;
   authorization: string;
+  /** Group 是分组视图里选中的分组；nil 表示未选分组。Key 为空串表示「未设置」分组。 */
+  group: GroupRef | null;
 }
 
 /** FilterCheckDTO 是过滤器校验结果（纯本地解析，不发请求）。 */
@@ -706,6 +708,15 @@ export interface GUIDRef {
 export interface Group {
   key: string;
   count: number;
+}
+
+/**
+ * GroupRef 标识一个分组：By 为 domain | ou | os | tag，Key 与 Groups 返回的分组键一致（域按 DNS 名分组）。
+ * 成员关系与 Groups 计数同源、精确匹配（OU 不含子树）；domain/ou/os 互斥划分，tag 一台设备可属于多个分组。
+ */
+export interface GroupRef {
+  by: string;
+  key: string;
 }
 
 /** HealthComponentDTO 是单个组件的健康状态。 */

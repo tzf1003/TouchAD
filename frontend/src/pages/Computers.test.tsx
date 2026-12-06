@@ -171,7 +171,7 @@ describe("Computers 资产台账页", () => {
     await user.click(await screen.findByRole("button", { name: /OU=Workstations/ }));
     await waitFor(() =>
       expect(assets.list!.mock.calls.at(-1)![0].filter).toMatchObject({
-        ou: "OU=Workstations,DC=corp,DC=example",
+        group: { by: "ou", key: "OU=Workstations,DC=corp,DC=example" },
       }),
     );
 
@@ -336,5 +336,125 @@ describe("Computers 资产台账页", () => {
     await user.click(screen.getByRole("button", { name: "导出 CSV" }));
     await waitFor(() => expect(assets.export).toHaveBeenCalledWith(expect.objectContaining({ format: "csv" })));
     expect(await screen.findByText("已导出 3 台设备到 assets.csv。")).toBeInTheDocument();
+  });
+});
+
+describe("分组筛选按成员精确匹配", () => {
+  // 与后端 store 的分组成员语义一致：域按域名、OU/OS 按整值（忽略大小写），标签按集合；键 "" 为「未设置」。
+  function member(a: mygo.Asset, g: { by: string; key: string }): boolean {
+    const eq = (v: string | undefined, key: string) => (v ?? "").toLowerCase() === key.toLowerCase();
+    switch (g.by) {
+      case "domain":
+        return eq(a.domainName, g.key);
+      case "ou":
+        return eq(a.ou, g.key);
+      case "os":
+        return eq(a.os, g.key);
+      case "tag":
+        return g.key === "" ? a.tags.length === 0 : a.tags.some((t) => eq(t, g.key));
+      default:
+        return false;
+    }
+  }
+
+  function groupKeys(by: string, items: mygo.Asset[]): string[] {
+    const keys = new Set<string>();
+    for (const a of items) {
+      if (by === "tag") {
+        if (a.tags.length === 0) keys.add("");
+        a.tags.forEach((t) => keys.add(t));
+      } else {
+        keys.add((by === "domain" ? a.domainName : by === "ou" ? a.ou : a.os) ?? "");
+      }
+    }
+    return [...keys];
+  }
+
+  let fixture: mygo.Asset[];
+  beforeEach(() => {
+    fixture = [
+      mkAsset({ id: "a1", hostname: "WS-01", ou: "OU=Workstations,DC=corp,DC=example", os: "Windows 11", tags: ["prod"] }),
+      mkAsset({
+        id: "a2",
+        hostname: "WS-02",
+        fqdn: "ws-02.corp.example",
+        ip: "10.0.0.12",
+        ou: "OU=Servers,DC=corp,DC=example",
+        os: "Windows Server 2022",
+        tags: [],
+        authorization: "unauthorized",
+        probe: undefined,
+      }),
+      mkAsset({
+        id: "a3",
+        source: "manual",
+        domainId: undefined,
+        domainName: undefined,
+        hostname: "JUMP-01",
+        fqdn: undefined,
+        ip: "10.9.0.5",
+        ou: undefined,
+        os: undefined,
+        tags: ["prod"],
+        directory: undefined,
+        probe: { online: true, probedAt: "2026-12-05T08:00:00Z", address: "10.9.0.5" },
+      }),
+    ];
+    // 列表按请求里的分组成员条件返回，分组计数由同一成员规则算出，保证两者口径一致。
+    assets.list!.mockImplementation(async (req: { filter: mygo.Filter }) => {
+      const items = fixture.filter((a) => !req.filter.group || member(a, req.filter.group));
+      return { items, total: items.length, offset: 0, limit: 100 };
+    });
+    assets.groups!.mockImplementation(async (by: string) =>
+      groupKeys(by, fixture).map((key) => ({ key, count: fixture.filter((a) => member(a, { by, key })).length })),
+    );
+    assets.probe!.mockResolvedValue([]);
+  });
+
+  const groupButton = (name: RegExp) => within(screen.getByRole("group", { name: "分组" })).getByRole("button", { name });
+
+  it("域分组按域名精确筛选，「未设置」只含非域设备", async () => {
+    const user = userEvent.setup();
+    renderComputers();
+    await screen.findByText("WS-01");
+
+    await user.selectOptions(screen.getByLabelText("分组"), "domain");
+    await user.click(groupButton(/^corp\.example/));
+    await waitFor(() =>
+      expect(assets.list!.mock.calls.at(-1)![0].filter.group).toEqual({ by: "domain", key: "corp.example" }),
+    );
+    expect(await screen.findByText("WS-02")).toBeInTheDocument();
+    expect(screen.getByText("WS-01")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("JUMP-01")).toBeNull());
+
+    await user.click(groupButton(/^未设置/));
+    await waitFor(() => expect(screen.queryByText("WS-01")).toBeNull());
+    expect(screen.queryByText("WS-02")).toBeNull();
+    expect(screen.getByText("JUMP-01")).toBeInTheDocument();
+    expect(assets.list!.mock.calls.at(-1)![0].filter.group).toEqual({ by: "domain", key: "" });
+  });
+
+  it("OU「未设置」只列出未设置 OU 的设备，全选与批量探测只作用于该分组", async () => {
+    const user = userEvent.setup();
+    renderComputers();
+    await screen.findByText("WS-01");
+
+    await user.selectOptions(screen.getByLabelText("分组"), "ou");
+    await user.click(groupButton(/^未设置/));
+    await waitFor(() => expect(screen.queryByText("WS-01")).toBeNull());
+    expect(screen.queryByText("WS-02")).toBeNull();
+    expect(screen.getByText("JUMP-01")).toBeInTheDocument();
+    expect(assets.list!.mock.calls.at(-1)![0].filter.group).toEqual({ by: "ou", key: "" });
+
+    await user.click(screen.getByRole("checkbox", { name: "全选本页" }));
+    expect(screen.getByText("已选 1 台")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "批量探测" }));
+    await waitFor(() => expect(assets.probe).toHaveBeenCalledWith(["a3"]));
+
+    // 切回「全部」：清空已选设备，并取消分组条件（null 即不过滤）
+    await user.click(groupButton(/^全部/));
+    await waitFor(() => expect(screen.queryByText("已选 1 台")).toBeNull());
+    expect(assets.list!.mock.calls.at(-1)![0].filter.group).toBeNull();
+    await waitFor(() => expect(screen.getByText("WS-02")).toBeInTheDocument());
   });
 });

@@ -1,6 +1,6 @@
 # HANDOFF：在飞状态快照
 
-> 快照时间：2026-12-04。本文只记录「此刻」的状态；合并后清理已完成项。历史以 issue、PR 与 git 记录为准。
+> 快照时间：2026-12-06。本文只记录「此刻」的状态；合并后清理已完成项。历史以 issue、PR 与 git 记录为准。
 
 ## 当前阶段
 
@@ -22,8 +22,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | `claude/phase2-range-data` | #22 的 PR | `deploy/samba-ad` 的 Phase 2 种子（`seed-phase2.sh`，仅 dc-strict：5000 对象大 OU、嵌套/成环组、1600 成员大组、9 台不同 OS 计算机、2 个 GPO、委派账号 `p2-helpdesk`/`p2-limited`、LAPS/BitLocker 带值机密数据与 `p2-secret-reader`）、`integration_phase2_test.go`（权限不足、委派范围、机密屏蔽与 RevealSecret、StartTLS 可改密/明文拒绝）、`docs/ipc.md` 错误码补全、README「目录管理使用说明」 | 草稿；已 rebase 到含 #78 的 master，README 补了 LDIF 使用说明（`docs/ipc.md` 的 LdifService 与错误码由 #78 已写，LDIF 沿用 `directory.write_*` 码，无新增）；评审增量修订（范围续取次数上限 `ErrRangeRounds`、断言收紧）已处理；Samba 实测推迟项见 PR 描述「未做」 |
 | `claude/phase3-asset-ledger` | #24 的 PR | `store` 的 `0004_assets.sql`（`assets`/`asset_tags`/`asset_favorites`/`asset_probes`/`asset_sync_state`）与仓储，`service/asset`（Guard + 两段式审计；LDAP 增量同步与消失标记；手工设备；标签/备注/收藏；CSV 导入预览 + 错误行报告 + digest 核对；CSV/JSON 导出与公式转义）、`ipc.AssetService`、`access` 新动作 `asset.read/write/sync/import/export` | 草稿；评审修订已做（DC 身份用 `invocationId`、水位取搜索前 `highestCommittedUSN`、CSV 转义覆盖空白/全角、Guard 先于读取、导出 keyset、孤儿资产认领；收尾复核连接代次与 DC 身份，不一致放弃本轮；认领核对域 SID）；Samba 集成测试覆盖增/改/移动/删与往返；**不含**授权状态 `SetAuthorized`（#26）、探测（#25）、Computers 页（#30）。迁移编号 0004 若与并行的 #25/#26 冲突，后合并者顺延编号 |
 | `claude/password-two-level` | #93 #94 的 PR（Closes #93、Closes #94） | **凡写口令类属性一律两级原生确认**：单账号 `ResetPassword`/`ChangePassword`、`CreateUser` 的初始口令、计算机账号口令都经 `Guard` 的 `Reconfirm`（第二级文案由 `accountPasswordReconfirm` 后端生成，中英双语，不含口令；第二级取消零写入；两级之间写模式到期/切只读则拒绝写入；审计 `confirm_levels=2`）；`msLAPS-Encrypted*` 导入默认拒绝（`directory.laps_encrypted_attribute`）；写模式到期的拒绝文案改为「写模式已到期…」，不再说「全局只读」；集成用例连续重置两次后断言最早口令 52e；ARCHITECTURE/UI-DESIGN §4.3/§6/ipc/README 统一表述 | 草稿；Samba 集成测试覆盖两级确认、第二级取消保持旧口令、连续两次重置/导入后最早口令 52e、`msLAPS-Encrypted*` 预览无效；**未跑 winlab**；`CreateUser` 带初始口令时新建、`unicodePwd`、最终 UAC 在同一次 Add 里写入，两级确认通过后才发出，任一级取消不留账号；写模式到期的拒绝码为 `access.write_expired`（原为 `access.read_only`，按错误码分支的调用方需同步） |
-| `claude/p3-4-device-auth-ui` | #26 的 PR-B（Closes #26） | 设备授权清单与范围检查前端闭环：后端 `ListScopes` 补充域统计、规则命中数与按资产显式列表、`ScopePlan.WillDeny`；前端设置页「项目与范围」小节（域闸门、允许/排除规则、0 命中 OU 警示、按资产显式列表）、可复用 `ScopePlanDialog` / `AddScopeRuleDialog` / `ExplicitAssetsDialog` / `DeviceConnDialog`、`access.out_of_scope` 三类原因与出路、`RemoteManagement` 授权状态/原因/IP 来源与时间/授权撤销/连接配置与 `remote:status` 会话同步 | 草稿，待 CI 与交叉评审；原生确认框在 Windows/macOS 上的实机外观与界面截图未在 Linux 环境实测，见 PR 描述 |
-| `claude/p3-8-computers-remote-ui` | #30 的 PR（Closes #30） | Computers 资产台账页（搜索/筛选/分组/收藏/列配置持久化、目录状态与在线状态双列及最近探测时间/手动 Probe、批量授权/撤销 `AssetService.AuthorizeBatchPreview`/`SetAuthorizedBatch` 复用 `ScopePlanDialog`、CSV 导入预览提交与 CSV/JSON 导出、未授权入口禁用与原因）、计算机详情 8 Tab 框架（Overview/Properties 含 LAPS 原生确认查看/Terminal 复用 `RemoteWorkspace`，Files/Processes/Services/Event Logs Phase 4 与 Task History Phase 5 明确空态）、Remote Management 会话总览（8 状态机/协议/凭据名/持续时间/快速连接/单条断开/未授权禁用/详情跳转）、Overview 真实资产与会话统计 | 草稿，待 CI 与交叉评审；Windows/macOS 实机窗口未在 Linux 环境实测，已用 Go 单测与前端 Vitest 验证交互与状态机 |
+| `claude/fix-115-computers-p2` | #115 的草稿 PR（Closes #115） | PR #114 合入后的 5 项 P2 与 3 项收尾：分组筛选改为显式 `Filter.group`（精确成员，「未设置」与「未选分组」分开，列表、计数与批量范围同源）；手工设备编辑持久化标签与备注；计算机详情 Terminal 切换 Tab 时保活（`hidden` 而非卸载）；敏感属性各自 30 秒隐藏；`RemoteWorkspace` 按代次丢弃旧设备的在飞输出；范围批量混合放行与阻断的回滚用例 | 草稿，待 CI 与交叉评审；Windows/macOS 窗口与原生确认框未实机验证，交互由 Vitest 覆盖 |
 
 
 ## Phase 1 遗留（未完成）

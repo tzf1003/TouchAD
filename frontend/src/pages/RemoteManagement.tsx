@@ -43,6 +43,7 @@ const DEVICE_LIST: AssetListRequest = {
     dirState: "",
     online: "",
     authorization: "",
+    group: null,
   },
   sort: "hostname",
   desc: false,

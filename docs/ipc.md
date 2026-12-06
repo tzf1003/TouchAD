@@ -122,8 +122,8 @@ LDIF 导入导出。**页面拿不到本机路径**：文件由 Go 侧经系统�
 
 | 方法 | 说明 |
 |---|---|
-| `List({filter,sort,desc,offset,limit})` | 搜索（主机名/FQDN/IP/OS/OU/备注/标签）、筛选（域、OU、OS、标签、仅收藏、来源、目录状态 `present\|deleted`、在线 `online\|offline\|unknown`、授权状态）、排序（白名单键，未知键回退主机名）、分页（默认 100，最大 1000）。`asset.read` |
-| `Groups(by, filter)` | 分组视图，`by` 为 `domain\|ou\|os\|tag`；`key` 为空表示「未设置」 |
+| `List({filter,sort,desc,offset,limit})` | 搜索（主机名/FQDN/IP/OS/OU/备注/标签）、筛选（域、OU、OS、标签、仅收藏、来源、目录状态 `present\|deleted`、在线 `online\|offline\|unknown`、授权状态、分组 `group: {by,key}`，见 `Groups`）、排序（白名单键，未知键回退主机名）、分页（默认 100，最大 1000）。`asset.read` |
+| `Groups(by, filter)` | 分组视图，`by` 为 `domain\|ou\|os\|tag`；`key` 为空表示「未设置」。`filter.group` 为 `{by,key}` 时只统计该分组内的设备（`null` 表示未选分组）；成员关系与 `List` 的分组筛选同源、精确匹配（OU 不含子树） |
 | `Get(id)` | 单台设备 |
 | `Create(input)` / `Update(id, input)` / `Delete(id)` | 手工录入/编辑/删除非域设备。目录同步的设备只能改 `ip`（其余字段来自目录，传不同值返回 `asset.ldap_owned_field`），不能删除（`asset.not_manual`）——对象从目录消失时只标记为「目录中已删除」，台账保留 |
 | `SetTags(id, tags)` / `SetNote(id, note)` / `SetFavorite(id, favorite)` | 标签（≤20 个、每个 ≤32 字符、不含逗号与控制字符）、备注（≤2000 字符）、收藏。同步永不覆盖这些字段 |

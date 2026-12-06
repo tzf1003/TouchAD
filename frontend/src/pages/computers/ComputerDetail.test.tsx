@@ -1,15 +1,33 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+type XtermBuffer = { length: number; getLine(y: number): { translateToString(trim: boolean): string } | undefined };
+// 记录页面创建过的 xterm 实例，用于断言终端输出缓冲区是否保留。
+const xtermCapture = vi.hoisted(() => ({ terminals: [] as Array<{ buffer: { active: XtermBuffer } }> }));
+
+vi.mock("@xterm/xterm", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@xterm/xterm")>();
+  class TrackedTerminal extends actual.Terminal {
+    constructor(options?: ConstructorParameters<typeof actual.Terminal>[0]) {
+      super(options);
+      xtermCapture.terminals.push(this);
+    }
+  }
+  return { ...actual, Terminal: TrackedTerminal };
+});
+
 vi.mock("@/mygo", async () => (await import("@/test/mygoMock")).createMygoMock());
 vi.mock("@/lib/runtime", () => ({ hasRuntime: () => true }));
+// Channel 只保存回调；测试里直接调用 onmessage 模拟后端推送终端分片。
 vi.mock("mygo-runtime", () => ({
   isCallError: (e: unknown) => e instanceof Error && e.name === "CallError",
   isMyGo: () => true,
-  Channel: class {},
+  Channel: class {
+    constructor(public onmessage?: (v: unknown) => void) {}
+  },
 }));
 vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: class {
@@ -148,9 +166,20 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: matchMediaOrig });
   vi.unstubAllGlobals();
 });
+
+/** 最近一个终端实例的缓冲区文本（写入是异步的，调用方需用 waitFor）。 */
+function terminalText(): string {
+  const term = xtermCapture.terminals.at(-1);
+  if (!term) return "";
+  const buf = term.buffer.active;
+  const lines: string[] = [];
+  for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+  return lines.join("\n");
+}
 
 describe("计算机详情多 Tab 框架", () => {
   it("Overview 展示目录/探测/授权三卡与最近探测时间，并可手动触发 Probe 与保存备注", async () => {
@@ -241,6 +270,142 @@ describe("计算机详情多 Tab 框架", () => {
     expect(screen.getByRole("button", { name: "探测" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "终端" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "新建终端" })).toBeNull();
+  });
+
+  it("Terminal 切到概览或属性再回来：会话与输出保留，切换 Tab 不触发远端关闭", async () => {
+    const user = userEvent.setup();
+    remoteOps.openTerminal!.mockImplementation(() => new Promise(() => {}));
+    remoteOps.terminalClose!.mockResolvedValue(undefined);
+    objs.get!.mockResolvedValue({
+      dn: baseAsset.dn,
+      kind: "computer",
+      name: "SRV-APP01",
+      samAccountName: "SRV-APP01$",
+      parentDn: baseAsset.ou,
+      enabled: true,
+      locked: false,
+      memberOf: [],
+      memberCount: 0,
+    });
+    dir.entry!.mockResolvedValue({ dn: baseAsset.dn, attributes: [] });
+
+    const { unmount } = renderDetail("/computers/a1?tab=terminal");
+    await user.click(await screen.findByRole("button", { name: "新建终端" }));
+    await waitFor(() => expect(remoteOps.openTerminal).toHaveBeenCalledTimes(1));
+    const channel = remoteOps.openTerminal!.mock.calls[0]![1] as { onmessage: (c: { data: string }) => void };
+    act(() => channel.onmessage({ data: btoa("hello-output\r\n") }));
+    await waitFor(() => expect(terminalText()).toContain("hello-output"));
+    const xterm = document.querySelector(".xterm");
+    expect(xterm).not.toBeNull();
+
+    // 切到概览、属性：终端仍挂载（隐藏而非卸载），不结束远端会话
+    await user.click(screen.getByRole("tab", { name: "概览" }));
+    expect(xterm!.closest("[hidden]")).not.toBeNull();
+    await user.click(screen.getByRole("tab", { name: "属性" }));
+    expect(await screen.findByText("SRV-APP01$")).toBeInTheDocument();
+    expect(xterm!.closest("[hidden]")).not.toBeNull();
+    expect(remoteOps.terminalClose).not.toHaveBeenCalled();
+
+    // 切回终端：同一个 xterm 节点，输出仍在缓冲区，会话没有重新打开
+    await user.click(screen.getByRole("tab", { name: "终端" }));
+    expect(xterm!.closest("[hidden]")).toBeNull();
+    expect(document.querySelector(".xterm")).toBe(xterm);
+    expect(terminalText()).toContain("hello-output");
+    expect(remoteOps.openTerminal).toHaveBeenCalledTimes(1);
+    expect(remoteOps.terminalClose).not.toHaveBeenCalled();
+
+    // 离开详情页才结束远端会话
+    unmount();
+    expect(remoteOps.terminalClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("同一台设备的多个敏感属性各自独立 30 秒后隐藏：后揭示的属性不会顺延先揭示的属性", async () => {
+    objs.get!.mockResolvedValue({
+      dn: baseAsset.dn,
+      kind: "computer",
+      name: "SRV-APP01",
+      samAccountName: "SRV-APP01$",
+      parentDn: baseAsset.ou,
+      enabled: true,
+      locked: false,
+      memberOf: [],
+      memberCount: 0,
+    });
+    const masked = (name: string) => ({
+      name,
+      values: [{ raw: "", display: "已屏蔽", kind: "masked" }],
+      masked: true,
+      count: 1,
+    });
+    dir.entry!.mockResolvedValue({
+      dn: baseAsset.dn,
+      attributes: [masked("ms-Mcs-AdmPwd"), masked("msFVE-RecoveryPassword")],
+    });
+    dir.revealSecret!.mockImplementation(async (_domainId: string, dn: string, attr: string) => ({
+      dn,
+      attr,
+      values: [{ raw: `${attr}-secret`, display: `${attr}-secret`, kind: "string" }],
+    }));
+
+    renderDetail("/computers/a1?tab=properties");
+    expect(await screen.findByText("msFVE-RecoveryPassword")).toBeInTheDocument();
+
+    // 定时器改用 fake timers；揭示与按钮操作用 fireEvent，避免 userEvent 的内部定时等待。
+    vi.useFakeTimers();
+    const revealButtons = () => screen.getAllByRole("button", { name: /查看明文/ });
+    fireEvent.click(revealButtons()[0]!); // t=0：揭示 ms-Mcs-AdmPwd
+    await act(async () => {});
+    expect(screen.getByText("ms-Mcs-AdmPwd-secret")).toBeInTheDocument();
+
+    act(() => vi.advanceTimersByTime(20_000)); // t=20s：揭示 msFVE-RecoveryPassword（唯一剩下的「查看明文」）
+    fireEvent.click(screen.getByRole("button", { name: /查看明文/ }));
+    await act(async () => {});
+    expect(screen.getByText("msFVE-RecoveryPassword-secret")).toBeInTheDocument();
+
+    act(() => vi.advanceTimersByTime(10_000)); // t=30s：第一个属性到期，第二个不受影响
+    expect(screen.queryByText("ms-Mcs-AdmPwd-secret")).toBeNull();
+    expect(screen.getByText("msFVE-RecoveryPassword-secret")).toBeInTheDocument();
+
+    act(() => vi.advanceTimersByTime(19_999)); // t=49.999s：第二个属性仍在有效期内
+    expect(screen.getByText("msFVE-RecoveryPassword-secret")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1)); // t=50s：第二个属性到期
+    expect(screen.queryByText("msFVE-RecoveryPassword-secret")).toBeNull();
+  });
+
+  it("敏感属性的揭示请求在页面卸载后才返回：不展示，也不排定自动隐藏定时器", async () => {
+    objs.get!.mockResolvedValue({
+      dn: baseAsset.dn,
+      kind: "computer",
+      name: "SRV-APP01",
+      samAccountName: "SRV-APP01$",
+      parentDn: baseAsset.ou,
+      enabled: true,
+      locked: false,
+      memberOf: [],
+      memberCount: 0,
+    });
+    dir.entry!.mockResolvedValue({
+      dn: baseAsset.dn,
+      attributes: [{ name: "ms-Mcs-AdmPwd", values: [{ raw: "", display: "已屏蔽", kind: "masked" }], masked: true, count: 1 }],
+    });
+    let finishReveal!: (secret: unknown) => void;
+    dir.revealSecret!.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishReveal = resolve;
+        }),
+    );
+
+    const { unmount } = renderDetail("/computers/a1?tab=properties");
+    fireEvent.click(await screen.findByRole("button", { name: /查看明文/ }));
+    expect(dir.revealSecret).toHaveBeenCalledTimes(1);
+    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+    unmount();
+    await act(async () => {
+      finishReveal({ dn: baseAsset.dn, attr: "ms-Mcs-AdmPwd", values: [{ raw: "late", display: "late", kind: "string" }] });
+    });
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 30_000)).toBe(false);
+    setTimeoutSpy.mockRestore();
   });
 
   it("Phase 4 与 Phase 5 的五个占位标签页明确标注所属 Phase，不展示假数据", async () => {

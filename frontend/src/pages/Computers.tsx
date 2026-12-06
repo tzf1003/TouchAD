@@ -105,6 +105,7 @@ function emptyFilter(): Filter {
     dirState: "",
     online: "",
     authorization: "",
+    group: null,
   };
 }
 
@@ -198,25 +199,9 @@ function ComputersInner({ inRouter, navigate }: { inRouter: boolean; navigate?: 
   }, [query, domainFilter, dirState, onlineFilter, authFilter, sourceFilter, favoriteOnly]);
 
   const effectiveFilter = useMemo<Filter>(() => {
-    const f = { ...baseFilter };
-    if (groupBy && activeGroupKey !== null) {
-      if (groupBy === "domain") {
-        if (activeGroupKey === "") {
-          f.noDomain = true;
-          f.domainId = "";
-        } else {
-          f.noDomain = false;
-          f.domainId = activeGroupKey;
-        }
-      } else if (groupBy === "ou") {
-        f.ou = activeGroupKey;
-      } else if (groupBy === "os") {
-        f.os = activeGroupKey;
-      } else if (groupBy === "tag") {
-        f.tag = activeGroupKey;
-      }
-    }
-    return f;
+    // 选中的分组作为独立的成员条件：键与 Groups 返回的分组键一致，「未设置」为空串；未选分组（null）不过滤。
+    const group = groupBy && activeGroupKey !== null ? { by: groupBy, key: activeGroupKey } : null;
+    return { ...baseFilter, group };
   }, [baseFilter, groupBy, activeGroupKey]);
 
   const list = useQuery({
@@ -367,6 +352,14 @@ function ComputersInner({ inRouter, navigate }: { inRouter: boolean; navigate?: 
     }
   }
 
+  // 切换分组方式或分组时清空已选设备：批量操作只作用于新分组里被选中的设备，不带入上一个分组的选择。
+  function pickGroup(by: "" | "domain" | "ou" | "os" | "tag", key: string | null) {
+    setGroupBy(by);
+    setActiveGroupKey(key);
+    setSelectedIds(new Set());
+    setOffset(0);
+  }
+
   function resetFilters() {
     setSearchInput("");
     setQuery("");
@@ -376,8 +369,7 @@ function ComputersInner({ inRouter, navigate }: { inRouter: boolean; navigate?: 
     setAuthFilter("");
     setSourceFilter("");
     setFavoriteOnly(false);
-    setGroupBy("");
-    setActiveGroupKey(null);
+    pickGroup("", null);
     setOffset(0);
   }
 
@@ -755,11 +747,7 @@ function ComputersInner({ inRouter, navigate }: { inRouter: boolean; navigate?: 
             <Select
               aria-label={t("computers.group.label")}
               value={groupBy}
-              onChange={(e) => {
-                setGroupBy(e.target.value as "" | "domain" | "ou" | "os" | "tag");
-                setActiveGroupKey(null);
-                setOffset(0);
-              }}
+              onChange={(e) => pickGroup(e.target.value as "" | "domain" | "ou" | "os" | "tag", null)}
               className="w-auto"
             >
               <option value="">{t("computers.group.none")}</option>
@@ -795,31 +783,21 @@ function ComputersInner({ inRouter, navigate }: { inRouter: boolean; navigate?: 
               <Button
                 size="sm"
                 variant={activeGroupKey === null ? "default" : "outline"}
-                onClick={() => {
-                  setActiveGroupKey(null);
-                  setOffset(0);
-                }}
+                onClick={() => pickGroup(groupBy, null)}
               >
                 {t("computers.group.all", {
                   count: groupsQ.data.reduce((sum, g) => sum + g.count, 0),
                 })}
               </Button>
               {groupsQ.data.map((g) => {
-                const label =
-                  g.key === ""
-                    ? t("computers.group.unset")
-                    : groupBy === "domain"
-                      ? (domainNames.get(g.key) ?? g.key)
-                      : g.key;
+                // 域分组的键就是域名（与筛选条件匹配的字段），直接显示。
+                const label = g.key === "" ? t("computers.group.unset") : g.key;
                 return (
                   <Button
                     key={g.key || "__empty__"}
                     size="sm"
                     variant={activeGroupKey === g.key ? "default" : "outline"}
-                    onClick={() => {
-                      setActiveGroupKey(g.key);
-                      setOffset(0);
-                    }}
+                    onClick={() => pickGroup(groupBy, g.key)}
                   >
                     <span className="max-w-48 truncate">{label}</span>
                     <Badge variant="secondary">{g.count}</Badge>

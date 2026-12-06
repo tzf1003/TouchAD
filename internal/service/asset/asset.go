@@ -71,8 +71,12 @@ func (s *Service) readCheck(ctx context.Context, actor access.Actor, summary, su
 }
 
 func toStoreFilter(f Filter) store.AssetFilter {
-	return store.AssetFilter{Query: f.Query, DomainID: f.DomainID, NoDomain: f.NoDomain, OU: f.OU, OS: f.OS, Tag: strings.TrimSpace(f.Tag),
+	out := store.AssetFilter{Query: f.Query, DomainID: f.DomainID, NoDomain: f.NoDomain, OU: f.OU, OS: f.OS, Tag: strings.TrimSpace(f.Tag),
 		FavoriteOnly: f.FavoriteOnly, Source: f.Source, DirState: f.DirState, Online: f.Online, Authorization: f.Authorization}
+	if f.Group != nil {
+		out.Group = &store.AssetGroupRef{By: f.Group.By, Key: f.Group.Key}
+	}
+	return out
 }
 
 func validFilter(f Filter) error {
@@ -90,6 +94,9 @@ func validFilter(f Filter) error {
 	if !in(f.Source, store.AssetSourceLDAP, store.AssetSourceManual) || !in(f.DirState, store.DirStatePresent, store.DirStateDeleted) ||
 		!in(f.Online, "online", "offline", "unknown") || !in(f.Authorization, store.AuthUnauthorized, store.AuthAuthorized) {
 		return errs.New(CodeBadFilter, "筛选条件不合法")
+	}
+	if g := f.Group; g != nil && g.By != "domain" && g.By != "ou" && g.By != "os" && g.By != "tag" {
+		return errs.New(CodeBadFilter, "分组筛选的分组方式必须是 domain、ou、os 或 tag")
 	}
 	return nil
 }
@@ -397,7 +404,8 @@ func (s *Service) scopedWrite(ctx context.Context, actor access.Actor, id, summa
 }
 
 // Update 编辑设备。手工设备可改全部手工字段；目录同步的设备只能改 IP（目录没有这个字段），
-// 其余字段是目录对象的属性，由下一次同步覆盖，页面传来不同的值一律拒绝。标签与备注走各自的方法（入参里的 Note、Tags 被忽略）。
+// 其余字段是目录对象的属性，由下一次同步覆盖，页面传来不同的值一律拒绝。手工设备的标签与备注随同一次编辑在同一事务里写入；
+// 目录设备的标签与备注走 SetTags / SetNote，这里的入参 Note、Tags 被忽略。
 // 先过 Guard 再读；没有任何变化也记审计（操作者与结果 changed=false）。
 // 授权预判（T7）：先读一次只为选定 Guard 动作（放宽按 asset.authorize），事务里再读一次并重算，两次不一致时由 scopeTx 拒绝。
 func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in ManualInput) (Asset, error) {
@@ -441,7 +449,13 @@ func (s *Service) Update(ctx context.Context, actor access.Actor, id string, in 
 		if cur.Source == store.AssetSourceLDAP {
 			err = tx.Assets().SetIP(ctx, store.DefaultProjectID, next.ID, next.IP, next.FieldMeta["ip"])
 		} else {
-			err = tx.Assets().UpdateManual(ctx, next)
+			// 手工设备的备注与标签和其余手工字段在同一事务里写入（UpdateManual 不写 note 列，也不碰标签表）。
+			if err = tx.Assets().UpdateManual(ctx, next); err == nil && cur.Note != next.Note {
+				err = tx.Assets().SetNote(ctx, store.DefaultProjectID, id, next.Note, s.now())
+			}
+			if err == nil && !sameTags(cur.Tags, next.Tags) {
+				err = tx.Assets().SetTags(ctx, store.DefaultProjectID, id, next.Tags)
+			}
 		}
 		if errors.Is(err, store.ErrConflict) {
 			err = errs.New(CodeHostnameTaken, "已有同名的手工设备："+cur.Hostname)
@@ -483,7 +497,32 @@ func updateCandidate(cur store.Asset, in ManualInput, now time.Time) (store.Asse
 		return cur, false, err
 	}
 	changed := applyManual(&next, m, now)
+	if cur.Note != m.Note {
+		next.Note = m.Note
+		changed = true
+	}
+	if !sameTags(cur.Tags, m.Tags) {
+		next.Tags = m.Tags
+		changed = true
+	}
 	return next, changed, nil
+}
+
+// sameTags 比较两组标签是否相同，与 normTags 的去重口径一致（不区分大小写）。
+func sameTags(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	seen := make(map[string]bool, len(a))
+	for _, t := range a {
+		seen[strings.ToLower(t)] = true
+	}
+	for _, t := range b {
+		if !seen[strings.ToLower(t)] {
+			return false
+		}
+	}
+	return true
 }
 
 // Delete 删除手工录入的设备。目录同步的设备不能删：对象从目录消失时它只会被标记为「目录中已删除」，
