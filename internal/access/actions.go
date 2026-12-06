@@ -188,6 +188,12 @@ const (
 	ActRemoteConnect = "remote.connect"
 	// ActRemoteQuery 由 Go 侧内置功能发起的只读远程查询（如读取进程/服务列表）：低风险，每次都写审计（远程操作不省略）。
 	ActRemoteQuery = "remote.query"
+	// ActRemoteProcessKill 结束远端进程（#31）：高风险，原生确认框展示进程名、PID 与启动时间；受保护进程在确认框前拒绝。
+	ActRemoteProcessKill = "remote.process_kill"
+	// ActRemoteServiceControl 启动、停止或重启远端服务（#31）：高风险，启动也需确认；受保护服务的停止与重启在确认框前拒绝。
+	ActRemoteServiceControl = "remote.service_control"
+	// ActRemoteServiceStartType 修改远端服务的启动类型（automatic、manual、disabled，#31）：高风险。
+	ActRemoteServiceStartType = "remote.service_start_type"
 )
 
 // DefaultActions 是 P1 的动作注册表。
@@ -262,6 +268,10 @@ func DefaultActions() map[string]ActionSpec {
 		// 远程管理（WinRM）：连接与只读查询不受只读模式约束；remote.exec 的注册在上面（与 SSH 共用，MinRisk 低），WinRM 服务层对每条命令把请求风险提到高风险。
 		ActRemoteConnect: {MinRisk: RiskLow, AuditAllowed: true, Remote: true},
 		ActRemoteQuery:   {MinRisk: RiskLow, AuditAllowed: true, Remote: true},
+		// 远程写操作（#31）：恒为高风险；只读模式在 Guard 上先拒绝（readOnlyDenial），零远程连接。
+		ActRemoteProcessKill:      {Write: true, MinRisk: RiskHigh, AuditAllowed: true, Remote: true},
+		ActRemoteServiceControl:   {Write: true, MinRisk: RiskHigh, AuditAllowed: true, Remote: true},
+		ActRemoteServiceStartType: {Write: true, MinRisk: RiskHigh, AuditAllowed: true, Remote: true},
 		// 口令：写类 + 改变目标 + 恒为高风险。
 		ActDirectoryResetPassword:  {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},
 		ActDirectoryChangePassword: {Write: true, Target: true, MinRisk: RiskHigh, AuditAllowed: true},

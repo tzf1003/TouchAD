@@ -37,6 +37,12 @@ const canary = "CANARY-31"
 // winhostInventory 搭起与 TestWinHostRemoteScope 相同的真实链路（台账 → Guard → WinRM 拨号），只为一台已授权的靶机，返回 remoteops 门面与资产 ID。
 func winhostInventory(t *testing.T) (*remoteops.Service, string) {
 	t.Helper()
+	return winhostRemoteOps(t, winhostConfirm{})
+}
+
+// winhostRemoteOps 与 winhostInventory 相同，确认框由调用方提供：写操作测试要数弹框次数，并决定回答。
+func winhostRemoteOps(t *testing.T, confirm access.Confirmer) (*remoteops.Service, string) {
+	t.Helper()
 	cfg := winhostFromEnv(t)
 	st, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "inventory.db"))
 	if err != nil {
@@ -46,7 +52,7 @@ func winhostInventory(t *testing.T) (*remoteops.Service, string) {
 	accesstest.EnableWrites(t, st)
 	g := access.NewGuard(st, audit.New(st.Audit()), nil, nil)
 	g.SetResolver(winhostResolver{})
-	g.SetConfirmer(winhostConfirm{})
+	g.SetConfirmer(confirm)
 	svc := remotesvc.New(g, remotesvc.Deps{Devices: asset.NewDeviceSource(st), Credentials: winhostCreds{user: cfg.user, pass: cfg.pass}, Dialer: remoteDialer{}}, 0)
 	t.Cleanup(svc.Close)
 

@@ -49,6 +49,9 @@ type fakeWin struct {
 	// rows 是 QueryArray 解码的 JSON 数组；queryErr 非空时 QueryArray 直接返回它。
 	rows     string
 	queryErr error
+	// writes 记录 Mutate 收到的写请求；writeErr 是 Mutate 返回的结果。
+	writes   []rsvc.WriteSpec
+	writeErr error
 }
 
 // QueryArray 是结构化查询的替身：记录请求并把 rows 解码进 out（与真实后端一样，失败时 out 不变）。
@@ -59,6 +62,13 @@ func (f *fakeWin) QueryArray(_ context.Context, _ access.Actor, req rsvc.ExecReq
 		return f.queryErr
 	}
 	return json.Unmarshal([]byte(f.rows), out)
+}
+
+// Mutate 是写操作的替身：记录请求，返回预设的 writeErr（写脚本不会真的执行）。
+func (f *fakeWin) Mutate(_ context.Context, _ access.Actor, ws rsvc.WriteSpec) error {
+	f.calls++
+	f.writes = append(f.writes, ws)
+	return f.writeErr
 }
 
 func (f *fakeWin) Exec(_ context.Context, _ access.Actor, req rsvc.ExecRequest, stdout, stderr io.Writer) (rsvc.ExecResult, error) {

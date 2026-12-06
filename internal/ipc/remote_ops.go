@@ -3,6 +3,7 @@ package ipc
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"sync"
 	"sync/atomic"
 
@@ -107,7 +108,40 @@ type ServiceListDTO struct {
 	Items       []ServiceDTO `json:"items"`
 }
 
-// RemoteOpsService 暴露交互终端、命令执行、系统信息与进程/服务只读列表（#29、#31）。
+// KillProcessDTO 是结束进程的入参（#31 PR-2，高风险）。PID、进程名与启动时间共同构成进程身份；服务端在确认前后都核对三者，
+// 身份不符返回 remote.process_changed，绝不误杀重用同一 PID 的其它进程。
+type KillProcessDTO struct {
+	AssetID      string `json:"assetId"`
+	CredentialID string `json:"credentialId"`
+	PID          int    `json:"pid"`
+	Name         string `json:"name"`
+	StartedAt    string `json:"startedAt"`
+}
+
+// ControlServiceDTO 是服务启动、停止与重启的入参（#31 PR-2）；Action 为 start、stop、restart。
+type ControlServiceDTO struct {
+	AssetID      string `json:"assetId"`
+	CredentialID string `json:"credentialId"`
+	Name         string `json:"name"`
+	Action       string `json:"action"`
+}
+
+// SetServiceStartTypeDTO 是修改服务启动类型的入参（#31 PR-2）；StartType 为 automatic、manual、disabled。
+type SetServiceStartTypeDTO struct {
+	AssetID      string `json:"assetId"`
+	CredentialID string `json:"credentialId"`
+	Name         string `json:"name"`
+	StartType    string `json:"startType"`
+}
+
+// ActionResultDTO 是写操作的结果。失败走 AppError，因此 Result 只会是 "ok"。
+// AuditIncomplete 为 true 表示操作已经生效，只是结果没能写进审计日志：界面必须提示，且不得让用户重复提交。
+type ActionResultDTO struct {
+	Result          string `json:"result"`
+	AuditIncomplete bool   `json:"auditIncomplete"`
+}
+
+// RemoteOpsService 暴露交互终端、命令执行、系统信息、进程/服务只读列表（#29、#31），以及结束进程、服务启停与改启动类型（#31 PR-2）。
 //
 // 入参只有资产 ID 与凭据 ID，没有地址、realm、KDC 或确认凭证：页面无法指定拨号目标，高风险确认由 Go 侧 access.Confirmer 完成（AGENTS.md）。
 // 每个调用都进 remoteops 门面：授权范围与配置预检、协议分流、Guard 风险确认与审计都在 Go 侧。
@@ -265,6 +299,49 @@ func (s *RemoteOpsService) Services(ctx context.Context, assetID, credentialID s
 			StartType: v.StartType, DelayedAutoStart: v.DelayedAutoStart, RunAs: v.RunAs, Protected: v.Protected})
 	}
 	return out, nil
+}
+
+// KillProcess 结束一个进程（#31 PR-2，高风险）。进程身份由 PID、进程名与启动时间共同核对；身份不符返回 remote.process_changed 且不结束任何进程。
+// 只读模式在任何远端连接之前拒绝；确认由 Go 侧原生确认框完成，页面不参与。
+func (s *RemoteOpsService) KillProcess(ctx context.Context, in KillProcessDTO) (ActionResultDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return ActionResultDTO{}, err
+	}
+	return s.actionResult(svc.KillProcess(ctx, a, remoteops.KillProcessInput{AssetID: in.AssetID, CredentialID: in.CredentialID,
+		PID: in.PID, Name: in.Name, StartedAt: in.StartedAt}))
+}
+
+// ControlService 启动、停止或重启一个服务（#31 PR-2）。受保护服务只允许启动；有运行中依赖时停止与重启被拒绝（不加 -Force）。
+func (s *RemoteOpsService) ControlService(ctx context.Context, in ControlServiceDTO) (ActionResultDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return ActionResultDTO{}, err
+	}
+	return s.actionResult(svc.ControlService(ctx, a, remoteops.ServiceControlInput{AssetID: in.AssetID, CredentialID: in.CredentialID,
+		Name: in.Name, Action: in.Action}))
+}
+
+// SetServiceStartType 修改服务的启动类型（#31 PR-2，高风险）。受保护服务与 Boot、System 驱动拒绝修改。
+func (s *RemoteOpsService) SetServiceStartType(ctx context.Context, in SetServiceStartTypeDTO) (ActionResultDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return ActionResultDTO{}, err
+	}
+	return s.actionResult(svc.SetServiceStartType(ctx, a, remoteops.ServiceStartTypeInput{AssetID: in.AssetID, CredentialID: in.CredentialID,
+		Name: in.Name, StartType: in.StartType}))
+}
+
+// actionResult 映射写操作的结果。AuditOutcomeError 表示写入已生效、只是结果审计失败：不能当作失败返回，否则用户会重复提交。
+func (s *RemoteOpsService) actionResult(err error) (ActionResultDTO, error) {
+	var ao *access.AuditOutcomeError
+	if errors.As(err, &ao) {
+		return ActionResultDTO{Result: "ok", AuditIncomplete: true}, nil
+	}
+	if err != nil {
+		return ActionResultDTO{}, s.m.Err(err)
+	}
+	return ActionResultDTO{Result: "ok"}, nil
 }
 
 // chunkWriter 把写入的字节按 base64 经 send 送出；stream 原样传给 send（终端为空串）。
