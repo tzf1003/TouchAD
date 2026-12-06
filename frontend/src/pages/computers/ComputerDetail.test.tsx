@@ -93,6 +93,21 @@ function callError(code: string, message = "m"): Error {
   return e;
 }
 
+/** 已配置 WinRM 且绑定默认凭据的连接；进程与服务标签页仅在 winrm 下才发起查询。 */
+function winrmConn() {
+  return {
+    assetId: "a1",
+    configured: true,
+    protocol: "winrm",
+    port: 5985,
+    https: false,
+    winrmAuth: "",
+    skipVerify: false,
+    caPem: "",
+    defaultCredentialId: "c1",
+  };
+}
+
 function renderDetail(url = "/computers/a1") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -408,15 +423,13 @@ describe("计算机详情多 Tab 框架", () => {
     setTimeoutSpy.mockRestore();
   });
 
-  it("Phase 4 与 Phase 5 的五个占位标签页明确标注所属 Phase，不展示假数据", async () => {
+  it("文件、事件日志与任务历史仍为占位标签页，明确标注所属 Phase，不展示假数据", async () => {
     const user = userEvent.setup();
     renderDetail();
     await screen.findByRole("heading", { name: "SRV-APP01" });
 
     const cases: Array<[RegExp, string, string]> = [
       [/^文件/, "Phase 4", "远程文件浏览与传输"],
-      [/^进程/, "Phase 4", "远程进程管理"],
-      [/^服务/, "Phase 4", "远程服务管理"],
       [/^事件日志/, "Phase 4", "Windows 事件日志"],
       [/^任务历史/, "Phase 5", "主机任务历史"],
     ];
@@ -425,5 +438,50 @@ describe("计算机详情多 Tab 框架", () => {
       expect(await screen.findByRole("heading", { name: heading })).toBeInTheDocument();
       expect(screen.getByText(phase)).toBeInTheDocument();
     }
+  });
+
+  it("进程与服务标签页接入真实查询：WinRM 设备加载列表，并按设备与凭据调用后端", async () => {
+    const user = userEvent.setup();
+    conns.get!.mockResolvedValue(winrmConn());
+    remoteOps.processes!.mockResolvedValue({ collectedAt: "2026-12-07T05:00:00Z", items: [] });
+    remoteOps.services!.mockResolvedValue({
+      collectedAt: "2026-12-07T05:00:00Z",
+      items: [
+        {
+          name: "Spooler",
+          displayName: "Print Spooler",
+          state: "Running",
+          startType: "automatic",
+          delayedAutoStart: false,
+          runAs: "LocalSystem",
+          protected: false,
+        },
+      ],
+    });
+    renderDetail();
+    await screen.findByRole("heading", { name: "SRV-APP01" });
+
+    await user.click(screen.getByRole("tab", { name: /^进程/ }));
+    expect(await screen.findByText("没有进程数据。")).toBeInTheDocument();
+    expect(remoteOps.processes).toHaveBeenCalledWith("a1", "c1");
+
+    await user.click(screen.getByRole("tab", { name: /^服务/ }));
+    expect(await screen.findByText("Spooler")).toBeInTheDocument();
+    expect(remoteOps.services).toHaveBeenCalledWith("a1", "c1");
+  });
+
+  it("?tab=processes 直接打开进程标签页；SSH 设备显示协议不支持，且不调用后端", async () => {
+    renderDetail("/computers/a1?tab=processes");
+    await screen.findByRole("heading", { name: "SRV-APP01" });
+    expect(await screen.findByText("该设备的远程协议（ssh）暂不支持进程与服务的结构化查询。")).toBeInTheDocument();
+    expect(remoteOps.processes).not.toHaveBeenCalled();
+  });
+
+  it("?tab=services 直接打开服务标签页并加载 WinRM 设备的服务列表", async () => {
+    conns.get!.mockResolvedValue(winrmConn());
+    remoteOps.services!.mockResolvedValue({ collectedAt: "2026-12-07T05:00:00Z", items: [] });
+    renderDetail("/computers/a1?tab=services");
+    expect(await screen.findByText("没有服务数据。")).toBeInTheDocument();
+    expect(remoteOps.services).toHaveBeenCalledWith("a1", "c1");
   });
 });

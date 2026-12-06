@@ -70,7 +70,7 @@ grep -rnE 'bg-sunken|-chart-[1-5]|(bg|text|border)-term-(border|muted|selection|
 | `ErrorState` | `components/ErrorState.tsx` | 把 `AppError` 渲染成可读错误：本地化文案、提示、错误码与阶段 | 任何后端调用失败的展示。不要自己拼错误文本 |
 | `NoRuntime` | `components/NoRuntime.tsx` | 没有 Go 运行时时的整页错误态 | 只由 `AppShell` 使用 |
 | `PlaceholderPage` | `pages/PlaceholderPage.tsx` | 尚未实现的页面占位 | 路由先行、页面未做时 |
-| `VirtualList` | `components/VirtualList.tsx` | 固定行高的虚拟滚动列表 | 可能上千行的列表与树（LDAP 树、搜索结果） |
+| `VirtualList` | `components/VirtualList.tsx` | 固定行高的虚拟滚动列表。`listRole`、`itemRole` 默认 `list`、`listitem`；表格传 `rowgroup`、`none`，行元素由调用方自己标 `role="row"` | 可能上千行的列表与树（LDAP 树、搜索结果）；需要 ARIA 表格语义的清单（进程、服务） |
 | `TerminalView` | `components/TerminalView.tsx` | 远程终端的容器：固定高度 `h-80`、黑底（`bg-term`），把会话的 xterm 挂到自己的 `div` 上。卸载只摘下 DOM，不关闭远端会话；关闭由页面的会话注册表负责 | 显示一个远程终端标签时。不要直接 `new Terminal()`：OSC、链接与 WebGL 的约束都在 `lib/terminalSession.ts` 里 |
 | `StageList` | `components/StageList.tsx` | 分阶段结果列表（成功、失败、跳过） | 连接测试这类分步诊断 |
 | `DeleteButton` | `components/DeleteButton.tsx` | 删除按钮加页面内确认 | 删除本地配置项（域、凭据）。目录对象的删除走 `ActionDialog` |
@@ -82,6 +82,9 @@ grep -rnE 'bg-sunken|-chart-[1-5]|(bg|text|border)-term-(border|muted|selection|
 | `DeviceConnDialog` | `components/DeviceConnDialog.tsx` | 设备远程连接配置（SSH / WinRM 协议、端口、HTTPS、认证、CA、默认凭据），不含主机地址与确认凭证 | 远程管理页与资产详情（#30） |
 | `AssetStatus`（`OnlineStatusDot`、`DirectoryStatusBadge`、`AuthorizationBadge`、`RemoteSessionStateBadge`） | `components/AssetStatus.tsx` | 资产在线三态点（实心绿/实心灰/空心点）、目录对象状态、授权状态与远程会话 8 状态机徽标 | 计算机台账、计算机详情、远程管理页（#30） |
 | `RemoteWorkspace`、`DeviceSysInfoGrid` | `components/RemoteWorkspace.tsx` | 可复用的远程工作区（SSH 多标签交互终端、命令执行与内存历史、WinRM 系统信息），未授权设备禁用并关联原因 | 远程管理页与计算机详情 Terminal Tab（#30） |
+| `InventoryPanel` | `components/InventoryPanel.tsx` | 进程与服务 Tab 共用的清单骨架：工具栏（搜索、刷新、可选定时刷新）、可排序的 ARIA 表格（表头固定，行由 `VirtualList` 虚拟化）、门禁提示（未授权、未配置、协议不支持、缺凭据）、写操作结果提示（已完成、已取消、结果未知、审计不完整） | 计算机详情的远程清单类 Tab。新增同类 Tab 时复用，不另写表格 |
+| `ProcessesPanel`、`ServicesPanel` | `components/ProcessesPanel.tsx`、`components/ServicesPanel.tsx` | 进程与服务 Tab 的内容。写操作只把参数交给后端，原生确认框由 Go 侧弹出；服务的启动类型先在页内对话框选择 | 仅计算机详情的 Processes、Services Tab（#31） |
+| `RemoteCredentialBar` | `components/RemoteCredentialBar.tsx` | 远程凭据选择与连接配置入口，终端、进程、服务三个 Tab 共用，位于 Tab 内容之上 | 计算机详情的远程类 Tab（#31） |
 
 ### 3.3 布局 `components/layout/`
 
