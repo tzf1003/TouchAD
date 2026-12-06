@@ -62,6 +62,26 @@ func winhostFindProcess(t *testing.T, svc *remoteops.Service, id string, pid int
 	return remoteops.ProcessItem{}, false
 }
 
+// winhostAwaitProcess 轮询进程列表，直到 PID 对应的进程出现且带启动时间；20 秒内没有出现即失败。
+func winhostAwaitProcess(t *testing.T, svc *remoteops.Service, id string, pid int) remoteops.ProcessItem {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if p, ok := winhostFindProcess(t, svc, id, pid); ok && p.StartedAt != nil {
+			return p
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("进程 PID %d 没有出现在进程列表里（或缺少启动时间）", pid)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// winhostAwaitCooldown 等待操作员取消后的冷却期（access.DeclineCooldown）过去。冷却期内同一动作再次弹框会被拒绝（access.confirm_rate_limited）。
+func winhostAwaitCooldown() {
+	time.Sleep(access.DeclineCooldown + 250*time.Millisecond)
+}
+
 // winhostServiceRow 在一次服务列表里按名称查找（不区分大小写）；找不到直接失败。
 func winhostServiceRow(t *testing.T, svc *remoteops.Service, id, name string) remoteops.ServiceItem {
 	t.Helper()
@@ -107,6 +127,7 @@ func TestWinHostKillProcess(t *testing.T) {
 	if got := errs.CodeOr(svc.KillProcess(ctx, actor, in), ""); got != codeConfirmDeclined {
 		t.Fatalf("取消确认后应返回 %s，实际 %q", codeConfirmDeclined, got)
 	}
+	winhostAwaitCooldown()
 	if _, alive := winhostFindProcess(t, svc, id, item.PID); !alive {
 		t.Fatal("取消确认后子进程不应被结束")
 	}
@@ -139,25 +160,17 @@ func TestWinHostKillProcess(t *testing.T) {
 	}
 }
 
-// TestWinHostProtectedProcessRefused：承载本次 WinRM 会话的 wsmprovhost.exe 在列表里标记为受保护，结束请求在弹框前拒绝，会话随后仍可用。
-// 替身保持取消，即使守卫失效也不会结束自己的会话。
+// TestWinHostProtectedProcessRefused：名为 wsmprovhost.exe 的进程在列表里标记为受保护，结束请求在弹框前拒绝，进程与 WinRM 会话随后仍可用。
+// 进程是测试复制出来的 wsmprovhost.exe：WinRS 会话不一定有真实的 PSRP 宿主进程，受保护判定按进程名做，复制件同样触发。
+// 替身保持取消，即使守卫失效也不会结束它。
 func TestWinHostProtectedProcessRefused(t *testing.T) {
 	answer := &winhostAnswer{}
 	svc, id := winhostRemoteOps(t, answer)
 	ctx, actor := context.Background(), access.Local("tester")
-	list, err := svc.Processes(ctx, actor, id, winhostCredID)
-	if err != nil {
-		t.Fatalf("查询进程列表：%v", err)
-	}
-	var host remoteops.ProcessItem
-	for _, p := range list.Items {
-		if strings.EqualFold(p.Name, "wsmprovhost.exe") {
-			host = p
-			break
-		}
-	}
-	if host.PID == 0 || !host.Protected || host.StartedAt == nil {
-		t.Fatalf("进程列表里应有受保护且带启动时间的 wsmprovhost.exe，实际 %+v", host)
+	child := startWinHostSleeperAs(t, "wsmprovhost.exe")
+	host := winhostAwaitProcess(t, svc, id, child.Process.Pid)
+	if !host.Protected || !strings.EqualFold(host.Name, "wsmprovhost.exe") {
+		t.Fatalf("测试进程应以 wsmprovhost.exe 之名被标记为受保护，实际 %+v", host)
 	}
 	in := remoteops.KillProcessInput{AssetID: id, CredentialID: winhostCredID, PID: host.PID, Name: host.Name, StartedAt: *host.StartedAt}
 	if got := errs.CodeOr(svc.KillProcess(ctx, actor, in), ""); got != remoteops.CodeProcessProtected {
@@ -165,6 +178,9 @@ func TestWinHostProtectedProcessRefused(t *testing.T) {
 	}
 	if answer.count() != 0 {
 		t.Fatalf("受保护进程必须在弹框前拒绝：实际弹框 %d 次", answer.count())
+	}
+	if _, alive := winhostFindProcess(t, svc, id, host.PID); !alive {
+		t.Fatal("拒绝后受保护进程应仍然存活")
 	}
 	if _, err := svc.Processes(ctx, actor, id, winhostCredID); err != nil {
 		t.Fatalf("拒绝后 WinRM 会话应保持可用：%v", err)

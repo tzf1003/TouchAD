@@ -110,6 +110,7 @@ func TestWinHostServiceLifecycle(t *testing.T) {
 	if got := errs.CodeOr(winhostControl(svc, id, name, "stop"), ""); got != codeConfirmDeclined {
 		t.Fatalf("取消确认后停止应返回 %s，实际 %q", codeConfirmDeclined, got)
 	}
+	winhostAwaitCooldown()
 	winHostExpectService(t, svc, id, name, "Running", "manual")
 
 	answer.set(true)
