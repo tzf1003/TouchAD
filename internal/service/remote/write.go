@@ -122,9 +122,10 @@ func (s *Service) Mutate(ctx context.Context, actor access.Actor, ws WriteSpec) 
 	for k, v := range plan.Detail {
 		detail[k] = v
 	}
+	summary, summaryEN, targets := deviceConfirmText(d, plan)
 	rr := access.Request{Actor: actor, Action: ws.Action, ProjectID: projectOf(d), TargetType: access.TargetAsset, TargetID: d.ID,
-		Summary: plan.Summary, SummaryEN: plan.SummaryEN, Risk: access.RiskHigh, Risks: plan.Risks, RisksEN: plan.RisksEN,
-		Targets: plan.Targets, Digest: hex.EncodeToString(sum[:]), Detail: detail}
+		Summary: summary, SummaryEN: summaryEN, Risk: access.RiskHigh, Risks: plan.Risks, RisksEN: plan.RisksEN,
+		Targets: targets, Digest: hex.EncodeToString(sum[:]), Detail: detail}
 	// 此处不持有会话租约：确认框可能等待很久，连接池里的会话不能被它占住。
 	gr, err := s.guard.Check(ctx, rr)
 	if err != nil {
@@ -199,4 +200,24 @@ func (s *Service) unlockWrite(key string) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	delete(s.writing, key)
+}
+
+// deviceConfirmText 把目标设备名放进确认框的摘要与目标列表。确认框只显示 Summary 与 Targets，
+// 不显示审计 detail，所以设备名只留在 detail 里时，两台设备上的同名进程或服务的确认框无法区分。
+// 与 execRequest 的做法一致：设备名同时出现在摘要与 Targets 中。
+func deviceConfirmText(d Device, plan WritePlan) (summary, summaryEN string, targets []string) {
+	name := d.Name
+	if name == "" {
+		name = d.ID
+	}
+	summary = "设备 " + name + "：" + plan.Summary
+	summaryEN = "Device " + name + ": " + plan.SummaryEN
+	if len(plan.Targets) == 0 {
+		return summary, summaryEN, []string{name}
+	}
+	targets = make([]string, 0, len(plan.Targets))
+	for _, t := range plan.Targets {
+		targets = append(targets, name+": "+t)
+	}
+	return summary, summaryEN, targets
 }

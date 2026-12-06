@@ -21,18 +21,30 @@ import (
 const codeConfirmDeclined = "access.confirm_declined"
 
 // winhostAnswer 是测试用的确认框：记录弹框次数，回答由测试设定；零值即取消。
+// onAsk 若设置，在弹框时（回答返回之前）调用，用来在「预检之后、写脚本之前」制造状态变化，例如启动依赖方。
 type winhostAnswer struct {
 	mu     sync.Mutex
 	answer bool
 	asked  int
+	onAsk  func()
 }
 
-// Confirm 实现 access.Confirmer：每次弹框计数，并返回当前设定的回答。
+// Confirm 实现 access.Confirmer：每次弹框计数，调用 onAsk（若有），并返回当前设定的回答。
 func (a *winhostAnswer) Confirm(context.Context, access.ConfirmRequest) (bool, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.asked++
-	return a.answer, nil
+	hook, answer := a.onAsk, a.answer
+	a.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return answer, nil
+}
+
+func (a *winhostAnswer) setOnAsk(f func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.onAsk = f
 }
 
 func (a *winhostAnswer) set(v bool) {
