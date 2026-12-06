@@ -72,7 +72,8 @@ var uacDanger = []struct {
 }
 
 // privilegedRIDs 是特权组的 RID（Domain/Enterprise/Schema Admins、Administrators、各类 Operators、Group Policy Creator Owners、Cert Publishers 等）。
-// 局限：只认「众所周知的 RID」与 adminCount=1。新近嵌套进特权组的组要等 SDProp（默认 60 分钟）补上 adminCount 才被识别；
+// 局限：只认「众所周知的 RID」与 adminCount=1。间接特权（经嵌套组成员关系获得）不靠 adminCount 识别：SDProp 只给受保护组的直接成员设置 adminCount（且约 60 分钟才生效），
+// 嵌套进来的组不会被标记；这类情况由 write_membership.go 的 membershipRisk 沿 member 链（LDAP_MATCHING_RULE_IN_CHAIN）判定。
 // DnsAdmins 之类 RID 不固定的组也识别不出来——这类组的成员变更按普通写处理，使用者需自行留意。
 var privilegedRIDs = map[uint32]bool{512: true, 516: true, 517: true, 518: true, 519: true, 520: true, 526: true, 527: true, 544: true, 548: true, 549: true, 550: true, 551: true, 552: true}
 

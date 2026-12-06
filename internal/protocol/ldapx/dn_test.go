@@ -31,3 +31,22 @@ func TestDNHelpers(t *testing.T) {
 		t.Fatal("多 RDN 不应被当作单个 RDN")
 	}
 }
+
+func TestInNamingContext(t *testing.T) {
+	const nc = "DC=lab,DC=touchad,DC=test"
+	for dn, want := range map[string]bool{
+		"DC=lab,DC=touchad,DC=test":                     true,
+		"CN=grp,OU=o,dc=LAB,DC=touchad,DC=test":         true,
+		"CN=x,DC=child,DC=lab,DC=touchad,DC=test":       false, // 子域的命名上下文由别的 DC 承载
+		"CN=Enterprise Admins,CN=Users,DC=corp,DC=test": false,
+		"CN=grp,DC=lab,DC=touchad":                      false,
+		"bad dn":                                        false,
+	} {
+		if got := InNamingContext(dn, nc); got != want {
+			t.Errorf("InNamingContext(%q) = %v, want %v", dn, got, want)
+		}
+	}
+	if InNamingContext("CN=grp,DC=lab,DC=touchad,DC=test", "") {
+		t.Fatal("空命名上下文必须返回 false")
+	}
+}

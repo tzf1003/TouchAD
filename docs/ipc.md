@@ -91,7 +91,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | `Trusts(domainId)` | 信任关系（#20）：`CN=System` 下的 `trustedDomain` 对象，解析方向/类型（含 AAD 信任，type 5）/属性位（含 `DISABLE_AUTH_TARGET_VALIDATION`），推出范围（林/林内/外部/Kerberos 领域/AAD）、传递性（外部信任不可传递）、SID 筛选状态 `sidFilter`（`on`/`off`/`n/a`：只有外部信任缺 `QUARANTINED_DOMAIN` 位才为 `off`；林信任在林边界默认筛选，`TREAT_AS_EXTERNAL` 时按外部规则）、选择性身份验证。`directory.read`；**不请求** `trustAuthIncoming/Outgoing` 等信任口令属性。返回 `TrustResult`（无信任时为空列表） |
 | `GPOs(domainId)` | 组策略只读视图（#20）：`CN=Policies` 下的 GPO（版本拆成用户/计算机、启用状态、`gPCFileSysPath`、WMI 过滤器），以及域/OU/站点上的 `gPLink`/`gPOptions`（链接顺序、强制、禁用、阻止继承、指向不存在 GPO 的悬空链接；链接按「域 DN + GUID」匹配本域 GPO，指向其他域策略容器的标 `otherDomain`，不与本域同 GUID 的默认策略错配）。不读 SYSVOL 文件。`directory.read`；返回 `GPOResult`（Go 方法名 `GPOs`，生成的 TS 绑定为 `DirectoryService.gpOs`） |
 
-**写操作（#17）**：以下方法都经 `access.Guard`（动作 `directory.add/modify/delete/move/rename`）并写两段式审计（判定 → 结果）；只读模式、写模式到期、域只读都在 Guard 处拒绝并留审计，**页面直接调 IPC 也绕不过**。写之前 Go 侧先读条目预检（工作区内同一连接，**不盲目重试**），高风险（任何删除、移动/改名容器、改 `userAccountControl`/`adminCount`/安全描述符/`sIDHistory`/委派属性、增删特权组成员、敏感属性等）弹**系统原生确认框**（Summary + 风险项逐条列出，中英各一份）；确认被拒则不写。每个写请求可带 `expect:{whenChanged,uSNChanged}` 做乐观并发，不符返回 `directory.write_conflict`。口令类属性（`unicodePwd` 等）一律拒绝，改密走专门流程（#18）；写操作只在已加密连接上进行。审计只记属性名与脱敏后的值，敏感属性只记属性名。
+**写操作（#17）**：以下方法都经 `access.Guard`（动作 `directory.add/modify/delete/move/rename`）并写两段式审计（判定 → 结果）；只读模式、写模式到期、域只读都在 Guard 处拒绝并留审计，**页面直接调 IPC 也绕不过**。写之前 Go 侧先读条目预检（工作区内同一连接，**不盲目重试**），高风险（任何删除、移动/改名容器、改 `userAccountControl`/`adminCount`/安全描述符/`sIDHistory`/委派属性、增删特权组成员（含经嵌套组间接隶属于特权组的组，#75）、敏感属性等）弹**系统原生确认框**（Summary + 风险项逐条列出，中英各一份）；确认被拒则不写。每个写请求可带 `expect:{whenChanged,uSNChanged}` 做乐观并发，不符返回 `directory.write_conflict`。口令类属性（`unicodePwd` 等）一律拒绝，改密走专门流程（#18）；写操作只在已加密连接上进行。审计只记属性名与脱敏后的值，敏感属性只记属性名。
 
 | 方法 | 说明 |
 |---|---|
@@ -155,7 +155,7 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.probe`（手动
 | `SetEnabled(EnabledDTO)` / `Unlock(domainId, dn, expect)` | 启用/禁用（改 `userAccountControl`，属高风险属性，原生确认）；解锁（`lockoutTime=0`） |
 | `ResetPassword(PasswordResetDTO)` | 管理员重置口令（`unicodePwd` Replace，可选下次登录须改/同时解锁）。动作 `directory.reset_password`，**一律高风险**，并按「凡写口令类属性一律两级」经 `Guard` 的 `Reconfirm` 弹**两级**原生确认（第一级 1/2 是重置本身，第二级 2/2 强调不可撤销并再列对象与属性名；任一级取消零写入；两级之间写模式到期或切回只读则拒绝写入；审计判定记 `confirm_levels=2`；中英文案由后端生成，不含口令）；**只在 LDAPS/StartTLS 上发送**，连接未加密时 Guard 与 ldapx 各拒绝一次（`directory.password_insecure_channel`），不会发出口令；口令不进审计/日志 |
 | `ChangePassword(PasswordChangeDTO)` | 用户自改口令（同一请求里 Delete 旧口令 + Add 新口令）。动作 `directory.change_password`；同样两级原生确认，只走加密连接 |
-| `AddMembers/RemoveMembers(MembersDTO)` | 组成员增删（一次 ≤500）；特权组变更自动判定为高风险。重复/不存在 → `directory.member_exists/member_missing` |
+| `AddMembers/RemoveMembers(MembersDTO)` | 组成员增删（一次 ≤500）；特权组变更自动判定为高风险；目标组直接或经嵌套组隶属于特权/受保护组（`adminCount=1`）同样判为高风险（#75），传递成员查询失败、超时或结果不完整也按高风险处理（fail-closed）。重复/不存在 → `directory.member_exists/member_missing` |
 | `Move/Rename/Delete` | 类型化移动（一律高风险：会改变适用的组策略与委派）/ 改名 / 删除（一律高风险；系统对象 `directory.object_protected`；非空 OU 需 `recursive`） |
 | `CreateUser/CreateGroup/CreateOU/CreateComputer` | 新建。用户可带初始口令与启用：不带口令则一次低风险 Add（保持禁用）；带口令则**新建、`unicodePwd`、最终 `userAccountControl`（512/514）在同一次 Add 里写入**，一次 Guard 判定、两级原生确认（第二级文案写明「初始口令」），两级都通过并写前重判 Guard 之后才发出——任一级取消或两级之间模式变化都零写入、不会留下账号 |
 
