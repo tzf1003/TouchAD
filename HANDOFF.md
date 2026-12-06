@@ -10,6 +10,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 
 | 分支 | PR | 内容 | 状态 |
 |---|---|---|---|
+| `claude/fix-121-winrm-exitcode` | 草稿 PR（Closes #121） | winrm 退出码：Done 状态缺少 stdout/stderr 结束标记，或 ExitCode 缺失/不是整数时返回 `winrm.exec.exit_missing`，不再当作 0（实测根因：首个 Receive 晚于命令退出，服务端返回 Done/0 且无输出流；不重试）；winhost 增加非零退出码多次核对 | 草稿；winhost 基础用例已按协调者决定改为带输出或 ping 的严格断言，并增加立即退出探针（只接受 7 或 exit_missing）；最终 head 的 CI 全绿后待交叉评审；合并后删除本行 |
 | `claude/phase2-directory-read` | #15 的 PR | `ldapx` 分页/范围检索/Filter 解析，`adattr` 属性解码，`internal/session` 连接池与状态机，`service/directory`（Guard 读检查、敏感属性屏蔽、`ReadSecret`、游标与截断），域服务 `Open`/`OnChange` | 草稿；评审修订已处理（证书固定接入连接池、敏感属性带选项/OID 写法、游标服务器端放弃、锁屏回收）；CI 通过后复审 |
 | `claude/phase2-ldap-explorer` | #16 的 PR（base = `claude/phase2-directory-read`） | `DirectoryService` IPC（Children/Search/Entry/ValidateFilter/RevealSecret/保存查询…）、`saved_queries` 迁移与 `service/directory.Queries`、LDAP 浏览器页面（懒加载目录树、分页结果、属性面板、保存查询、CSV/LDIF 导出） | 草稿；#15 合并后需改 base 为 `master` |
 | `claude/arch-design-followups` | #61（Closes #59） | 文档：证书固定设计、审批人约束默认值、`design/` 目录、负责人已定事项；并按已合并的 Phase 1 实现核对三份文档 | 草稿，已交叉评审（无阻塞项），已 rebase 到 Phase 1 合并后的 `master`；新 head 需重新评审后由协调者安排合并 |
