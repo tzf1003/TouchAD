@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tzf1003/touchad/internal/protocol/diag"
 )
 
 // 真实 Windows 上的通用用例（CI windows-latest 本机 `-tags winhost`，本机域实验环境 `-tags winlab`）共用。
@@ -47,12 +49,41 @@ func suiteBasic(t *testing.T, tg Target) {
 	}
 	t.Logf("whoami = %s", strings.TrimSpace(strings.TrimPrefix(so.String(), "hello-winrm")))
 
-	// 退出码
+	// 退出码。严格断言里 ping 让命令在首个 Receive 之后才退出：无输出且先于 Receive 退出的命令，WinRS 可能只返回
+	// 不带输出结束标记的 Done（见 exitcode.go，#121），那种结果要报 exit_missing，不能当作 7。
 	so.Reset()
 	se.Reset()
-	if code, err = c.Run(ctx, "cmd /c exit 7", &so, &se); err != nil || code != 7 {
+	if code, err = c.Run(ctx, `cmd /c "ping -n 2 127.0.0.1 >nul & exit 7"`, &so, &se); err != nil || code != 7 {
 		t.Fatalf("exit code: %d %v", code, err)
 	}
+	// 非零退出码多次核对（带输出的命令）：单次通过不足以证明稳定。
+	for _, tc := range []struct {
+		cmd  string
+		want int
+	}{{"cmd /c echo x & exit 42", 42}, {"cmd /c echo x & exit 255", 255}} {
+		so.Reset()
+		se.Reset()
+		if code, err = c.Run(ctx, tc.cmd, &so, &se); err != nil || code != tc.want {
+			t.Fatalf("%s: code=%d want %d err=%v", tc.cmd, code, tc.want, err)
+		}
+	}
+	// 探针：无输出的立即退出命令每次只能得到可信的 7，或明确的 exit_missing；绝不能是 (0, nil)。
+	var exact, missing int
+	for i := 0; i < 10; i++ {
+		so.Reset()
+		se.Reset()
+		code, err := c.Run(ctx, "cmd /c exit 7", &so, &se)
+		e, isDiag := diag.As(err)
+		switch {
+		case err == nil && code == 7:
+			exact++
+		case isDiag && e.Code == CodeExecExitMissing && code == -1:
+			missing++
+		default:
+			t.Fatalf("cmd /c exit 7 探针第 %d 次：code=%d err=%v（只接受 (7, nil) 或 %s）", i+1, code, err, CodeExecExitMissing)
+		}
+	}
+	t.Logf("cmd /c exit 7 探针 10 次：(7, nil) %d 次，%s %d 次，没有 (0, nil)", exact, CodeExecExitMissing, missing)
 
 	// stdout / stderr 分流（PowerShell）
 	so.Reset()

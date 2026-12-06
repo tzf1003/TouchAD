@@ -28,6 +28,14 @@ const (
 	nsShell = "http://schemas.microsoft.com/wbem/wsman/1/windows/shell/"
 )
 
+// 输出流结束标记：服务端在命令完成的那一帧里，对 stdout 与 stderr 各返回一个 End="true" 的 Stream（即使没有输出）。
+// 真实服务端的成功帧（ExitCode 为 7）就带有这两个标记；缺少它们的 Done 不可信（#121）。
+const (
+	stdoutEnd = `<rsp:Stream Name="stdout" CommandId="C1" End="true"></rsp:Stream>`
+	stderrEnd = `<rsp:Stream Name="stderr" CommandId="C1" End="true"></rsp:Stream>`
+	bothEnd   = stdoutEnd + stderrEnd
+)
+
 type fakeTransport struct {
 	chunk    []byte // 每次 Receive 返回的 stdout（命令永远在 Running，直到收到 Signal）
 	mu       sync.Mutex
@@ -93,6 +101,7 @@ func (f *fakeTransport) respond(s string) (string, error) {
 			if f.exitOK {
 				code = "0"
 			}
+			out += bothEnd
 			state, extra = "Done", "<rsp:ExitCode>"+code+"</rsp:ExitCode>"
 		}
 		return xmlHead + nsShell + "ReceiveResponse" + xmlMid + `<rsp:ReceiveResponse>` + out +
