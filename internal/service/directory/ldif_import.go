@@ -261,8 +261,9 @@ type ldifState struct {
 	domainID string
 	cache    map[string]*ldifEnt
 	deleted  map[string]bool
-	schema   map[string]bool // 小写属性名；nil 表示架构未载入（不做未知属性检查）
-	walk     *memberWalk     // 本轮预览的传递成员查询缓存：预览不写目录，整轮有效；惰性创建
+	schema   map[string]bool   // 小写属性名；nil 表示架构未载入（不做未知属性检查）
+	walk     *memberWalk       // 本轮预览的传递成员查询缓存：预览不写目录，整轮有效；惰性创建
+	origin   map[string]string // 批内已移动或改名的对象：新 DN（ldifKey）→ 移动前在目录里的真实 DN；传递成员查询用真实 DN
 }
 
 func (st *ldifState) key(dn string) string {
@@ -359,7 +360,7 @@ func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID 
 		fh := sha256.New()
 		lr := &limitReader{r: io.TeeReader(rc, fh), left: MaxImportBytes}
 		p := ldif.NewParser(lr, ldif.DefaultLimits()).WithContext(ctx)
-		st := &ldifState{s: s, ctx: ctx, c: c, domainID: domainID, cache: map[string]*ldifEnt{}, deleted: map[string]bool{}, schema: schemaNames}
+		st := &ldifState{s: s, ctx: ctx, c: c, domainID: domainID, cache: map[string]*ldifEnt{}, deleted: map[string]bool{}, origin: map[string]string{}, schema: schemaNames}
 		a := &ldifAnalysis{}
 		a.plan.DomainID, a.plan.Secure, a.plan.Writable = domainID, c.Secure(), !ro
 		a.plan.HighRiskLimit = MaxHighRiskRecords
@@ -754,6 +755,7 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		risk.add("删除后无法撤销（除非域已启用回收站并由管理员恢复）", "Deletion cannot be undone (unless the AD Recycle Bin is enabled and an admin restores it)")
 		cur.exists = false
 		st.deleted[st.key(dn)] = true
+		delete(st.origin, st.key(dn)) // 对象没了，批内之后的同名对象不再对应移动前的真实对象
 	case ldif.ModRDN:
 		_, _, newParent, newDN, moving, err := s.modrdnPlan(st.domainID, rec)
 		if err != nil {
@@ -795,6 +797,13 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		}
 		// 与执行（importModRDN → relocateOpt）同一个分类函数、同一个 forceHigh 取值：移动一律高风险，改名不强制。
 		risk.merge(s.relocateRisk(st.domainID, cur.ent, dn, newDN, kind, moving))
+		// 预览不真正移动，目录里仍是移动前的 DN：记下新 DN 对应的真实 DN，之后对新位置上的对象做的成员风险查询照样用真实 DN。
+		// 批内新建的对象（virtual）还不在目录里，不记映射。
+		orig := st.realDN(dn)
+		delete(st.origin, st.key(dn))
+		if !cur.virtual {
+			st.origin[st.key(newDN)] = orig
+		}
 		cur.exists = false
 		st.deleted[st.key(dn)] = true
 		moved := *cur

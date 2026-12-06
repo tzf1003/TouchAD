@@ -368,22 +368,33 @@ func prune(m map[string]GUIDRef) map[string]GUIDRef {
 }
 
 // searchAll 取完分页搜索的全部结果，最多 max 条（超出时多读的丢弃并放弃游标）。
+// 只关心结果、不做安全判定的调用方用它；要区分「结果完整」与「被截断」的用 searchAllWithTruncation。
 func searchAll(ctx context.Context, c ldapx.Conn, req ldapx.SearchRequest, max int) ([]ldapx.Entry, error) {
+	rows, _, err := searchAllWithTruncation(ctx, c, req, max)
+	return rows, err
+}
+
+// searchAllWithTruncation 同 searchAll，并报告结果是否不完整：服务器因大小上限返回 SizeLimited 时保留已返回的行、
+// 立即停止翻页并标记截断；结果超过 max 被截掉时同样标记。调用方据此 fail-closed，不能只看行数。
+func searchAllWithTruncation(ctx context.Context, c ldapx.Conn, req ldapx.SearchRequest, max int) ([]ldapx.Entry, bool, error) {
 	var all []ldapx.Entry
 	var cookie []byte
 	for {
 		size := MaxPageSize
 		res, err := c.SearchPage(ctx, ldapx.PageRequest{SearchRequest: req, PageSize: size, Cookie: cookie})
 		if err != nil {
-			return all, err
+			return all, false, err
 		}
 		all = append(all, res.Entries...)
+		if res.SizeLimited {
+			return all, true, nil
+		}
 		if res.Done {
-			return all, nil
+			return all, false, nil
 		}
 		if len(all) >= max {
 			_, _ = c.SearchPage(ctx, ldapx.PageRequest{SearchRequest: req, PageSize: 0, Cookie: res.Cookie})
-			return all[:max], nil
+			return all[:max], true, nil
 		}
 		cookie = res.Cookie
 	}
