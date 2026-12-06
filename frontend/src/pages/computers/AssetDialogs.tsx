@@ -227,6 +227,8 @@ function AssetImportDialogInner({ onClose, onImported }: Omit<AssetImportDialogP
       }
       handleRef.current = picked.handle;
       setFile(picked);
+      // 换文件时先清掉上一份文件的预览：新文件预览失败时，界面不能留着旧摘要去提交新文件。
+      setPreview(null);
       const pv = await AssetService.importPreview(picked.handle);
       setPreview(pv);
     } catch (e) {

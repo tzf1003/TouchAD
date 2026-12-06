@@ -459,8 +459,8 @@ func TestManualCRUDValidation(t *testing.T) {
 			t.Errorf("%s: 期望 %s，得到 %v", name, c.code, err)
 		}
 	}
-	u, err := e.svc.Update(ctx(), local, a.ID, ManualInput{Hostname: "Laptop-01", IP: "192.168.1.10", OS: "Ubuntu 24.04", Note: "忽略", Tags: []string{"忽略"}})
-	if err != nil || u.IP != "192.168.1.10" || len(u.Tags) != 2 || u.Note != "" { // Update 不动标签与备注（走 SetTags / SetNote）
+	u, err := e.svc.Update(ctx(), local, a.ID, ManualInput{Hostname: "Laptop-01", IP: "192.168.1.10", OS: "Ubuntu 24.04", Note: "新备注", Tags: []string{"新标签"}})
+	if err != nil || u.IP != "192.168.1.10" || u.Note != "新备注" || len(u.Tags) != 1 { // 手工设备的备注与标签随编辑一起写入
 		t.Fatalf("Update: %+v %v", u, err)
 	}
 	if _, err := e.svc.Get(ctx(), local, "missing"); errs.Code(err) != errs.CodeNotFound {

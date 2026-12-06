@@ -121,6 +121,15 @@ type Filter struct {
 	DirState      string `json:"dirState"` // present | deleted
 	Online        string `json:"online"`   // online | offline | unknown
 	Authorization string `json:"authorization"`
+	// Group 是分组视图里选中的分组；nil 表示未选分组。Key 为空串表示「未设置」分组。
+	Group *GroupRef `json:"group"`
+}
+
+// GroupRef 标识一个分组：By 为 domain | ou | os | tag，Key 与 Groups 返回的分组键一致（域按 DNS 名分组）。
+// 成员关系与 Groups 计数同源、精确匹配（OU 不含子树）；domain/ou/os 互斥划分，tag 一台设备可属于多个分组。
+type GroupRef struct {
+	By  string `json:"by"`
+	Key string `json:"key"`
 }
 
 // ListRequest 是 List 的入参。

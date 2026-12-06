@@ -318,6 +318,42 @@ describe("终端会话的释放与外部链接", () => {
     expect(remote.terminalClose).toHaveBeenCalledTimes(2);
     expect(new Set(remote.terminalClose.mock.calls.map((c) => c[0]))).toEqual(new Set(sessionIds));
   });
+
+  it("命令执行中切换设备：旧设备的在飞分片与结果不写入新设备，新设备可立即执行", async () => {
+    const user = userEvent.setup();
+    const other: mygo.Asset = { ...asset, id: "a2", hostname: "lab-win02", ip: "10.0.0.6" };
+    assets.list.mockResolvedValue({ items: [asset, other], total: 2, offset: 0, limit: 200 });
+    conns.get.mockImplementation(async (id: string) => conn({ assetId: id }));
+    // 第一条命令保持在飞：先推送一个分片，切换设备后再推送迟到分片并结束 RPC。
+    let chan: Chan = {};
+    let finish: (r: { exitCode: number }) => void = () => {};
+    remote.exec.mockImplementation(
+      (_dto: unknown, ch: Chan) =>
+        new Promise((resolve) => {
+          chan = ch;
+          finish = resolve;
+        }),
+    );
+
+    renderPage(<RemoteManagement />);
+    await pickDevice(user);
+    await user.type(await screen.findByLabelText("命令"), "uptime");
+    await user.click(screen.getByRole("button", { name: "执行" }));
+    await waitFor(() => expect(remote.exec).toHaveBeenCalledTimes(1));
+    act(() => chan.onmessage?.({ stream: "stdout", data: btoa("old-host\n") }));
+    expect(await screen.findByRole("log", { name: "命令输出" })).toHaveTextContent("old-host");
+
+    await user.selectOptions(screen.getByLabelText("设备"), "a2");
+    await waitFor(() => expect(screen.queryByText(/old-host/)).toBeNull());
+    // 切换后运行态随设备重置，新设备可以直接执行（旧命令仍在飞）
+    expect(screen.getByRole("button", { name: "执行" })).toBeEnabled();
+
+    // 旧命令的迟到分片与结果不得出现在新设备上
+    act(() => chan.onmessage?.({ stream: "stdout", data: btoa("late-old\n") }));
+    await act(async () => finish({ exitCode: 0 }));
+    expect(screen.queryByText(/late-old/)).toBeNull();
+    expect(screen.queryByText("退出码 0")).toBeNull();
+  });
 });
 
 describe("远程管理页：授权状态、连接配置与会话同步", () => {

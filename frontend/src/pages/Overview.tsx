@@ -23,6 +23,7 @@ function emptyFilter(): Filter {
     dirState: "",
     online: "",
     authorization: "",
+    group: null,
   };
 }
 

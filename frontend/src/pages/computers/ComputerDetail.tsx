@@ -14,7 +14,7 @@ import {
   Terminal,
   Unplug,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useInRouterContext, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   AuthorizationBadge,
@@ -147,20 +147,44 @@ function PropertiesTab({ asset }: { asset: Asset }) {
     enabled: canQueryDirectory,
   });
 
-  // 敏感属性明文只存在本地组件状态中，绝不放进 React Query 缓存；30 秒自动清除，卸载立即销毁。
+  // 敏感属性明文只存在本地组件状态中，绝不放进 React Query 缓存。每个属性各自一个 30 秒定时器：
+  // 互不续期，到期只隐藏该属性；立即隐藏与卸载时清理对应定时器。
   const [revealed, setRevealed] = useState<Record<string, SecretDTO>>({});
+  const hideTimers = useRef(new Map<string, number>());
+  const mounted = useRef(false);
   const [revealingAttr, setRevealingAttr] = useState<string | null>(null);
   const [revealNotice, setRevealNotice] = useState<string | null>(null);
   const [revealErr, setRevealErr] = useState<AppError | null>(null);
 
   useEffect(() => {
-    const keys = Object.keys(revealed);
-    if (keys.length === 0) return;
-    const timer = window.setTimeout(() => setRevealed({}), SECRET_AUTO_HIDE_MS);
-    return () => window.clearTimeout(timer);
-  }, [revealed]);
+    mounted.current = true;
+    const timers = hideTimers.current;
+    return () => {
+      mounted.current = false;
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
 
-  useEffect(() => () => setRevealed({}), []);
+  function hideAttr(attr: string) {
+    const timer = hideTimers.current.get(attr);
+    if (timer !== undefined) window.clearTimeout(timer);
+    hideTimers.current.delete(attr);
+    setRevealed((prev) => {
+      const next = { ...prev };
+      delete next[attr];
+      return next;
+    });
+  }
+
+  function showAttr(attr: string, secret: SecretDTO) {
+    // 揭示请求可能在页面卸载后才返回：此时不展示，也不排定定时器（否则定时器会在卸载之后残留）。
+    if (!mounted.current) return;
+    const old = hideTimers.current.get(attr);
+    if (old !== undefined) window.clearTimeout(old);
+    hideTimers.current.set(attr, window.setTimeout(() => hideAttr(attr), SECRET_AUTO_HIDE_MS));
+    setRevealed((prev) => ({ ...prev, [attr]: secret }));
+  }
 
   async function revealAttr(attr: string) {
     if (!asset.domainId || !asset.dn || revealingAttr) return;
@@ -169,7 +193,7 @@ function PropertiesTab({ asset }: { asset: Asset }) {
     setRevealNotice(null);
     try {
       const secret = await DirectoryService.revealSecret(asset.domainId, asset.dn, attr);
-      setRevealed((prev) => ({ ...prev, [attr]: secret }));
+      showAttr(attr, secret);
     } catch (e) {
       const appErr = toAppError(e);
       if (appErr.code === "access.confirm_declined") {
@@ -309,13 +333,7 @@ function PropertiesTab({ asset }: { asset: Asset }) {
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() =>
-                            setRevealed((prev) => {
-                              const next = { ...prev };
-                              delete next[a.name];
-                              return next;
-                            })
-                          }
+                          onClick={() => hideAttr(a.name)}
                         >
                           <EyeOff />
                           {t("computerDetail.props.hide")}
@@ -355,9 +373,12 @@ function RouterComputerDetail({ assetIdProp }: { assetIdProp?: string }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const urlTab = searchParams.get("tab");
+  const assetId = assetIdProp ?? params.assetId ?? "";
   return (
+    // 切换设备时整页重挂载：草稿、终端会话与敏感属性展开态不串用到另一台设备上；旧会话随卸载释放。
     <ComputerDetailInner
-      assetId={assetIdProp ?? params.assetId ?? ""}
+      key={assetId}
+      assetId={assetId}
       inRouter
       urlTab={urlTab}
       onUrlTab={(next) =>
@@ -380,7 +401,7 @@ export function ComputerDetail({ assetId }: { assetId?: string } = {}) {
   return useInRouterContext() ? (
     <RouterComputerDetail assetIdProp={assetId} />
   ) : (
-    <ComputerDetailInner assetId={assetId ?? ""} inRouter={false} urlTab={null} />
+    <ComputerDetailInner key={assetId ?? ""} assetId={assetId ?? ""} inRouter={false} urlTab={null} />
   );
 }
 
@@ -437,6 +458,10 @@ function ComputerDetailInner({
     queryKey: ["remote", "sessions"],
     queryFn: () => RemoteService.sessions(),
   });
+
+  // 终端工作区首次进入终端 Tab 后保活：切到其他 Tab 时只隐藏，远端会话与输出保留（见下方渲染处）。
+  const [terminalVisited, setTerminalVisited] = useState(activeTab === "terminal");
+  if (activeTab === "terminal" && !terminalVisited) setTerminalVisited(true);
 
   const [pickedCred, setPickedCred] = useState("");
   const [connDialogOpen, setConnDialogOpen] = useState(false);
@@ -1019,82 +1044,79 @@ function ComputerDetailInner({
           </div>
         ) : null}
 
-        {activeTab === "properties" ? <PropertiesTab asset={asset} /> : null}
+        {activeTab === "properties" ? <PropertiesTab key={asset.id} asset={asset} /> : null}
 
-        {activeTab === "terminal" ? (
-          !isAuthorized ? (
+        {activeTab === "terminal" && !isAuthorized ? (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <ShieldAlert className="size-4 text-danger" />
+                {t("computerDetail.terminal.unauthorizedTitle")}
+              </CardTitle>
+              <CardDescription>{verdictText}</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <Notice tone="warning">{t("computerDetail.terminal.unauthorizedHint")}</Notice>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={readOnly || authBusy}
+                  aria-describedby={readOnly ? roReasonId : undefined}
+                  onClick={() => void startAuthToggle(true)}
+                >
+                  <ShieldCheck />
+                  {t("rm.auth.authorize")}
+                </Button>
+                {inRouter ? (
+                  <Link to="/settings" className="text-sm text-link underline-offset-4 hover:underline">
+                    {t("scope.outOfScope.goSettings")}
+                  </Link>
+                ) : null}
+              </div>
+              {readOnly ? <p className="text-xs text-muted-foreground">{t("scope.readOnlyHint")}</p> : null}
+            </CardContent>
+          </Card>
+        ) : null}
+
+        {/* 终端工作区：切走终端 Tab 只隐藏、不卸载，保留远端会话与输出；离开详情页、切换设备或设备不再授权时才卸载，卸载即释放远端会话。 */}
+        {isAuthorized && (terminalVisited || activeTab === "terminal") ? (
+          <div className="space-y-4" hidden={activeTab !== "terminal"}>
             <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <ShieldAlert className="size-4 text-danger" />
-                  {t("computerDetail.terminal.unauthorizedTitle")}
-                </CardTitle>
-                <CardDescription>{verdictText}</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <Notice tone="warning">{t("computerDetail.terminal.unauthorizedHint")}</Notice>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={readOnly || authBusy}
-                    aria-describedby={readOnly ? roReasonId : undefined}
-                    onClick={() => void startAuthToggle(true)}
-                  >
-                    <ShieldCheck />
-                    {t("rm.auth.authorize")}
+              <CardContent className="space-y-3 py-3">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div className="min-w-60 flex-1">
+                    <Field id="detail-cred" label={t("rm.credential")}>
+                      <Select id="detail-cred" value={credentialId} onChange={(e) => setPickedCred(e.target.value)}>
+                        <option value="">{t("rm.credential.placeholder")}</option>
+                        {(credsQ.data ?? []).map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {`${c.name} (${c.username})`}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => setConnDialogOpen(true)}>
+                    <Settings2 />
+                    {configured ? t("rm.conn.edit") : t("rm.conn.configure")}
                   </Button>
-                  {inRouter ? (
-                    <Link to="/settings" className="text-sm text-link underline-offset-4 hover:underline">
-                      {t("scope.outOfScope.goSettings")}
-                    </Link>
-                  ) : null}
                 </div>
-                {readOnly ? <p className="text-xs text-muted-foreground">{t("scope.readOnlyHint")}</p> : null}
+                {connQ.isError ? <ErrorState error={toAppError(connQ.error)} /> : null}
+                {connQ.isSuccess && !configured ? <Notice tone="warning">{t("rm.notConfigured")}</Notice> : null}
+                {configured && cfg?.protocol === "winrm" ? <Notice>{t("rm.winrmNote")}</Notice> : null}
               </CardContent>
             </Card>
-          ) : (
-            <div className="space-y-4">
-              <Card>
-                <CardContent className="space-y-3 py-3">
-                  <div className="flex flex-wrap items-end justify-between gap-3">
-                    <div className="min-w-60 flex-1">
-                      <Field id="detail-cred" label={t("rm.credential")}>
-                        <Select
-                          id="detail-cred"
-                          value={credentialId}
-                          onChange={(e) => setPickedCred(e.target.value)}
-                        >
-                          <option value="">{t("rm.credential.placeholder")}</option>
-                          {(credsQ.data ?? []).map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {`${c.name} (${c.username})`}
-                            </option>
-                          ))}
-                        </Select>
-                      </Field>
-                    </div>
-                    <Button size="sm" variant="outline" onClick={() => setConnDialogOpen(true)}>
-                      <Settings2 />
-                      {configured ? t("rm.conn.edit") : t("rm.conn.configure")}
-                    </Button>
-                  </div>
-                  {connQ.isError ? <ErrorState error={toAppError(connQ.error)} /> : null}
-                  {connQ.isSuccess && !configured ? <Notice tone="warning">{t("rm.notConfigured")}</Notice> : null}
-                  {configured && cfg?.protocol === "winrm" ? <Notice>{t("rm.winrmNote")}</Notice> : null}
-                </CardContent>
-              </Card>
 
-              <RemoteWorkspace
-                assetId={asset.id}
-                hostname={asset.hostname}
-                credentialId={credentialId}
-                conn={cfg}
-                isAuthorized={isAuthorized}
-                unauthorizedReasonId={unauthReasonId}
-              />
-            </div>
-          )
+            <RemoteWorkspace
+              assetId={asset.id}
+              hostname={asset.hostname}
+              credentialId={credentialId}
+              conn={cfg}
+              isAuthorized={isAuthorized}
+              unauthorizedReasonId={unauthReasonId}
+            />
+          </div>
         ) : null}
 
         {activeTab === "files" ||

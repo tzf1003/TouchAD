@@ -161,6 +161,8 @@ export function RemoteWorkspace({
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const historySeq = useRef(0);
   const prevAssetRef = useRef(assetId);
+  // 代次：切换目标设备时递增。在飞命令的分片与结果只在代次未变时写入界面，旧设备的输出不会串到新设备上。
+  const generation = useRef(0);
 
   const sysinfo = useMutation({
     mutationFn: (): Promise<DeviceSystemInfoDTO> => RemoteOpsService.systemInfo(assetId, credentialId),
@@ -169,6 +171,8 @@ export function RemoteWorkspace({
   useEffect(() => {
     if (prevAssetRef.current === assetId) return;
     prevAssetRef.current = assetId;
+    generation.current += 1;
+    setRunning(false);
     setOutput("");
     setTruncated(false);
     setExitCode(null);
@@ -184,6 +188,9 @@ export function RemoteWorkspace({
     const usePS = isWinrm && powerShell;
     historySeq.current += 1;
     const id = historySeq.current;
+    // 本次命令所属的代次：切换设备后代次变化，之后到达的分片、结果与错误都不再写入界面。
+    const gen = generation.current;
+    const live = () => gen === generation.current;
     setRunning(true);
     setExecError(null);
     setExitCode(null);
@@ -203,20 +210,24 @@ export function RemoteWorkspace({
       setTruncated(cut);
     };
     const channel = new Channel<ExecChunkDTO>((c) => {
+      if (!live()) return;
       append((c.stream === "stderr" ? stderr : stdout).push(decodeBase64(c.data)));
     });
     try {
       const res = await RemoteOpsService.exec({ assetId, credentialId, line: cmd, powerShell: usePS }, channel);
+      if (!live()) return;
       append(stdout.flush());
       append(stderr.flush());
       setExitCode(res.exitCode);
       setHistory((h) => [{ id, line: cmd, powerShell: usePS, exitCode: res.exitCode }, ...h].slice(0, HISTORY_MAX));
     } catch (e) {
+      if (!live()) return;
       const err = toAppError(e);
       setExecError(err);
       setHistory((h) => [{ id, line: cmd, powerShell: usePS, error: err }, ...h].slice(0, HISTORY_MAX));
     } finally {
-      setRunning(false);
+      // 已切换设备时运行态已由重置清除；此时不能把新设备上另起的命令标记为结束。
+      if (live()) setRunning(false);
     }
   }
 

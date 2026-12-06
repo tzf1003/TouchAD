@@ -108,6 +108,13 @@ type AssetFilter struct {
 	DirState      string // present | deleted
 	Online        string // online | offline | unknown（未探测或无法判断）
 	Authorization string
+	Group         *AssetGroupRef // 选中的分组（精确匹配，与 Groups 同源）；nil 表示不按分组过滤
+}
+
+// AssetGroupRef 是分组视图里选中的分组。By 为 domain | ou | os | tag；Key 为空串表示「未设置」分组（与 Groups 返回的空键一致）。
+type AssetGroupRef struct {
+	By  string
+	Key string
 }
 
 // AssetCursor 是 ListAfter 的游标：上一页最后一行的主机名与 id。
