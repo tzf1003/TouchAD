@@ -167,6 +167,16 @@ type ldifVerdict struct {
 	pwAttrs []string // 这条记录写入的口令类属性名（只有名字，供确认框与审计）
 	notReq  bool     // 目标账号写口令后仍带 PASSWD_NOTREQD（需在确认框里逐个提示）
 	risks   []string // 预览时判定的风险原因（中文原文）；执行时写服务算出的原因必须是它的子集
+	expect  Expect   // 预览时目标已存在的对象：记下 objectGUID / uSNChanged，执行时作为乐观并发期望（add 与新建目标为空）
+	created bool     // 目标是本文件前面的记录新建的：预览时只在推演里存在，没有可记的期望，执行时只能靠前面那条写入的结果接续
+}
+
+// recordTarget 记下一条修改类记录（modify/delete/modrdn）的目标在预览时的状态。
+func (v *ldifVerdict) recordTarget(cur *ldifEnt) {
+	v.created = cur.virtual
+	if !cur.virtual {
+		v.expect = Expect{ObjectGUID: objectGUIDOf(cur.ent), USNChanged: first(cur.ent, "uSNChanged")}
+	}
 }
 
 type ldifAnalysis struct {
@@ -255,6 +265,11 @@ type ldifState struct {
 }
 
 func (st *ldifState) key(dn string) string {
+	return ldifKey(dn)
+}
+
+// ldifKey 是 LDIF 导入按 DN 记账的键（规范化之后的小写 DN）。预览推演与执行时的批次期望共用它。
+func ldifKey(dn string) string {
 	k, err := ldapx.NormalizeDN(dn)
 	if err != nil {
 		return strings.ToLower(strings.TrimSpace(dn))
@@ -388,7 +403,8 @@ func (s *Service) analyzeLDIF(ctx context.Context, actor access.Actor, domainID 
 				}
 			}
 			a.verdicts = append(a.verdicts, v)
-			fmt.Fprintf(pd, "%d|%s|%s|%t|%x|%q\n", idx, v.status, v.typ, v.high, v.hash, v.risks)
+			// 期望值进摘要：执行前若目标已被改动或替换，ImportLDIF 重算的摘要与预览不符，整批在写入前放弃。
+			fmt.Fprintf(pd, "%d|%s|%s|%t|%x|%q|%q|%q\n", idx, v.status, v.typ, v.high, v.hash, v.risks, v.expect.ObjectGUID, v.expect.USNChanged)
 			countVerdict(&a.plan.Counts, v)
 			if v.status == ImportOK {
 				if v.high {
@@ -556,7 +572,7 @@ func (s *Service) modrdnPlan(domainID string, rec *ldif.Record) (dn, newRDN, new
 	return
 }
 
-func (s *Service) importModRDN(ctx context.Context, actor access.Actor, domainID string, rec *ldif.Record) (WriteResult, error) {
+func (s *Service) importModRDN(ctx context.Context, actor access.Actor, domainID string, rec *ldif.Record, ex Expect) (WriteResult, error) {
 	dn, newRDN, newParent, newDN, moving, err := s.modrdnPlan(domainID, rec)
 	if err != nil {
 		return WriteResult{}, err
@@ -565,10 +581,10 @@ func (s *Service) importModRDN(ctx context.Context, actor access.Actor, domainID
 		return WriteResult{}, err
 	}
 	if moving {
-		return s.relocateOpt(ctx, actor, access.ActDirectoryMove, domainID, dn, newRDN, newParent, newDN, Expect{},
+		return s.relocateOpt(ctx, actor, access.ActDirectoryMove, domainID, dn, newRDN, newParent, newDN, ex,
 			fmt.Sprintf("移动 %s 到 %s", dn, newDN), fmt.Sprintf("Move %s to %s", dn, newDN), "move", moving, rec.DeleteOldRDN)
 	}
-	return s.relocateOpt(ctx, actor, access.ActDirectoryRename, domainID, dn, newRDN, "", newDN, Expect{},
+	return s.relocateOpt(ctx, actor, access.ActDirectoryRename, domainID, dn, newRDN, "", newDN, ex,
 		fmt.Sprintf("把 %s 改名为 %s", dn, newRDN), fmt.Sprintf("Rename %s to %s", dn, newRDN), "rename", false, rec.DeleteOldRDN)
 }
 
@@ -693,6 +709,7 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		if !cur.exists {
 			return invalid("对象不存在（或当前账号看不到它）")
 		}
+		v.recordTarget(cur)
 		classes := cur.ent.Get("objectClass")
 		if cur.virtual {
 			classes = cur.classes
@@ -721,6 +738,7 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		if !cur.exists {
 			return invalid("对象不存在（或当前账号看不到它）")
 		}
+		v.recordTarget(cur)
 		if !cur.virtual {
 			if foreign, err := st.hasForeignChildren(dn); err != nil {
 				return fail(err)
@@ -751,6 +769,7 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		if !cur.exists {
 			return invalid("对象不存在（或当前账号看不到它）")
 		}
+		v.recordTarget(cur)
 		if moving {
 			np, err := st.lookup(newParent)
 			if err != nil {
@@ -946,6 +965,8 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 	total := len(a.verdicts)
 	res := ImportResult{Total: total, Failures: []ImportFailure{}}
 	done := 0
+	// batch 是本批次各 DN 最新的乐观并发期望（见 batchAfterWrite）；没有记录的 DN 用预览时记下的值。
+	batch := map[string]Expect{}
 	report := func() {
 		if progress != nil {
 			progress(ImportProgress{Done: done, Total: total, Failed: res.Failed, Skipped: res.Skipped})
@@ -1000,7 +1021,20 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 			report()
 			continue
 		}
-		wr, err := s.execLDIFRecord(withRecordRisk(ctx, v.high, v.risks), actor, domainID, rec)
+		key := ldifKey(rec.DN)
+		ex, known := batch[key]
+		if !known {
+			ex = v.expect
+		}
+		var wr WriteResult
+		var err error
+		if v.created && !known && rec.Type != ldif.Add {
+			// 目标是本文件前面的记录在预览时新建的，而本批次没有一次成功写入能确认 DN 上现在的对象就是那一个
+			// （那条记录可能被跳过或失败，DN 上可能是他人的对象）：不修改、不删除。
+			err = errs.New(CodeWriteConflict, "目标对象是本文件前面的记录新建的，但那条记录没有成功写入，无法确认该名称上的对象就是预览时的那一个，已放弃这一条").WithHint("请重新预览后再导入")
+		} else {
+			wr, err = s.execLDIFRecord(withRecordRisk(ctx, v.high, v.risks), actor, domainID, rec, ex)
+		}
 		wipeRecord(rec)
 		done++
 		if err != nil {
@@ -1038,6 +1072,7 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 			}
 			continue
 		}
+		batchAfterWrite(batch, rec.Type, key, ex, wr)
 		res.Succeeded++
 		if wr.AuditFailed {
 			res.AuditFailed++
@@ -1045,6 +1080,26 @@ func (s *Service) runImport(ctx context.Context, actor access.Actor, domainID st
 		report()
 	}
 	return res
+}
+
+// batchAfterWrite 在本批次一条记录写入成功后刷新该 DN 的乐观并发期望。自己的写入会推进 uSNChanged，
+// 不刷新的话同一 DN 上的后续记录会被误判为冲突；改名/移动不改变 objectGUID，沿用原值；删除后这个 DN 上没有对象。
+// 写后读回失败（wr.USNChanged 为空）时只保留 objectGUID，不回退到预览时的旧 uSNChanged，避免把自己的写入误报为冲突。
+func batchAfterWrite(batch map[string]Expect, typ ldif.ChangeType, key string, ex Expect, wr WriteResult) {
+	delete(batch, key)
+	if typ == ldif.Delete {
+		return
+	}
+	next := Expect{ObjectGUID: ex.ObjectGUID, USNChanged: wr.USNChanged}
+	if typ == ldif.Add {
+		next.ObjectGUID = "" // 新建对象的 objectGUID 写入时没有读回，后续记录只用 uSNChanged 检查
+	}
+	if typ == ldif.ModRDN {
+		key = ldifKey(wr.DN)
+	}
+	if next != (Expect{}) {
+		batch[key] = next
+	}
 }
 
 func userMessage(err error) string {
@@ -1059,7 +1114,9 @@ func userMessage(err error) string {
 	return "写入失败"
 }
 
-func (s *Service) execLDIFRecord(ctx context.Context, actor access.Actor, domainID string, rec *ldif.Record) (WriteResult, error) {
+// execLDIFRecord 执行一条记录。ex 是这条记录的乐观并发期望（预览时记录的目标 objectGUID / uSNChanged，
+// 或本批次前面记录写入后刷新的值）；add 不带期望（写服务对已存在对象不会覆盖，见 AddEntry）。
+func (s *Service) execLDIFRecord(ctx context.Context, actor access.Actor, domainID string, rec *ldif.Record, ex Expect) (WriteResult, error) {
 	switch rec.Type {
 	case ldif.Add:
 		req, err := addRequestOf(domainID, rec)
@@ -1068,11 +1125,13 @@ func (s *Service) execLDIFRecord(ctx context.Context, actor access.Actor, domain
 		}
 		return s.AddEntry(ctx, actor, req)
 	case ldif.Modify:
-		return s.ModifyEntry(ctx, actor, modifyRequestOf(domainID, rec))
+		req := modifyRequestOf(domainID, rec)
+		req.Expect = ex
+		return s.ModifyEntry(ctx, actor, req)
 	case ldif.Delete:
-		return s.DeleteEntry(ctx, actor, DeleteRequest{DomainID: domainID, DN: rec.DN})
+		return s.DeleteEntry(ctx, actor, DeleteRequest{DomainID: domainID, DN: rec.DN, Expect: ex})
 	case ldif.ModRDN:
-		return s.importModRDN(ctx, actor, domainID, rec)
+		return s.importModRDN(ctx, actor, domainID, rec, ex)
 	}
 	return WriteResult{}, errs.New(CodeWriteInvalid, "不支持的变更类型")
 }

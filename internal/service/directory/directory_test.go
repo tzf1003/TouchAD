@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	goldap "github.com/go-ldap/ldap/v3"
 	"github.com/tzf1003/touchad/internal/access"
 	"github.com/tzf1003/touchad/internal/audit"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
@@ -25,6 +26,7 @@ import (
 const (
 	baseDN   = "DC=lab,DC=test"
 	schemaNC = "CN=Schema,CN=Configuration,DC=lab,DC=test"
+	configNC = "CN=Configuration," + baseDN
 	laps     = "ms-Mcs-AdmPwd"
 	lapsVal  = "S3cr3t-LAPS-value!"
 )
@@ -49,6 +51,10 @@ type fakeConn struct {
 	afterWrite func(op string)
 	// sent 记录每次写请求「发出那一刻」的属性值深拷贝（"属性名" → 值），因为 LDIF 导入会在写完后清零口令值，事后看 changes 只会是零。
 	sent []map[string][]string
+	// addRejectsExisting：Add 遇到 DN 上已有对象时返回 entry_exists（真实目录的行为）。
+	addRejectsExisting bool
+	// configNC 非空：RootDSE 报告的 Configuration 命名上下文（只有需要它的用例设置）。
+	configNC string
 }
 
 func (c *fakeConn) recordWrite(op string) error {
@@ -73,7 +79,17 @@ func (c *fakeConn) Add(_ context.Context, dn string, at []ldapx.NewAttr) error {
 	}
 	c.mu.Lock()
 	c.sent = append(c.sent, m)
+	exists := false
+	for k := range c.byDN {
+		if ldapx.SameDN(k, dn) { // 目录按 DN 语义比较（大小写不敏感）；写入路径会把 DN 规范化成小写
+			exists = true
+			break
+		}
+	}
 	c.mu.Unlock()
+	if c.addRejectsExisting && exists {
+		return &goldap.Error{ResultCode: goldap.LDAPResultEntryAlreadyExists}
+	}
 	return c.recordWrite("add|" + dn)
 }
 
@@ -104,7 +120,7 @@ func (c *fakeConn) ModifyDN(_ context.Context, dn, rdn, sup string, _ bool) erro
 }
 
 func (c *fakeConn) RootDSE(context.Context) (ldapx.RootDSE, error) {
-	return ldapx.RootDSE{DefaultNamingContext: baseDN, SchemaNamingContext: schemaNC}, nil
+	return ldapx.RootDSE{DefaultNamingContext: baseDN, SchemaNamingContext: schemaNC, ConfigurationNamingContext: c.configNC}, nil
 }
 
 func (c *fakeConn) Search(ctx context.Context, r ldapx.SearchRequest) ([]ldapx.Entry, error) {
