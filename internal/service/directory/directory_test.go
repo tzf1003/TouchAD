@@ -57,6 +57,12 @@ type fakeConn struct {
 	configNC string
 	// rangeHook 非空：Search 先交给它，handled=true 时直接用它的结果（模拟 AD 的范围检索分段，只有导出续取的用例设置）。
 	rangeHook func(r ldapx.SearchRequest) (ents []ldapx.Entry, handled bool)
+	// chainErr 非空：嵌套成员链查询（LDAP_MATCHING_RULE_IN_CHAIN）返回它，用于模拟查询失败或超时。
+	chainErr error
+	// chainQueries 统计嵌套成员链查询次数（断言「同一预览里同一个组只查一次」）。
+	chainQueries int
+	// chainPad 非零：链查询结果额外追加这么多域内占位行（用于构造结果过长的截断场景）。
+	chainPad int
 }
 
 func (c *fakeConn) recordWrite(op string) error {
@@ -158,6 +164,9 @@ func (c *fakeConn) SearchPage(ctx context.Context, r ldapx.PageRequest) (ldapx.P
 	}
 	if c.dead.Load() {
 		return ldapx.PageResult{}, io.EOF
+	}
+	if strings.Contains(r.Filter, inChainRule) && r.BaseDN == baseDN {
+		return c.chainSearch(r)
 	}
 	c.reqs = append(c.reqs, r)
 	c.pages++

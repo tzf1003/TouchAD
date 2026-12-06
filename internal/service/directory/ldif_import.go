@@ -262,6 +262,7 @@ type ldifState struct {
 	cache    map[string]*ldifEnt
 	deleted  map[string]bool
 	schema   map[string]bool // 小写属性名；nil 表示架构未载入（不做未知属性检查）
+	walk     *memberWalk     // 本轮预览的传递成员查询缓存：预览不写目录，整轮有效；惰性创建
 }
 
 func (st *ldifState) key(dn string) string {
@@ -686,6 +687,7 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		}
 		v.pwAttrs = pwNames
 		risk.merge(classifyChanges(ldapx.Entry{}, rest, sens))
+		risk.merge(st.membership(dn, rest, false))
 		risk.merge(passwordWriteRisk(rest, withClasses(ldapx.Entry{}, req.ObjectClasses)))
 		risk.merge(s.location(st.domainID, dn))
 		for _, oc := range req.ObjectClasses {
@@ -722,6 +724,7 @@ func (st *ldifState) check(idx int, rec *ldif.Record, secure bool) (ImportItem, 
 		v.pwAttrs = pwNames
 		v.notReq = passwordKeepsNotReq(changes, cur.ent)
 		risk.merge(classifyChanges(cur.ent, changes, sens))
+		risk.merge(st.membership(dn, changes, !cur.virtual))
 		risk.merge(passwordWriteRisk(changes, withClasses(cur.ent, classes)))
 		risk.merge(s.location(st.domainID, dn))
 		if s.isNCRoot(st.domainID, dn) {

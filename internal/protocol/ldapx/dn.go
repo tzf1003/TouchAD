@@ -68,3 +68,26 @@ func JoinDN(rdn, parent string) (string, error) {
 	}
 	return rdn + "," + parent, nil
 }
+
+// InNamingContext 报告 dn 是否位于命名上下文 nc 之内（nc 本身也算）。
+// 子域的命名上下文（dn 比 nc 多出的前缀 RDN 中含 DC=）由别的域控制器承载，本域的搜索与 memberOf 覆盖不到，因此视为不在 nc 之内。
+// 任一 DN 无法解析，或 nc 为空，返回 false。
+func InNamingContext(dn, nc string) bool {
+	d, err1 := goldap.ParseDN(strings.TrimSpace(dn))
+	n, err2 := goldap.ParseDN(strings.TrimSpace(nc))
+	if err1 != nil || err2 != nil || len(n.RDNs) == 0 || len(d.RDNs) < len(n.RDNs) {
+		return false
+	}
+	extra := len(d.RDNs) - len(n.RDNs)
+	if !(&goldap.DN{RDNs: d.RDNs[extra:]}).EqualFold(n) {
+		return false
+	}
+	for _, rdn := range d.RDNs[:extra] {
+		for _, a := range rdn.Attributes {
+			if strings.EqualFold(a.Type, "dc") {
+				return false
+			}
+		}
+	}
+	return true
+}

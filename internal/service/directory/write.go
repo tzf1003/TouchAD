@@ -630,6 +630,11 @@ func (s *Service) ModifyEntry(ctx context.Context, actor access.Actor, in Modify
 	if s.isNCRoot(in.DomainID, dn) {
 		risk.add("目标是命名上下文的根对象：改动会影响整个域/林的策略（如口令/锁定策略、MachineAccountQuota）", "The target is a naming-context root object: changes affect domain/forest-wide policy (password/lockout policy, MachineAccountQuota)")
 	}
+	mem, err := s.membershipRisk(ctx, actor, in.DomainID, dn, changes, true)
+	if err != nil {
+		return WriteResult{}, err
+	}
+	risk.merge(mem)
 	touched := make([]string, 0, len(names))
 	for _, n := range names {
 		if !sens[attrKey(n)] {
@@ -741,6 +746,11 @@ func (s *Service) addEntry(ctx context.Context, actor access.Actor, in AddReques
 	} else if !ok {
 		return WriteResult{}, errs.New(errs.CodeNotFound, "父容器不存在，或当前账号看不到它")
 	}
+	mem, err := s.membershipRisk(ctx, actor, in.DomainID, dn, riskChanges, false)
+	if err != nil {
+		return WriteResult{}, err
+	}
+	risk.merge(mem)
 	newAttrs := make([]ldapx.NewAttr, 0, len(changes))
 	for _, c := range changes {
 		newAttrs = append(newAttrs, ldapx.NewAttr{Name: c.Attr, Vals: c.Vals})
