@@ -47,7 +47,7 @@ jobs:
       - name: 架构与安全策略检查（internal/archtest）
         run: go test ./internal/archtest/...
 
-      # winlab.sh down 的归属检查（假 virsh/id，不碰真实 libvirt）：目录不存在/空串/root/磁盘不在实验目录下都不得销毁。
+      # winlab.sh down 的归属检查（假 virsh/id，不碰真实 libvirt）：目录不存在/空串/root、libvirt 不可达、磁盘不在实验目录下（含符号链接逃出）都不得销毁，也不删任何文件。
       - name: winlab down 归属检查（mock 测试）
         run: bash deploy/windows-lab/test/down_test.sh
 
