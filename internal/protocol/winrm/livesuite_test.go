@@ -53,6 +53,17 @@ func suiteBasic(t *testing.T, tg Target) {
 	if code, err = c.Run(ctx, "cmd /c exit 7", &so, &se); err != nil || code != 7 {
 		t.Fatalf("exit code: %d %v", code, err)
 	}
+	// 非零退出码多次核对：退出码缺失的偶发故障只在非零用例上暴露（#121），单次通过不足以证明稳定。
+	for _, tc := range []struct {
+		cmd  string
+		want int
+	}{{"cmd /c exit 42", 42}, {"cmd /c exit 255", 255}, {"cmd /c exit 7", 7}} {
+		so.Reset()
+		se.Reset()
+		if code, err = c.Run(ctx, tc.cmd, &so, &se); err != nil || code != tc.want {
+			t.Fatalf("%s: code=%d want %d err=%v", tc.cmd, code, tc.want, err)
+		}
+	}
 
 	// stdout / stderr 分流（PowerShell）
 	so.Reset()

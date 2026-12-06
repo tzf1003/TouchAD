@@ -163,7 +163,6 @@ type recvResult struct {
 	err  error
 }
 
-// receiveLoop 轮询输出直到命令结束。finished 表示观察到了 Done 状态（远端命令确已退出）。
 // recvState 记录取消之后升级到「删除 shell」的结果。
 type recvState struct{ shellDeleted, deleteFailed bool }
 
@@ -171,13 +170,23 @@ type recvState struct{ shellDeleted, deleteFailed bool }
 // 长轮询要等满 OperationTimeout 才返回）。
 var killGrace = 3 * time.Second
 
+// receiveLoop 轮询输出直到命令结束。finished 表示观察到了 Done 状态（远端命令确已退出）；code 只取自 Done 状态里的 ExitCode。
+// Done 之后取不到退出码时，最多再轮询 exitCodeWaits 次；仍取不到就返回 CodeExecExitMissing（finished 为真：命令确已结束，只是结果不可知），
+// 绝不把缺失当作 0（#121）。
 func (c *Client) receiveLoop(ctx context.Context, m *conn, shellID, cmdID string, so, se io.Writer, rs *recvState) (code int, finished bool, err error) {
 	op := c.target.opTimeout()
 	rp := c.params(op)
 	done := ctx.Done()
 	signaled, sideFailed := false, false
 	var deadline, kill <-chan time.Time
+	doneNoCode, waits, why := false, 0, ""
 	for {
+		if doneNoCode {
+			if waits >= exitCodeWaits {
+				return -1, true, exitMissingError(why)
+			}
+			waits++
+		}
 		ch := make(chan recvResult, 1)
 		go func() {
 			// Receive 本身不带 ctx：取消走 Signal，让这次长轮询自己返回。
@@ -234,12 +243,17 @@ func (c *Client) receiveLoop(ctx context.Context, m *conn, shellID, cmdID string
 			}
 			return -1, false, r.err
 		}
-		fin, exit, perr := mwinrm.ParseSlurpOutputErrResponse(r.resp, so, se)
+		fin, _, perr := mwinrm.ParseSlurpOutputErrResponse(r.resp, so, se)
 		if perr != nil {
 			return -1, false, perr
 		}
 		if fin {
-			return exit, true, nil
+			// masterzen 在 Done 没有 ExitCode 时返回 0，所以退出码以本仓库的解析为准（#121）。
+			exit, ok, reason := reportedExitCode(r.resp)
+			if ok {
+				return exit, true, nil
+			}
+			doneNoCode, why = true, reason
 		}
 		if rs.shellDeleted {
 			return -1, false, ctx.Err() // shell 已删除，不会再有输出；别空转
