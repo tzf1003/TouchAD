@@ -34,6 +34,7 @@ func suiteBasic(t *testing.T, tg Target) {
 		t.Fatal(err)
 	}
 	defer c.Close()
+	dgWrap(t, c.main) // DIAG(#121): 临时，修复后删除
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
@@ -47,11 +48,38 @@ func suiteBasic(t *testing.T, tg Target) {
 	}
 	t.Logf("whoami = %s", strings.TrimSpace(strings.TrimPrefix(so.String(), "hello-winrm")))
 
+	// DIAG(#121): 同一连接上反复 echo + exit 7，采集偶发失败的报文轨迹；修复定位后删除。
+	dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer dcancel()
+	dgManual(dctx, t, c, dgOpts{label: "A-ctl-exit7-after-echo", cmd: "cmd /c exit 7", prefix: true, iters: 20})
+	dgManual(dctx, t, c, dgOpts{label: "B-preRecv1s", cmd: "cmd /c exit 7", prefix: true, iters: 20, preRecv: time.Second})
+	dgManual(dctx, t, c, dgOpts{label: "C-postDel1s", cmd: "cmd /c exit 7", prefix: true, iters: 20, postDel: time.Second})
+	dgManual(dctx, t, c, dgOpts{label: "D-ping-after-echo", cmd: `cmd /c "ping -n 2 127.0.0.1 >nul & exit 7"`, prefix: true, iters: 20})
+	dgManual(dctx, t, c, dgOpts{label: "E-echo-out-after-echo", cmd: "cmd /c echo x & exit 7", prefix: true, iters: 20})
+	dgManual(dctx, t, c, dgOpts{label: "F-exit7-only", cmd: "cmd /c exit 7", prefix: false, iters: 20})
+	if dgPrematureN.Load() > 0 {
+		dgEvents(dctx, t, c)
+	}
+	cancel()
+	ctx, cancel = context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
 	// 退出码
 	so.Reset()
 	se.Reset()
 	if code, err = c.Run(ctx, "cmd /c exit 7", &so, &se); err != nil || code != 7 {
 		t.Fatalf("exit code: %d %v", code, err)
+	}
+	// 非零退出码多次核对：退出码缺失的偶发故障只在非零用例上暴露（#121），单次通过不足以证明稳定。
+	for _, tc := range []struct {
+		cmd  string
+		want int
+	}{{"cmd /c exit 42", 42}, {"cmd /c exit 255", 255}, {"cmd /c exit 7", 7}} {
+		so.Reset()
+		se.Reset()
+		if code, err = c.Run(ctx, tc.cmd, &so, &se); err != nil || code != tc.want {
+			t.Fatalf("%s: code=%d want %d err=%v", tc.cmd, code, tc.want, err)
+		}
 	}
 
 	// stdout / stderr 分流（PowerShell）

@@ -38,6 +38,7 @@ const (
 	CodeShellTimeout     = "winrm.shell.timeout"
 	CodeShellFailed      = "winrm.shell.failed"
 	CodeExecTimeout      = "winrm.exec_timeout"
+	CodeExecExitMissing  = "winrm.exec.exit_missing"
 	CodeWriterFailed     = "winrm.output_write_failed"
 	CodeStdinUnsupported = "winrm.stdin_unsupported"
 	CodeSessionClosed    = "winrm.session_closed"

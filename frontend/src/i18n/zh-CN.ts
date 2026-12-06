@@ -401,6 +401,7 @@ export const zhCN = {
   "err.winrm.shell.timeout": "创建远程 shell 超时（首次连接较慢时可重试）",
   "err.winrm.shell.failed": "创建远程 shell 失败",
   "err.winrm.exec_timeout": "命令超过了执行期限，已请求终止远端进程；请到目标主机核对进程是否已退出",
+  "err.winrm.exec.exit_missing": "命令已结束，但目标没有返回退出码，结果不可信；请到目标主机核对后再决定是否重新执行",
   "err.winrm.session_closed": "WinRM 会话已关闭，请重新连接后再执行",
   "err.winrm.stdin_unsupported": "WinRM 会话不支持向命令提供标准输入",
   "err.winrm.output_write_failed": "输出端写入失败，已取消远端命令",
