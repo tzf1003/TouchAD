@@ -208,6 +208,40 @@ func TestImportLDIFAddThenModifyDoesNotTouchForeignObject(t *testing.T) {
 	}
 }
 
+// 预览时目标不存在的 modify/delete：预览判为「对象不存在」（无效），导入时跳过、不执行。
+// 即使确认期间有人在同一 DN 上建了对象，也不能被改或被删（删除不可逆，这是最危险的一种）。
+func TestImportLDIFAbsentTargetNeverTouchesObjectCreatedLater(t *testing.T) {
+	cases := []struct {
+		name string
+		rec  string
+	}{
+		{"modify", modifyDescLDIF(aliceDN, "ghost")},
+		{"delete", "dn: " + aliceDN + "\nchangetype: delete\n\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := ldifEnv(t)
+			e.writable(t)
+			src := modifyDescLDIF(corpDN, "ok") + c.rec
+			p := e.previewDigest(t, src)
+			if p.Counts.Invalid != 1 {
+				t.Fatalf("预览时目标不存在应判为无效: %+v", p.Counts)
+			}
+			e.conf.during = func() { e.putAlice('C', "300") }
+			res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: p.PlanDigest, SkipInvalid: true}, nil)
+			if err != nil || res.Succeeded != 1 || res.Skipped != 1 || res.Failed != 0 || res.Stopped {
+				t.Fatalf("无效的一条应跳过、其余照常导入: err=%v res=%+v", err, res)
+			}
+			if w := e.writes(); len(w) != 1 || w[0] != "modify|"+corpDN {
+				t.Fatalf("不应写到确认期间新建的对象上: writes=%v", w)
+			}
+			if e.entryVal(aliceDN, "objectGUID") != guid16('C') || e.entryVal(aliceDN, "description") != "old" {
+				t.Fatalf("确认期间新建的对象应原样保留: description=%q", e.entryVal(aliceDN, "description"))
+			}
+		})
+	}
+}
+
 // 同一个 DN 在一个文件里改两次：第一次写入推进了 uSNChanged，第二次必须以批内刷新后的版本为准，不能被自己的写入误判。
 func TestImportLDIFSameDNModifiedTwiceSucceeds(t *testing.T) {
 	e := ldifEnv(t)
