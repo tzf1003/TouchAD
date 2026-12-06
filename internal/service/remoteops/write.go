@@ -138,11 +138,11 @@ if ($svc.Count -ne 1 -or $cim.Count -ne 1) {
 // 停止与重启不级联：ServiceController.Stop() 会先停止所有依赖服务，那些服务没有经过确认，所以不用它。
 // 停止前重查运行中的依赖（预检之后依赖可能已经启动）：有则返回 dependentsRunning，既不停止也不启动任何服务。
 // 停止本身用 Win32_Service.StopService：SCM 在自己的锁下再检查依赖，仍有运行中的依赖时返回 3 且不停止任何服务。
+// 状态用字符串（'Running'、'Stopped'）：[System.ServiceProcess.ServiceControllerStatus] 要等 Get-Service 加载程序集后才能解析，放在脚本开头会报 Unable to find type。
 // 脚本与服务名一起进入编码后的命令行，上限约 8000 字符（见 winrm.EncodePowerShell），因此脚本不写注释、不回传依赖服务名；write_budget_test.go 校验长度。
 const serviceControlScript = `$ErrorActionPreference = 'Stop'
 $WarningPreference = $InformationPreference = 'SilentlyContinue'
 function Test-Denied($e) { while ($e) { if ($e -is [System.UnauthorizedAccessException] -or $e.NativeErrorCode -eq 5) { return $true }; $e = $e.InnerException }; $false }
-$R = [System.ServiceProcess.ServiceControllerStatus]
 $o = @{ result = 'failed' }
 $s = Get-Service -Name ([string]$p.name) -ErrorAction SilentlyContinue
 if (-not $s) { $o.result = 'notFound' } else {
@@ -150,14 +150,14 @@ if (-not $s) { $o.result = 'notFound' } else {
   try {
     $o.result = 'ok'
     if ($p.action -eq 'start') {
-      if ($s.Status -ne $R::Running) { $s.Start(); $s.WaitForStatus($R::Running, $t) }
+      if ($s.Status -ne 'Running') { $s.Start(); $s.WaitForStatus('Running', $t) }
     } else {
-      if (@($s.DependentServices | Where-Object { $_.Status -ne 'Stopped' }).Count -gt 0) { $o.result = 'dependentsRunning' } elseif ($s.Status -ne $R::Stopped) {
+      if (@($s.DependentServices | Where-Object { $_.Status -ne 'Stopped' }).Count -gt 0) { $o.result = 'dependentsRunning' } elseif ($s.Status -ne 'Stopped') {
         $c = @(Get-CimInstance Win32_Service | Where-Object { $_.Name -eq $s.ServiceName })
         $v = (Invoke-CimMethod -InputObject $c[0] -MethodName StopService).ReturnValue
         $o.result = switch ($v) {0 {'ok'} 6 {'ok'} 3 {'dependentsRunning'} 2 {'denied'} default {'failed'}}
       }
-      if ($o.result -eq 'ok') { $s.WaitForStatus($R::Stopped, $t); if ($p.action -eq 'restart') { $s.Start(); $s.WaitForStatus($R::Running, $t) } }
+      if ($o.result -eq 'ok') { $s.WaitForStatus('Stopped', $t); if ($p.action -eq 'restart') { $s.Start(); $s.WaitForStatus('Running', $t) } }
     }
     $s.Refresh(); $o.state = [string]$s.Status
   } catch [System.ServiceProcess.TimeoutException] {
