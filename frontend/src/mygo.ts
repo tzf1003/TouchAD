@@ -570,8 +570,12 @@ export interface ExecResultDTO {
   exitCode: number;
 }
 
-/** Expect 是乐观并发的期望值：UI 打开条目时读到的 whenChanged / uSNChanged。任一非空且与当前不同即视为冲突。 */
+/**
+ * Expect 是乐观并发的期望值：读取条目时记下的 objectGUID / whenChanged / uSNChanged。任一非空且与当前不同即视为冲突。
+ * objectGUID 用来识别「同一 DN 被删除后又新建」：新对象的 uSNChanged 通常也不同，但 GUID 才是对象身份。
+ */
 export interface Expect {
+  objectGuid?: string;
   whenChanged?: string;
   usnChanged?: string;
 }

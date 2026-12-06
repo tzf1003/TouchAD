@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/tzf1003/touchad/internal/access"
+	"github.com/tzf1003/touchad/internal/protocol/adattr"
 	"github.com/tzf1003/touchad/internal/protocol/ldapx"
 	"github.com/tzf1003/touchad/internal/service/errs"
 )
@@ -36,10 +37,12 @@ const (
 const writeTimeout = 60 * time.Second
 
 // preflightAttrs 是写前读取的固定属性：用于风险判定与乐观并发（全部非敏感）。
-var preflightAttrs = []string{"objectClass", "objectSid", "adminCount", "userAccountControl", "whenChanged", "uSNChanged", "systemFlags", "isCriticalSystemObject", "name"}
+var preflightAttrs = []string{"objectClass", "objectSid", "objectGUID", "adminCount", "userAccountControl", "whenChanged", "uSNChanged", "systemFlags", "isCriticalSystemObject", "name"}
 
-// Expect 是乐观并发的期望值：UI 打开条目时读到的 whenChanged / uSNChanged。任一非空且与当前不同即视为冲突。
+// Expect 是乐观并发的期望值：读取条目时记下的 objectGUID / whenChanged / uSNChanged。任一非空且与当前不同即视为冲突。
+// objectGUID 用来识别「同一 DN 被删除后又新建」：新对象的 uSNChanged 通常也不同，但 GUID 才是对象身份。
 type Expect struct {
+	ObjectGUID  string `json:"objectGuid,omitempty"`
 	WhenChanged string `json:"whenChanged,omitempty"`
 	USNChanged  string `json:"usnChanged,omitempty"`
 }
@@ -340,15 +343,33 @@ func (s *Service) preflight(ctx context.Context, actor access.Actor, domainID, d
 	return ent, found, gr.Finish(ctx, err, nil)
 }
 
+// conflict 把期望值与当前条目比对：期望为空时用写前读取的值兜底；任一非空期望字段与当前不同即冲突。
+// 只带 ObjectGUID 的期望不能走兜底（否则 GUID 会被丢弃），所以兜底只在整个期望为空时发生。
 func (s *Service) conflict(pre ldapx.Entry, cur ldapx.Entry, ex Expect) error {
 	want := ex
-	if want.USNChanged == "" && want.WhenChanged == "" {
+	if want == (Expect{}) {
 		want = Expect{USNChanged: first(pre, "uSNChanged"), WhenChanged: first(pre, "whenChanged")}
+	}
+	if want.ObjectGUID != "" && want.ObjectGUID != objectGUIDOf(cur) {
+		return errs.New(CodeWriteConflict, "对象在你打开之后已被删除并重新创建（objectGUID 已变化），已放弃写入").WithHint("重新读取最新内容，确认后再改")
 	}
 	if (want.USNChanged != "" && want.USNChanged != first(cur, "uSNChanged")) || (want.WhenChanged != "" && want.WhenChanged != first(cur, "whenChanged")) {
 		return errs.New(CodeWriteConflict, "条目在你打开之后已被他人修改，已放弃写入").WithHint("重新读取最新内容，确认后再改")
 	}
 	return nil
+}
+
+// objectGUIDOf 返回条目 objectGUID 的标准文本形式（8-4-4-4-12）。缺失或格式异常时返回空串。
+func objectGUIDOf(e ldapx.Entry) string {
+	raw := first(e, "objectGUID")
+	if raw == "" {
+		return ""
+	}
+	g, err := adattr.GUIDString([]byte(raw))
+	if err != nil {
+		return ""
+	}
+	return g
 }
 
 // run 是所有写操作共用的流水线：只读/写模式与域只读（Guard）→ 风险确认 → 并发检查 → 执行 → 读回 → 结果审计。
@@ -381,7 +402,7 @@ func (s *Service) run(ctx context.Context, actor access.Actor, p *plan) (WriteRe
 	err = s.doWrite(ctx, actor, p.domainID, func(c ldapx.Conn) error {
 		// 确认框弹出期间条目可能被改：写前再读一次比对。
 		if p.exists {
-			r, ok, e := ldapx.ReadEntry(ctx, c, p.dn, []string{"whenChanged", "uSNChanged"}, 10)
+			r, ok, e := ldapx.ReadEntry(ctx, c, p.dn, []string{"objectGUID", "whenChanged", "uSNChanged"}, 10)
 			if e != nil {
 				return e
 			}
@@ -896,7 +917,6 @@ func (s *Service) relocate(ctx context.Context, actor access.Actor, action, doma
 	return s.relocateOpt(ctx, actor, action, domainID, dn, newRDN, newParent, newDN, ex, summary, summaryEN, kind, forceHigh, true)
 }
 
-// relocateOpt 同 relocate，可指定是否删除旧 RDN 值（LDIF modrdn 的 deleteoldrdn）。
 // relocateRisk 是移动/改名的唯一风险分类：实际执行（relocateOpt）与 LDIF 预览（check）都调用它，
 // 预览与执行的风险原因因此一致——批次确认只覆盖预览里列出的原因，两处各拼一份必然漂移（#19 评审 B3）。
 func (s *Service) relocateRisk(domainID string, pre ldapx.Entry, dn, newDN, kind string, forceHigh bool) WriteRisk {
@@ -914,6 +934,8 @@ const (
 	riskMoveChangesPolicyEN = "Moving changes the Group Policy that applies to the object and the permissions it inherits"
 )
 
+// relocateOpt 同 relocate，可指定是否删除旧 RDN 值（LDIF modrdn 的 deleteoldrdn）。
+// ex 是调用方的乐观并发期望（LDIF 导入传入预览时记录的值）；为空时只用写前读取的值兜底。
 func (s *Service) relocateOpt(ctx context.Context, actor access.Actor, action, domainID, dn, newRDN, newParent, newDN string, ex Expect, summary, summaryEN, kind string, forceHigh, deleteOld bool) (WriteResult, error) {
 	if err := s.readOnlyGate(ctx, actor, action, domainID, dn, summary, summaryEN); err != nil {
 		return WriteResult{}, err

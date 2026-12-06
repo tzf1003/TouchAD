@@ -452,25 +452,96 @@ func TestImportLDIFMoveStopsOnRealEscalation(t *testing.T) {
 	}
 }
 
-// 约束：LDIF 预览（check）与实际执行（relocateOpt）用同一个 relocateRisk，原因逐条一致。
+// 约束：预览（PreviewLDIF）与执行（MoveEntry/RenameEntry；LDIF modrdn 与之走同一个 relocateOpt）对同一次改名/移动
+// 给出同样的风险。期望值写死、不调用 relocateRisk：预览漏掉原因，或执行与预览不一致，都会让它失败。
 func TestRelocateRiskIsSharedByPreviewAndExec(t *testing.T) {
-	e := ldifEnv(t)
-	pre := ldapx.Entry{DN: aliceDN, Attributes: map[string][]string{"objectClass": {"top", "group"}, "adminCount": {"1"}}}
-	for _, kind := range []string{"move", "rename"} {
-		forceHigh := kind == "move"
-		a := e.svc.relocateRisk("d1", pre, aliceDN, "CN=x,"+ouDN, kind, forceHigh)
-		b := e.svc.relocateRisk("d1", pre, aliceDN, "CN=x,"+ouDN, kind, forceHigh)
-		if fmt.Sprint(a.Risks) != fmt.Sprint(b.Risks) || a.High != b.High {
-			t.Fatalf("%s: 同样输入应得到同样原因", kind)
-		}
-		ctx := withRecordRisk(context.Background(), a.High, a.Risks)
-		if !riskCovered(ctx, b) {
-			t.Fatalf("%s: 预览原因应覆盖执行原因", kind)
-		}
+	ctx := context.Background()
+	cases := []struct {
+		name      string
+		src       string
+		wantRisks []string // 预览里的风险原因（写死）
+		wantLevel string   // 执行结果的风险等级（写死）
+		exec      func(e *env) (WriteResult, error)
+	}{
+		{
+			name:      "移动到另一个 OU",
+			src:       "dn: " + aliceDN + "\nchangetype: modrdn\nnewrdn: CN=alice\ndeleteoldrdn: 1\nnewsuperior: " + ouDN + "\n\n",
+			wantRisks: []string{riskMoveChangesPolicyZH},
+			wantLevel: "high",
+			exec: func(e *env) (WriteResult, error) {
+				return e.svc.MoveEntry(ctx, local, MoveRequest{DomainID: "d1", DN: aliceDN, NewParentDN: ouDN, ForceHigh: true})
+			},
+		},
+		{
+			name:      "原地改名",
+			src:       "dn: " + aliceDN + "\nchangetype: modrdn\nnewrdn: CN=alice2\ndeleteoldrdn: 1\n\n",
+			wantRisks: nil,
+			wantLevel: "low",
+			exec: func(e *env) (WriteResult, error) {
+				return e.svc.RenameEntry(ctx, local, RenameRequest{DomainID: "d1", DN: aliceDN, NewRDN: "CN=alice2"})
+			},
+		},
 	}
-	mv := e.svc.relocateRisk("d1", pre, aliceDN, "CN=x,"+ouDN, "move", true)
-	rn := e.svc.relocateRisk("d1", pre, aliceDN, "CN=x,"+ouDN, "rename", false)
-	if len(mv.Risks) != len(rn.Risks)+1 || mv.Risks[len(mv.Risks)-1] != riskMoveChangesPolicyZH {
-		t.Fatalf("移动应比改名多且仅多一条策略原因: %v vs %v", mv.Risks, rn.Risks)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// 预览与导入：预览原因必须逐条等于期望；执行时的原因必须已被预览覆盖，否则按风险升级中止。
+			e := ldifEnv(t)
+			e.withAlice("512")
+			e.put(ouDN, map[string][]string{"ou": {"Sub"}, "objectClass": {"top", "organizationalUnit"}, "uSNChanged": {"9"}})
+			e.writable(t)
+			p := e.previewDigest(t, c.src)
+			if got := riskTexts(p.Risks); fmt.Sprint(got) != fmt.Sprint(c.wantRisks) {
+				t.Fatalf("预览原因 = %q，期望 %q", got, c.wantRisks)
+			}
+			res, err := e.svc.ImportLDIF(ctx, local, "d1", ldifSrc(c.src), ImportOptions{PlanDigest: p.PlanDigest}, nil)
+			if err != nil || res.Stopped || res.Succeeded != 1 {
+				t.Fatalf("执行原因应已被预览覆盖、导入应成功: err=%v res=%+v", err, res)
+			}
+			// 执行：经写入接口执行同一操作，风险等级必须与期望一致。
+			x := ldifEnv(t)
+			x.withAlice("512")
+			x.put(ouDN, map[string][]string{"ou": {"Sub"}, "objectClass": {"top", "organizationalUnit"}, "uSNChanged": {"9"}})
+			x.writable(t)
+			wr, err := c.exec(x)
+			if err != nil || wr.Risk != c.wantLevel {
+				t.Fatalf("执行风险等级 = %q（err=%v），期望 %q", wr.Risk, err, c.wantLevel)
+			}
+		})
+	}
+}
+
+// 预览必须报告「移动到 Configuration 命名上下文」的风险（location(newDN)）：此前预览只看源位置，漏掉了目标位置。
+// 对照组：移动到同一个域内的 OU 不带这条原因。
+func TestPreviewFlagsMoveIntoConfigurationNC(t *testing.T) {
+	const locText = "位于 Configuration/Schema 命名上下文：改动会影响整个林"
+	sites := "CN=Sites," + configNC
+	cases := []struct {
+		name    string
+		dst     string
+		wantLoc bool
+	}{
+		{"移入 Configuration 命名上下文", sites, true},
+		{"对照：移入同一域内的 OU", ouDN, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := ldifEnv(t)
+			e.conn.mu.Lock()
+			e.conn.configNC = configNC
+			e.conn.mu.Unlock()
+			e.withAlice("512")
+			e.put(sites, map[string][]string{"cn": {"Sites"}, "objectClass": {"top", "container"}, "uSNChanged": {"9"}})
+			e.put(ouDN, map[string][]string{"ou": {"Sub"}, "objectClass": {"top", "organizationalUnit"}, "uSNChanged": {"9"}})
+			e.writable(t)
+			src := "dn: " + aliceDN + "\nchangetype: modrdn\nnewrdn: CN=alice\ndeleteoldrdn: 1\nnewsuperior: " + c.dst + "\n\n"
+			p := e.previewDigest(t, src)
+			if p.Counts.Invalid != 0 || p.Counts.HighRisk != 1 {
+				t.Fatalf("移动应是可执行的高风险: %+v", p.Counts)
+			}
+			got := riskTexts(p.Risks)
+			if !hasText(got, riskMoveChangesPolicyZH) || hasText(got, locText) != c.wantLoc {
+				t.Fatalf("预览原因 = %q，期望位置原因=%t", got, c.wantLoc)
+			}
+		})
 	}
 }
