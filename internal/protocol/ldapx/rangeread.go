@@ -2,18 +2,25 @@ package ldapx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/tzf1003/touchad/internal/protocol/diag"
 )
 
-// maxRangeRounds 是范围检索续取次数的上限：正常的 AD 每段 1500 个值、值数上限 5000，几轮就够；
-// 超过说明服务器行为异常（每段只回很少的值或反复回同一段），报错而不是无限续取。
+// maxRangeRounds 是范围检索续取次数的上限。AD 默认每段 1500 个值（MaxValRange），续取轮数约为值数除以段长，
+// 几百个值的组一两轮就够；超过上限说明服务器行为异常（每段只回很少的值或反复回同一段），报错而不是无限续取。
 const maxRangeRounds = 100
 
-// ErrRangeRounds 表示范围检索续取次数超过 maxRangeRounds。
-var ErrRangeRounds = errors.New("ldap.range.too_many_rounds: 范围检索续取次数超限，服务器返回的分段异常")
+// ErrRangeRounds 表示范围检索续取次数超过 maxRangeRounds：已取到的值不是完整结果，调用方必须中止，不能截断后继续。
+var ErrRangeRounds = diag.New("", "ldap.range.too_many_rounds", "范围检索续取次数超限",
+	"服务器返回的分段异常，或该属性的值多到超出续取上限。导出时可在「只导出这些属性」里去掉它后重试", false, nil)
+
+// ErrRangeIncomplete 表示续取中途服务器不再返回该属性的后续分段（或条目在读取中途消失）：剩下的值取不到，
+// 宁可报错也不把残缺的值当成完整结果返回。
+var ErrRangeIncomplete = diag.New("", "ldap.range.incomplete", "范围检索返回的分段不完整",
+	"服务器在续取过程中停止返回后续的值，多半是对象正在被修改；请稍后重试", true, nil)
 
 // ReadResult 是 ReadEntry 的结果：多值属性已按范围检索合并。
 type ReadResult struct {
@@ -22,7 +29,8 @@ type ReadResult struct {
 }
 
 // ReadEntry 读取单个条目的全部（或指定）属性，并对 AD 的范围检索（`member;range=0-1499`）逐段取回合并，
-// 每个属性最多取 maxValues 个值（<=0 取 5000）。条目不存在返回 (ReadResult{}, nil 条目 DN 为空)。
+// 每个属性最多取 maxValues 个值（<=0 取 5000，超出的部分截断并记入 Truncated）。第二个返回值为 false 表示条目不存在。
+// 续取中途失败不返回部分结果：服务器停止分段或条目消失返回 ErrRangeIncomplete，续取超过 maxRangeRounds 次返回 ErrRangeRounds。
 func ReadEntry(ctx context.Context, c Conn, dn string, attrs []string, maxValues int) (ReadResult, bool, error) {
 	if maxValues <= 0 {
 		maxValues = 5000
@@ -76,10 +84,11 @@ func ReadEntry(ctx context.Context, c Conn, dn string, attrs []string, maxValues
 		if err != nil {
 			return ReadResult{}, true, err
 		}
+		// 续取没有回任何条目，或本轮没有任何范围属性回来：服务器不再分段（或条目在读取中途消失），剩下的值取不到。
+		// 这里必须报错而不是 break：break 会把残缺的值当成完整结果返回，导出时就成了静默截断。
 		if len(more) == 0 {
-			break
+			return ReadResult{}, true, ErrRangeIncomplete
 		}
-		// 本轮没有任何范围属性回来则停止，避免死循环。
 		seen := false
 		for k := range more[0].Attributes {
 			if _, _, _, ok := parseRange(k); ok {
@@ -87,7 +96,7 @@ func ReadEntry(ctx context.Context, c Conn, dn string, attrs []string, maxValues
 			}
 		}
 		if !seen {
-			break
+			return ReadResult{}, true, ErrRangeIncomplete
 		}
 		merge(more[0])
 	}

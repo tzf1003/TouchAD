@@ -55,6 +55,8 @@ type fakeConn struct {
 	addRejectsExisting bool
 	// configNC 非空：RootDSE 报告的 Configuration 命名上下文（只有需要它的用例设置）。
 	configNC string
+	// rangeHook 非空：Search 先交给它，handled=true 时直接用它的结果（模拟 AD 的范围检索分段，只有导出续取的用例设置）。
+	rangeHook func(r ldapx.SearchRequest) (ents []ldapx.Entry, handled bool)
 }
 
 func (c *fakeConn) recordWrite(op string) error {
@@ -131,6 +133,11 @@ func (c *fakeConn) Search(ctx context.Context, r ldapx.SearchRequest) ([]ldapx.E
 	}
 	if c.dead.Load() {
 		return nil, io.EOF
+	}
+	if c.rangeHook != nil {
+		if ents, handled := c.rangeHook(r); handled {
+			return ents, nil
+		}
 	}
 	if e, ok := c.byDN[r.BaseDN]; ok {
 		return []ldapx.Entry{e}, nil

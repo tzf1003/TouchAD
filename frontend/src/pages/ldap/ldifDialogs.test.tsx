@@ -154,4 +154,18 @@ describe("LDIF 导出对话框", () => {
     expect(arg.scope).toBe("sub");
     expect(await screen.findByText(/ms-Mcs-AdmPwd/)).toBeTruthy();
   });
+
+  it("范围检索续取超限时显示该错误码的说明，而不是通用内部错误，且不返回部分结果", async () => {
+    m.AccessService!.state!.mockResolvedValue(state(true));
+    const e = new Error(JSON.stringify({ code: "ldap.range.too_many_rounds", message: "范围检索续取次数超限", retryable: false }));
+    e.name = "CallError";
+    m.LdifService!.export!.mockRejectedValue(e);
+    renderIt(<LdifExportButton domainId="d1" defaultBase="OU=Corp,DC=lab,DC=test" defaultScope="sub" defaultFilter="(objectClass=*)" />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "导出 LDIF…" }));
+    await user.click(screen.getByRole("button", { name: "选择保存位置并导出…" }));
+    expect(await screen.findByText(/续取次数超过上限.*没有返回部分结果/)).toBeTruthy();
+    expect(screen.queryByText(/内部错误/)).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
 });
