@@ -9,7 +9,8 @@
 #   OU=P2Bulk                      5000 个 contact（bulk00000…bulk04999），分页/性能验收
 #   OU=P2Lab                       其余 Phase 2 数据的根，下设：
 #     OU=Accounts                  p2-helpdesk（委派账号）、p2-limited（无任何委派）、p2-secret-reader（可读机密属性）、p2-nested
-#     OU=Groups                    嵌套组 P2-Nest-L1…L4、成环组 P2-Cycle-A/B、大成员组 P2-BigGroup（1600 个成员；Samba 不像 Windows 那样分段返回，范围检索的续取逻辑见 ldapx 单测与 #82）
+#     OU=Groups                    嵌套组 P2-Nest-L1…L4、成环组 P2-Cycle-A/B、大成员组 P2-BigGroup（1600 个成员；Samba 不像 Windows 那样分段返回，范围检索的续取逻辑见 ldapx 单测与 #82）、超大成员组 P2-HugeGroup（6000 个成员，导出完整性 #86）
+#     OU=P2HugeMembers             P2-HugeGroup 的另外 1000 个成员（huge00000…huge00999）；其余 5000 个成员取自 OU=P2Bulk
 #     OU=Computers                 不同 OS 属性的计算机（Windows 10/11、Server 2012R2/2019/2022、Ubuntu、macOS、未登记 OS、已禁用）
 #     OU=Delegated                 委派给 p2-helpdesk 的 OU：只能重置口令与改 description/telephoneNumber/pwdLastSet/lockoutTime
 #     OU=Secrets                   带值的敏感属性：ms-Mcs-AdmPwd（LAPS，靶场自行扩展架构）、msFVE-RecoveryPassword（BitLocker）；p2-secret-reader 对该 OU 有 CONTROL_ACCESS
@@ -159,6 +160,31 @@ if ! ldbsearch -H "$LDB" -s base -b "CN=P2-BigGroup,OU=Groups,$LAB" member 2>/de
     for i in $(seq 0 1599); do printf 'member: CN=bulk%05d,OU=P2Bulk,%s\n' "$i" "$BASEDN"; done
   } | ldbmodify -H "$LDB" >/dev/null
 fi
+
+# ---------------------------------------------------------------- 4b. 超大成员组：6000 个成员（#86 导出完整性）
+# 5000 个取自 OU=P2Bulk（不增加 P2Bulk 的个数，分页测试依赖它）+ 1000 个取自 OU=P2HugeMembers。
+# 哨兵：最后一个成员 CN=huge00999。先取到变量里再判断，避免 ldbsearch | grep -q 在 pipefail 下因 SIGPIPE 误判。
+huge_members="$(ldbsearch -H "$LDB" -s base -b "CN=P2-HugeGroup,OU=Groups,$LAB" member 2>/dev/null || true)"
+case "$huge_members" in
+  *"member: CN=huge00999,"*) ;;
+  *)
+    step "建超大成员组 P2-HugeGroup（6000 个成员）"
+    if ! have "CN=huge00999,OU=P2HugeMembers,$LAB"; then
+      ou P2HugeMembers "$LAB"
+      awk -v b="$LAB" 'BEGIN{for(i=0;i<1000;i++){n=sprintf("huge%05d",i);
+        printf "dn: CN=%s,OU=P2HugeMembers,%s\nobjectClass: top\nobjectClass: person\nobjectClass: organizationalPerson\nobjectClass: contact\ncn: %s\nsn: %s\n\n",n,b,n,n}}' \
+        | ldbadd -H "$LDB" --nosync >/dev/null
+    fi
+    have "CN=P2-HugeGroup,OU=Groups,$LAB" || st group add "P2-HugeGroup" --groupou="OU=Groups,OU=P2Lab" --description="Phase 2 靶场测试组（6000 个成员）"
+    {
+      echo "dn: CN=P2-HugeGroup,OU=Groups,$LAB"
+      echo "changetype: modify"
+      echo "add: member"
+      for i in $(seq 0 4999); do printf 'member: CN=bulk%05d,OU=P2Bulk,%s\n' "$i" "$BASEDN"; done
+      for i in $(seq 0 999); do printf 'member: CN=huge%05d,OU=P2HugeMembers,%s\n' "$i" "$LAB"; done
+    } | ldbmodify -H "$LDB" >/dev/null
+    ;;
+esac
 
 # ---------------------------------------------------------------- 5. 计算机（不同 OS 属性）
 if ! have "CN=P2-DISABLED,OU=Computers,$LAB"; then   # 哨兵：本段最后一个对象

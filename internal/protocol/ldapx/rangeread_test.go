@@ -19,6 +19,8 @@ type rangeConn struct {
 	failAt int
 	// brokenAfter>0：第 N 次续取起不再返回范围属性（模拟异常服务器，防死循环）。
 	brokenAfter int
+	// vanishAfter>0：第 N 次续取起条目已不存在（模拟续取途中被删除或移走）。
+	vanishAfter int
 }
 
 func (c *rangeConn) Search(_ context.Context, req SearchRequest) ([]Entry, error) {
@@ -38,6 +40,9 @@ func (c *rangeConn) Search(_ context.Context, req SearchRequest) ([]Entry, error
 	}
 	if c.brokenAfter > 0 && len(c.requests) > c.brokenAfter {
 		return []Entry{{DN: req.BaseDN, Attributes: map[string][]string{"cn": {"x"}}}}, nil
+	}
+	if c.vanishAfter > 0 && len(c.requests) > c.vanishAfter {
+		return nil, nil
 	}
 	hi := lo + c.step
 	name := fmt.Sprintf("member;range=%d-%d", lo, hi-1)
@@ -97,14 +102,24 @@ func TestReadEntryRangeManySegmentsAndCap(t *testing.T) {
 	}
 }
 
-func TestReadEntryRangeStopsWhenServerStopsSegmenting(t *testing.T) {
-	c := &rangeConn{vals: members(3000), step: 1000, brokenAfter: 1}
-	res, _, err := ReadEntry(context.Background(), c, "CN=g,DC=x", []string{"member"}, 0)
-	if err != nil {
-		t.Fatal(err)
+// 续取中途服务器不再分段、或条目已消失：剩下的值取不到，必须报 ErrRangeIncomplete，不能把只取到一部分的结果当成完整结果返回
+// （导出时那就是静默截断）。
+func TestReadEntryRangeIncompleteIsError(t *testing.T) {
+	cases := []struct {
+		name string
+		c    *rangeConn
+	}{
+		{"服务器不再返回范围属性", &rangeConn{vals: members(3000), step: 1000, brokenAfter: 1}},
+		{"续取时条目已消失", &rangeConn{vals: members(3000), step: 1000, vanishAfter: 1}},
 	}
-	if len(c.requests) != 2 || len(res.Entry.Attributes["member"]) != 1000 {
-		t.Fatalf("服务器不再返回范围属性时应停止而不是死循环: req=%d n=%d", len(c.requests), len(res.Entry.Attributes["member"]))
+	for _, tc := range cases {
+		res, _, err := ReadEntry(context.Background(), tc.c, "CN=g,DC=x", []string{"member"}, 0)
+		if !errors.Is(err, ErrRangeIncomplete) {
+			t.Fatalf("%s：应返回 ErrRangeIncomplete: %v", tc.name, err)
+		}
+		if len(res.Entry.Attributes) != 0 || len(tc.c.requests) != 2 {
+			t.Fatalf("%s：出错时不应返回部分结果（req=%d）: %+v", tc.name, len(tc.c.requests), res.Entry)
+		}
 	}
 }
 
@@ -130,6 +145,11 @@ func TestReadEntryRangeRoundsCapped(t *testing.T) {
 	_, _, err := ReadEntry(context.Background(), c, "CN=g,DC=x", []string{"member"}, 0)
 	if !errors.Is(err, ErrRangeRounds) {
 		t.Fatalf("续取次数超限应返回 ErrRangeRounds: %v", err)
+	}
+	// 错误必须带结构化错误码穿过 ldapx 返回给调用方，否则前端只会落到通用 internal 错误。
+	var coded interface{ ErrorCode() string }
+	if !errors.As(err, &coded) || coded.ErrorCode() != "ldap.range.too_many_rounds" {
+		t.Fatalf("续取超限错误应带错误码 ldap.range.too_many_rounds: %v", err)
 	}
 	// 首次 Search + maxRangeRounds 次续取。
 	if len(c.requests) != maxRangeRounds+1 {

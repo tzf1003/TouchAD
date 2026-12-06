@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -29,7 +30,7 @@ type ExportRequest struct {
 type ExportResult struct {
 	Entries int   `json:"entries"`
 	Bytes   int64 `json:"bytes"`
-	// ExcludedAttributes 是被排除的敏感属性名（去重、排序），文件头注释与界面都会说明。
+	// ExcludedAttributes 是被排除的敏感属性名（去重、排序）。文件头注释只说明「已排除」，不列名字；名字由界面与审计给出。
 	ExcludedAttributes []string `json:"excludedAttributes"`
 	Truncated          bool     `json:"truncated"`
 	Reason             string   `json:"reason,omitempty"`
@@ -196,8 +197,13 @@ func scopeName(sc Scope) Scope {
 	return sc
 }
 
-// exportable 整理一条要导出的记录：属性名带 `;range=` 的（AD 范围检索，值被分段）用 ReadEntry 取回合并后的完整值，
+// exportValuesUnlimited 让导出取回范围属性的全部值。导出要求完整结果，所以不按值数截断：
+// 续取超过轮数上限时 ReadEntry 返回 ldap.range.too_many_rounds，整次导出中止。
+const exportValuesUnlimited = math.MaxInt
+
+// exportable 整理一条要导出的记录：属性名带 `;range=` 的（AD 范围检索，值被分段）用 ReadEntry 续取全部值，
 // 以基础属性名写出；这样导出的文件不会出现 `member;range=0-1499` 这种导入时必然失败的属性名。
+// 续取失败、服务器不再分段或超出轮数上限都返回错误，由调用方中止导出：绝不把只取到一部分的值当成完整结果写出。
 func (s *Service) exportable(ctx context.Context, c ldapx.Conn, domainID string, e ldapx.Entry, attrs []string) (ldapx.Entry, error) {
 	ranged := false
 	for n := range e.Attributes {
@@ -209,20 +215,13 @@ func (s *Service) exportable(ctx context.Context, c ldapx.Conn, domainID string,
 	if !ranged {
 		return e, nil
 	}
-	r, ok, err := ldapx.ReadEntry(ctx, c, e.DN, attrs, MaxValuesPerAttr)
+	r, ok, err := ldapx.ReadEntry(ctx, c, e.DN, attrs, exportValuesUnlimited)
 	if err != nil {
 		return ldapx.Entry{}, err
 	}
 	if !ok {
-		return e, nil
+		// 列出之后、续取之前条目被删除或移走：不能原样写出带 range 名字的记录（导入必然失败），也不能悄悄跳过。
+		return ldapx.Entry{}, errs.New(CodeReadFailed, "导出过程中有条目被删除或移走，导出已中止").WithHint("请重新导出")
 	}
-	out := ldapx.Entry{DN: e.DN, Attributes: map[string][]string{}}
-	for n, vals := range r.Entry.Attributes {
-		base := n
-		if i := strings.Index(strings.ToLower(n), ";range="); i >= 0 {
-			base = n[:i]
-		}
-		out.Attributes[base] = append(out.Attributes[base], vals...)
-	}
-	return out, nil
+	return r.Entry, nil // ReadEntry 已把各段合并到基础属性名下
 }
