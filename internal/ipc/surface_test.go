@@ -26,7 +26,7 @@ func TestBoundServicesExportedSurface(t *testing.T) {
 		"SettingsService":   {NewSettingsService(m), []string{"Get", "List", "Set"}},
 		"RemoteService":     {NewRemoteService(m), []string{"Disconnect", "Sessions"}},
 		"DeviceConnService": {NewDeviceConnService(m), []string{"Delete", "Get", "Save"}},
-		"RemoteOpsService":  {NewRemoteOpsService(m), []string{"Exec", "OpenTerminal", "SystemInfo", "TerminalClose", "TerminalResize", "TerminalWrite"}},
+		"RemoteOpsService":  {NewRemoteOpsService(m), []string{"Exec", "OpenTerminal", "Processes", "Services", "SystemInfo", "TerminalClose", "TerminalResize", "TerminalWrite"}},
 	}
 	for name, c := range cases {
 		typ := reflect.TypeOf(c.svc)
@@ -115,6 +115,12 @@ func TestServicesNotReadyBeforeAttach(t *testing.T) {
 	}
 	if _, err := NewRemoteOpsService(m).SystemInfo(ctx, "a", "c"); !errors.Is(err, ErrNotReady) {
 		t.Errorf("RemoteOpsService.SystemInfo: %v", err)
+	}
+	if _, err := NewRemoteOpsService(m).Processes(ctx, "a", "c"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("RemoteOpsService.Processes: %v", err)
+	}
+	if _, err := NewRemoteOpsService(m).Services(ctx, "a", "c"); !errors.Is(err, ErrNotReady) {
+		t.Errorf("RemoteOpsService.Services: %v", err)
 	}
 	if err := NewRemoteOpsService(m).TerminalWrite("s", "x"); !errors.Is(err, ErrNotReady) {
 		t.Errorf("RemoteOpsService.TerminalWrite: %v", err)

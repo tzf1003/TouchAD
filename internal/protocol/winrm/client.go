@@ -15,9 +15,11 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	mwinrm "github.com/masterzen/winrm"
 	"github.com/tzf1003/touchad/internal/redact"
+	"github.com/tzf1003/touchad/internal/remote"
 	"github.com/tzf1003/touchad/internal/secret"
 )
 
@@ -189,35 +191,11 @@ func (c *Client) RunPowerShell(ctx context.Context, script string, stdout, stder
 	return c.Run(ctx, cmd, stdout, stderr)
 }
 
-// MaxJSONBytes：QueryJSON 接收的 stdout 上限（超出即中止，防止恶意/失控的远端把内存撑爆）。
-const MaxJSONBytes = 8 << 20
+// MaxJSONBytes：QueryJSON 接收的 stdout 上限（超出即中止，防止恶意/失控的远端把内存撑爆）；与服务层共用 remote.MaxJSONBytes。
+const MaxJSONBytes = remote.MaxJSONBytes
 
-// ErrOutputTooLarge：远端输出超过上限。
-var ErrOutputTooLarge = errors.New("winrm: remote output exceeds the size limit")
-
-// limitedBuffer 写满上限后丢弃后续数据，但仍报告写成功，并调用一次 onOver。
-// 不能返回错误：底层库经 io.Pipe 转交输出，读端（io.Copy）见到写错误就停止读取，轮询协程随后写管道会永久阻塞且不看 ctx，
-// 整个 Run 越过 ctx 截止时间仍不返回。正确做法是继续排空、同时取消命令（onOver 一般是派生 ctx 的 cancel，让底层发 Signal 终止远端进程）。
-type limitedBuffer struct {
-	buf    bytes.Buffer
-	max    int
-	over   bool
-	onOver func()
-}
-
-func (l *limitedBuffer) Write(p []byte) (int, error) {
-	if l.over {
-		return len(p), nil
-	}
-	if l.buf.Len()+len(p) > l.max {
-		l.over = true
-		if l.onOver != nil {
-			l.onOver()
-		}
-		return len(p), nil
-	}
-	return l.buf.Write(p)
-}
+// ErrOutputTooLarge：远端输出超过上限（与服务层共用哨兵，见 remote.ErrOutputTooLarge）。
+var ErrOutputTooLarge = remote.ErrOutputTooLarge
 
 // truncMarker 标在被截断的 stderr 末尾，让读到摘要的人知道后面还有内容（#89 复审 N10）。
 const truncMarker = "…[stderr 已截断]"
@@ -291,23 +269,29 @@ func (c *Client) QueryJSON(ctx context.Context, script string, out any) error {
 func (c *Client) queryJSON(ctx context.Context, script string, out any, maxBytes int) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	so := &limitedBuffer{max: maxBytes, onOver: cancel} // 超限：取消命令（底层发 Signal），数据继续排空丢弃
-	se := &truncBuffer{max: 64 << 10}                   // stderr 超限只截断（带标记），不终止命令
+	so := remote.NewLimitedWriter(maxBytes, cancel) // 超限：取消命令（底层发 Signal），数据继续排空丢弃
+	se := &truncBuffer{max: 64 << 10}               // stderr 超限只截断（带标记），不终止命令
 	code, err := c.RunPowerShell(ctx, script, so, se)
-	if so.over {
+	if so.Over() {
 		// 先于 err 判断：超限触发的取消会让 err 变成 context canceled；远端没能确认退出时一并带出（N9）。
 		if errors.Is(err, ErrCancelUnverified) {
-			return errors.Join(ErrOutputTooLarge, ErrCancelUnverified)
+			return c.execError(errors.Join(ErrOutputTooLarge, ErrCancelUnverified))
 		}
-		return ErrOutputTooLarge
+		return c.execError(ErrOutputTooLarge)
 	}
 	if err != nil {
-		return err
+		return c.execError(err)
 	}
 	if code != 0 {
-		return fmt.Errorf("winrm: powershell exit %d: %s", code, truncate(strings.TrimSpace(stripCLIXML(se.String())), 300))
+		return scriptExitError(code, se.String())
 	}
-	return decodeJSON(so.buf.Bytes(), out)
+	return decodeJSON(so.Bytes(), out)
+}
+
+// scriptExitError 把非零退出码与 stderr 摘要组成错误。先脱敏再截断：截断可能切断一个口令，先截后脱敏会漏掉前缀。
+func scriptExitError(code int, stderr string) error {
+	msg := redact.String(strings.TrimSpace(stripCLIXML(stderr)))
+	return fmt.Errorf("winrm: powershell exit %d: %s", code, truncate(msg, 300))
 }
 
 // QueryJSONArray 把脚本的输出收成数组再序列化（单元素/空/多元素都得到 JSON 数组），out 应是切片。depth 为 ConvertTo-Json 的 -Depth。
@@ -318,11 +302,16 @@ func (c *Client) QueryJSONArray(ctx context.Context, script string, depth int, o
 	return c.QueryJSON(ctx, "ConvertTo-Json -InputObject @(& {"+script+"\n}) -Compress -Depth "+strconv.Itoa(depth), out)
 }
 
+// truncate 截到不超过 n 字节且不切开 UTF-8 字符（中文错误信息按字节切会留下非法字节）。
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	end := n
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "…"
 }
 
 // writeKrb5Conf 把已由 kerb.KrbConf 生成并校验过的 krb5.conf 文本写到 0600 文件（底层库只接受文件路径）；不含任何口令。

@@ -13,10 +13,24 @@ import (
 var remoteOpsIPCMethods = map[string][]string{
 	"Exec":           {"ctx", "in", "out"},
 	"OpenTerminal":   {"ctx", "in", "out"},
+	"Processes":      {"ctx", "assetID", "credentialID"},
+	"Services":       {"ctx", "assetID", "credentialID"},
 	"SystemInfo":     {"ctx", "assetID", "credentialID"},
 	"TerminalClose":  {"sessionID"},
 	"TerminalResize": {"sessionID", "cols", "rows"},
 	"TerminalWrite":  {"sessionID", "data"},
+}
+
+// 进程与服务列表只读：DTO 不含可执行文件路径（PathName）字段（plan T7，只暴露到服务名与运行账号为止）。
+func TestProcessAndServiceDTOsHaveNoPathField(t *testing.T) {
+	for _, v := range []any{ProcessDTO{}, ServiceDTO{}} {
+		typ := reflect.TypeOf(v)
+		for i := 0; i < typ.NumField(); i++ {
+			if strings.Contains(strings.ToLower(typ.Field(i).Name), "path") {
+				t.Errorf("%s.%s 含路径字段，列表 DTO 不应暴露可执行文件路径", typ.Name(), typ.Field(i).Name)
+			}
+		}
+	}
 }
 
 func TestRemoteOpsIPCMethodsAreTabled(t *testing.T) {

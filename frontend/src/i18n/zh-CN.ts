@@ -443,6 +443,7 @@ export const zhCN = {
   "err.remote.terminal_limit": "同时打开的终端数已达上限，请先关闭一个",
   "err.remote.sysinfo_failed": "系统信息查询失败",
   "err.remote.sysinfo_invalid": "目标返回的系统信息无法解析",
+  "err.remote.output_too_large": "远端输出超过上限，已丢弃全部结果",
   "err.directory.query_bad_name": "查询名称不能为空，且不超过 100 个字符",
   "err.directory.query_filter_too_long": "过滤器过长（最多 4096 个字符）",
   "err.directory.query_base_too_long": "Base DN 过长（最多 1024 个字符）",

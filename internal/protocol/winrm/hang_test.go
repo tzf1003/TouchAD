@@ -13,26 +13,6 @@ import (
 	"github.com/masterzen/winrm/soap"
 )
 
-func TestLimitedBuffer(t *testing.T) {
-	overs := 0
-	l := &limitedBuffer{max: 8, onOver: func() { overs++ }}
-	if n, err := l.Write([]byte("12345")); err != nil || n != 5 {
-		t.Fatal(n, err)
-	}
-	// 超限：必须报告写成功（否则底层 io.Pipe 的读端会停读、轮询协程永久阻塞），数据丢弃，onOver 只调一次。
-	for i := 0; i < 3; i++ {
-		if n, err := l.Write([]byte("6789")); err != nil || n != 4 {
-			t.Fatalf("超限写入应报告成功: %d %v", n, err)
-		}
-	}
-	if !l.over || overs != 1 {
-		t.Fatalf("over=%v onOver 次数=%d", l.over, overs)
-	}
-	if l.buf.String() != "12345" {
-		t.Fatalf("超限的块不应被写入: %q", l.buf.String())
-	}
-}
-
 func TestNTLMSettingsRequire128Bit(t *testing.T) {
 	if got := ntlmSettings().NTLMKeyExchangeOptions.MinimumKeyBits; got != 128 {
 		t.Fatalf("NTLM 最低密钥强度 = %d，要求 128（零值会接受 40/56 位）", got)
@@ -60,6 +40,9 @@ type fakeTransport struct {
 	deleteErr    error         // 非空：Delete 失败
 	deletes      int           // 收到的 Delete 次数
 	requests     int           // 收到的请求总数
+	errChunk     []byte        // 非空：stderr 流，与 stdout 在同一次 Receive 里返回
+	single       bool          // 输出只返回一次，并在同一次 Receive 里以 Done 结束（一次性输出的查询脚本）
+	exitOK       bool          // 命令以 0 退出；默认 1，保持既有测试
 }
 
 func (f *fakeTransport) Transport(*mwinrm.Endpoint) error { return nil }
@@ -94,13 +77,23 @@ func (f *fakeTransport) respond(s string) (string, error) {
 		return "", nil
 	case strings.Contains(s, nsShell+"Receive"):
 		time.Sleep(time.Millisecond) // 不要空转吃满 CPU
-		state, extra := "Running", ""
-		if f.finished {
-			state, extra = "Done", "<rsp:ExitCode>1</rsp:ExitCode>"
-		}
 		out := ""
 		if len(f.chunk) > 0 {
 			out = `<rsp:Stream Name="stdout" CommandId="C1">` + base64.StdEncoding.EncodeToString(f.chunk) + `</rsp:Stream>`
+		}
+		if len(f.errChunk) > 0 {
+			out += `<rsp:Stream Name="stderr" CommandId="C1">` + base64.StdEncoding.EncodeToString(f.errChunk) + `</rsp:Stream>`
+		}
+		if f.single {
+			f.chunk, f.errChunk, f.finished = nil, nil, true
+		}
+		state, extra := "Running", ""
+		if f.finished {
+			code := "1"
+			if f.exitOK {
+				code = "0"
+			}
+			state, extra = "Done", "<rsp:ExitCode>"+code+"</rsp:ExitCode>"
 		}
 		return xmlHead + nsShell + "ReceiveResponse" + xmlMid + `<rsp:ReceiveResponse>` + out +
 			`<rsp:CommandState CommandId="C1" State="` + nsShell + `CommandState/` + state + `">` + extra + `</rsp:CommandState></rsp:ReceiveResponse>` + xmlTail, nil

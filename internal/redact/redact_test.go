@@ -173,3 +173,32 @@ func TestAttrBaseNormalizesOID(t *testing.T) {
 		t.Error("前导零与 OID. 前缀写法的 unicodePwd 应判为敏感")
 	}
 }
+
+// 空格分隔的长选项（#31 进程命令行）：值被遮蔽，选项名保留；相似但不是敏感选项的词不受影响。
+func TestSpaceSeparatedLongOptionValuesAreMasked(t *testing.T) {
+	for in, want := range map[string]string{
+		"svc.exe --password CANARY-31 --port 5985": "svc.exe --password *** --port 5985",
+		`tool --password "CANARY 31" x`:            "tool --password *** x",
+		"tool --passwd 'CANARY 31' x":              "tool --passwd *** x",
+		"tool --api-key CANARY-31":                 "tool --api-key ***",
+		"tool --db_password CANARY-31":             "tool --db_password ***",
+		"tool -Password CANARY-31":                 "tool -Password ***",
+		"tool --token CANARY-31 --x 1":             "tool --token *** --x 1",
+		"tool --password=CANARY-31":                "tool --password=***",
+		"tool --password CANARY-31 --token T-2":    "tool --password *** --token ***",
+	} {
+		if got := String(in); got != want {
+			t.Errorf("String(%q) = %q，想要 %q", in, got, want)
+		}
+	}
+	for _, in := range []string{
+		"tool --bypass x --passenger y",
+		"tool --password-file C:\\secrets\\p.txt",
+		"tool --tokenizer on",
+		"tool --pass-through",
+	} {
+		if got := String(in); got != in {
+			t.Errorf("String(%q) = %q，不应改写", in, got)
+		}
+	}
+}
