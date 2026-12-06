@@ -3,11 +3,14 @@
 package winrm
 
 // DIAG(#121)：临时诊断，定位后删除。逐条记录 WS-Man 请求与响应；复刻 masterzen Encryption.Post 的
-// 逐次尝试（PrepareRequest → PrepareEncryptedRequest，401 重新认证时重试一次）。对「Done 但 stdout/stderr 未 End」
-// 的 Receive，额外对同一 CommandId 追加最多 3 次 Receive 并记录，观察服务端状态是否变化。被测返回值不受影响。
+// 逐次尝试（PrepareRequest → PrepareEncryptedRequest，401 重新认证时重试一次）。dgManual 手工执行
+// Create/Command/Receive/Delete，以便控制 Receive 的时机，观察「Done 缺少 End 标记」是否随时间变化。
 
 import (
+	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"path"
 	"regexp"
 	"strings"
@@ -21,6 +24,9 @@ import (
 )
 
 const dgReauth = "NTLM re-authentication required"
+
+// dgPrematureN 统计「Done 但 stdout/stderr 缺少 End 标记」的 Receive 次数。
+var dgPrematureN atomic.Int64
 
 type dgTransport struct {
 	t     *testing.T
@@ -43,6 +49,9 @@ var (
 	dgEndErr   = regexp.MustCompile(`<(?:\w+:)?Stream Name="stderr"[^>]*End="true"`)
 	dgNSShort  = strings.NewReplacer("http://schemas.microsoft.com/wbem/wsman/1/windows/shell/", "shell:")
 )
+
+// dgWaits：首个 Done 缺少 End 标记后，对同一 CommandId 追加 Receive 前的等待（依次为相对上一次的间隔）。
+var dgWaits = []time.Duration{0, 250 * time.Millisecond, time.Second, 3 * time.Second}
 
 func dgFind(re *regexp.Regexp, s string) string {
 	if m := re.FindStringSubmatch(s); m != nil {
@@ -103,27 +112,6 @@ func (d *dgTransport) postLocked(client *mwinrm.Client, msg *soap.SoapMessage) (
 	return body, strings.Join(notes, " "), err
 }
 
-// followUp 对同一 CommandId 追加 Receive（不重新执行命令），只用于观察服务端状态。
-func (d *dgTransport) followUp(client *mwinrm.Client, n int64, req string) {
-	shell, cmd := dgFind(dgShellSel, req), dgFind(dgCmdAttr, req)
-	if shell == "-" || cmd == "-" {
-		return
-	}
-	for k := 1; k <= 3; k++ {
-		fm := mwinrm.NewGetOutputRequest(d.uri, shell, cmd, "stdout stderr", mwinrm.NewParameters("PT2S", "en-US", 153600))
-		st := time.Now()
-		fb, notes, err := d.postLocked(client, fm)
-		d.t.Logf("DGFOLLOW of #%03d k=%d dur=%s attempts={%s} err=%v", n, k, time.Since(st).Round(time.Millisecond), notes, err)
-		if err != nil {
-			return
-		}
-		d.t.Logf("DGFOLLOWFULL of #%03d k=%d %s", n, k, dgNSShort.Replace(fb))
-		if !dgPremature(fb) {
-			return
-		}
-	}
-}
-
 func (d *dgTransport) Post(client *mwinrm.Client, msg *soap.SoapMessage) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -152,9 +140,80 @@ func (d *dgTransport) Post(client *mwinrm.Client, msg *soap.SoapMessage) (string
 	if act == "Receive" {
 		d.t.Logf("DGFULL #%03d %s", n, dgNSShort.Replace(body))
 		if dgPremature(body) {
-			d.t.Logf("DGPREMATURE #%03d: Done 但 stdout/stderr 缺少 End 标记", n)
-			d.followUp(client, n, req)
+			dgPrematureN.Add(1)
+			d.t.Logf("DGPREMATURE #%03d", n)
 		}
 	}
 	return body, nil
+}
+
+// dgManual 手工执行 Create → Command → Receive（首个 Done 缺少 End 时按 dgWaits 追加 Receive）→ Delete，
+// 不经过 receiveLoop。prefix 为真时先在同一连接上执行一次 echo。各类结果计数后输出到日志（DGMAN）。
+func dgManual(ctx context.Context, t *testing.T, c *Client, label, cmd string, prefix bool, iters int) {
+	m := c.main
+	stats := map[string]int{}
+	for i := 0; i < iters; i++ {
+		if prefix {
+			var o, e bytes.Buffer
+			if _, err := c.Run(ctx, "echo hello-winrm & whoami", &o, &e); err != nil {
+				stats["echo_err"]++
+			}
+		}
+		shell, err := c.openShell(ctx, m)
+		if err != nil {
+			stats["open_err"]++
+			continue
+		}
+		cmdID, err := c.startCommand(ctx, m, shell, cmd)
+		if err != nil {
+			stats["command_err"]++
+			_ = c.deleteShell(shell)
+			continue
+		}
+		recv := func() (string, error) {
+			return m.post(context.Background(), mwinrm.NewGetOutputRequest(m.uri, shell, cmdID, "stdout stderr", mwinrm.NewParameters("PT2S", "en-US", 153600)))
+		}
+		if body, err := recv(); err != nil {
+			stats["recv_err"]++
+		} else if !dgPremature(body) {
+			fin, exit, _ := mwinrm.ParseSlurpOutputErrResponse(body, io.Discard, io.Discard)
+			stats[fmt.Sprintf("first_ok:fin=%t,exit=%d", fin, exit)]++
+		} else {
+			_, exit, _ := mwinrm.ParseSlurpOutputErrResponse(body, io.Discard, io.Discard)
+			stats[fmt.Sprintf("first_premature:exit=%d", exit)]++
+			recovered := false
+			for _, w := range dgWaits {
+				time.Sleep(w)
+				fb, err := recv()
+				if err != nil {
+					stats["follow_err"]++
+					break
+				}
+				if !dgPremature(fb) {
+					_, ex, _ := mwinrm.ParseSlurpOutputErrResponse(fb, io.Discard, io.Discard)
+					stats[fmt.Sprintf("recovered:wait=%s,exit=%d", w, ex)]++
+					recovered = true
+					break
+				}
+			}
+			if !recovered {
+				stats["persistent"]++
+			}
+		}
+		if err := c.deleteShell(shell); err != nil {
+			stats["delete_err"]++
+		}
+	}
+	t.Logf("DGMAN %s (cmd=%q prefix=%t iters=%d): %v", label, cmd, prefix, iters, stats)
+}
+
+// dgEvents 在出现过缺失 End 标记的 Done 之后，转储目标端 WinRM 与系统错误日志（DGEVT）。
+func dgEvents(ctx context.Context, t *testing.T, c *Client) {
+	script := `$ErrorActionPreference = 'SilentlyContinue'
+$since = (Get-Date).AddMinutes(-15)
+Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-WinRM/Operational'; StartTime=$since} -MaxEvents 60 | ForEach-Object { $m = ($_.Message -replace '\s+', ' '); '{0} {1} {2} {3}' -f $_.TimeCreated.ToString('HH:mm:ss.fff'), $_.Id, $_.LevelDisplayName, $m.Substring(0, [Math]::Min(240, $m.Length)) }
+Get-WinEvent -FilterHashtable @{LogName='System','Application'; Level=1,2,3; StartTime=$since} -MaxEvents 30 | ForEach-Object { $m = ($_.Message -replace '\s+', ' '); '{0} {1} {2} {3} {4}' -f $_.TimeCreated.ToString('HH:mm:ss.fff'), $_.LogName, $_.Id, $_.LevelDisplayName, $m.Substring(0, [Math]::Min(240, $m.Length)) }`
+	var o, e bytes.Buffer
+	code, err := c.RunPowerShell(ctx, script, &o, &e)
+	t.Logf("DGEVT code=%d err=%v stderr=%q\n%s", code, err, e.String(), o.String())
 }

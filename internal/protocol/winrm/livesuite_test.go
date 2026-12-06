@@ -49,18 +49,13 @@ func suiteBasic(t *testing.T, tg Target) {
 	t.Logf("whoami = %s", strings.TrimSpace(strings.TrimPrefix(so.String(), "hello-winrm")))
 
 	// DIAG(#121): 同一连接上反复 echo + exit 7，采集偶发失败的报文轨迹；修复定位后删除。
-	for i := 0; i < 10; i++ {
-		t.Logf("DIAG iteration %d", i)
-		so.Reset()
-		se.Reset()
-		if code, err := c.Run(ctx, "echo hello-winrm & whoami", &so, &se); err != nil || code != 0 {
-			t.Errorf("DIAG iter %d echo: code=%d err=%v", i, code, err)
-		}
-		so.Reset()
-		se.Reset()
-		if code, err := c.Run(ctx, "cmd /c exit 7", &so, &se); err != nil || code != 7 {
-			t.Errorf("DIAG iter %d exit7: code=%d err=%v", i, code, err)
-		}
+	dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer dcancel()
+	dgManual(dctx, t, c, "exit7-after-echo", "cmd /c exit 7", true, 8)
+	dgManual(dctx, t, c, "exit7-only", "cmd /c exit 7", false, 8)
+	dgManual(dctx, t, c, "exit0-only", "cmd /c exit 0", false, 6)
+	if dgPrematureN.Load() > 0 {
+		dgEvents(dctx, t, c)
 	}
 
 	// 退出码
