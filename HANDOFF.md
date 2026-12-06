@@ -10,6 +10,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 
 | 分支 | PR | 内容 | 状态 |
 |---|---|---|---|
+| `claude/fix-126-service-deps-confirm-device` | 草稿 PR（Closes #126） | PR #125 合并后审查：P1 停止或重启基础服务不再级联停止未确认的依赖服务（写脚本停止前重查运行中依赖，停止改用 `Win32_Service.StopService`，确认后才出现的依赖返回 `remote.service_dependents` 且不停止、不启动任何服务）；P2 进程与服务的原生确认框摘要与 Targets 加上设备名（`internal/service/remote` 的 `Mutate` 统一处理） | 草稿，待交叉评审；PowerShell 本机无法执行（无 pwsh），`winhost` 竞态测试只在 CI 中验证；未跑 winlab |
 | `claude/fix-121-winrm-exitcode` | 草稿 PR（Closes #121） | winrm 退出码：Done 状态缺少 stdout/stderr 结束标记，或 ExitCode 缺失/不是整数时返回 `winrm.exec.exit_missing`，不再当作 0（实测根因：首个 Receive 晚于命令退出，服务端返回 Done/0 且无输出流；不重试）；winhost 增加非零退出码多次核对 | 草稿；winhost 基础用例已按协调者决定改为带输出或 ping 的严格断言，并增加立即退出探针（只接受 7 或 exit_missing）；最终 head 的 CI 全绿后待交叉评审；合并后删除本行 |
 | `claude/phase2-directory-read` | #15 的 PR | `ldapx` 分页/范围检索/Filter 解析，`adattr` 属性解码，`internal/session` 连接池与状态机，`service/directory`（Guard 读检查、敏感属性屏蔽、`ReadSecret`、游标与截断），域服务 `Open`/`OnChange` | 草稿；评审修订已处理（证书固定接入连接池、敏感属性带选项/OID 写法、游标服务器端放弃、锁屏回收）；CI 通过后复审 |
 | `claude/phase2-ldap-explorer` | #16 的 PR（base = `claude/phase2-directory-read`） | `DirectoryService` IPC（Children/Search/Entry/ValidateFilter/RevealSecret/保存查询…）、`saved_queries` 迁移与 `service/directory.Queries`、LDAP 浏览器页面（懒加载目录树、分页结果、属性面板、保存查询、CSV/LDIF 导出） | 草稿；#15 合并后需改 base 为 `master` |
@@ -26,7 +27,6 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | `claude/fix-115-computers-p2` | #115 的草稿 PR（Closes #115） | PR #114 合入后的 5 项 P2 与 3 项收尾：分组筛选改为显式 `Filter.group`（精确成员，「未设置」与「未选分组」分开，列表、计数与批量范围同源）；手工设备编辑持久化标签与备注；计算机详情 Terminal 切换 Tab 时保活（`hidden` 而非卸载）；敏感属性各自 30 秒隐藏；`RemoteWorkspace` 按代次丢弃旧设备的在飞输出；范围批量混合放行与阻断的回滚用例 | 草稿，待 CI 与交叉评审；Windows/macOS 窗口与原生确认框未实机验证，交互由 Vitest 覆盖 |
 | `claude/issue-86-ldif-range-export` | #86 的草稿 PR（Closes #86） | `ldapx.ErrRangeRounds` 改为结构化错误码 `ldap.range.too_many_rounds`（前端有双语说明，不再落入 `internal`）；续取中途停止分段改报新码 `ldap.range.incomplete`（原来静默返回部分值）；LDIF 导出完整续取大组成员、不设值数上限，超轮次或分段异常则整次中止、不落盘；`ldif.export.sensitive` 文案与 README LDIF 说明修正（文件头注释不列属性名，README 补 64 MiB 上限与乐观并发细节） | 草稿，待 CI 与交叉评审；Samba 靶场新增 P2-HugeGroup（6000 成员）集成用例；范围续取本身只由 fake 覆盖（Samba 不分段），真实 DC 见 #82 |
 | `claude/issue-75-nested-priv-group` | #75 的草稿 PR（Closes #75） | 组成员变更的间接特权判定：`write_membership.go` 用 `LDAP_MATCHING_RULE_IN_CHAIN` 一次子树检索判定目标组是否经嵌套组隶属于特权组或 `adminCount=1` 组；`memberOf` 增删与整体替换同样判定；查询失败、超时、结果不完整一律高风险（fail-closed）；LDIF 预览与执行共用同一判定入口，预览每组只查一次；Samba 集成用例覆盖两层嵌套 Domain Admins | 草稿，待交叉评审；未跑 winlab |
-| `claude/p4-1-pr2-writes` | 本 PR 的草稿（Refs #31；PR-3 前端合并后关闭 #31） | Issue #31 PR-2 后端写操作：`remote.process_kill`、`remote.service_control`（含 `start`，同为高风险确认）、`remote.service_start_type` 三个动作；只读门禁前移到远程预检之前（只读时零远程连接）；同设备写互斥 fail-fast（`remote.target_busy`，查询不占用）；预检后先释放会话租约再弹原生确认框；写脚本参数只作 Base64 JSON 数据；`KillProcess`/`ControlService`/`SetServiceStartType` IPC；`//go:build winhost` 真实靶机测试（进程、受保护拒绝、测试专用服务启停与依赖） | 草稿，待交叉评审；CI 与 `winhost` 结果待贴入 PR；未跑 winlab；PowerShell 本机无法执行，只在 CI 的 `winhost` 任务中验证；前端（PR-3）未做 |
 
 ## Phase 1 遗留（未完成）
 

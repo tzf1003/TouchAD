@@ -119,7 +119,7 @@ if ($t.Count -ne 1 -or ([string]$r.Name -ine [string]$p.name) -or ($started -cne
 }
 $o | ConvertTo-Json -Compress`
 
-// servicePrecheckScript 只读取服务的名称、显示名、状态、启动类型与运行中的依赖服务。
+// servicePrecheckScript 只读取服务的名称、显示名、状态、启动类型与依赖服务中未处于 Stopped 的那些（与写脚本的判定一致）。
 // Get-Service 与 Where-Object 都用精确名称匹配（服务名已在 Go 侧校验，不含通配符）。
 const servicePrecheckScript = `$ErrorActionPreference = 'Stop'
 $WarningPreference = 'SilentlyContinue'
@@ -130,55 +130,40 @@ if ($svc.Count -ne 1 -or $cim.Count -ne 1) {
   [pscustomobject]@{ found = $false; name = $null; displayName = $null; state = $null; startMode = $null; dependents = @() }
 } else {
   $s = $svc[0]
-  $deps = @($s.DependentServices | Where-Object { $_.Status -eq 'Running' } | ForEach-Object { [string]$_.Name })
+  $deps = @($s.DependentServices | Where-Object { $_.Status -ne 'Stopped' } | ForEach-Object { [string]$_.Name })
   [pscustomobject]@{ found = $true; name = [string]$s.ServiceName; displayName = [string]$s.DisplayName; state = [string]$s.Status; startMode = [string]$cim[0].StartMode; dependents = $deps }
 }`
 
 // serviceControlScript 启动、停止或重启服务；每次状态迁移最多等 30 秒。重启 = 先停再启（中间失败则不再启动）。
-// 拒绝访问的判定沿 InnerException 链查找 UnauthorizedAccessException 或 NativeErrorCode 5。
+// 停止与重启不级联：ServiceController.Stop() 会先停止所有依赖服务，那些服务没有经过确认，所以不用它。
+// 停止前重查运行中的依赖（预检之后依赖可能已经启动）：有则返回 dependentsRunning，既不停止也不启动任何服务。
+// 停止本身用 Win32_Service.StopService：SCM 在自己的锁下再检查依赖，仍有运行中的依赖时返回 3 且不停止任何服务。
+// 脚本与服务名一起进入编码后的命令行，上限约 8000 字符（见 winrm.EncodePowerShell），因此脚本不写注释、不回传依赖服务名；write_budget_test.go 校验长度。
 const serviceControlScript = `$ErrorActionPreference = 'Stop'
-$WarningPreference = 'SilentlyContinue'
-$InformationPreference = 'SilentlyContinue'
-function Test-Denied($e) {
-  while ($null -ne $e) {
-    if ($e -is [System.UnauthorizedAccessException]) { return $true }
-    if ($e -is [System.ComponentModel.Win32Exception] -and $e.NativeErrorCode -eq 5) { return $true }
-    $e = $e.InnerException
-  }
-  return $false
-}
-$o = [pscustomobject]@{ result = 'failed'; state = $null }
-$svc = @(Get-Service -Name ([string]$p.name) -ErrorAction SilentlyContinue)
-if ($svc.Count -ne 1) {
-  $o = [pscustomobject]@{ result = 'notFound'; state = $null }
-} else {
-  $s = $svc[0]
-  $timeout = [TimeSpan]::FromSeconds(30)
+$WarningPreference = $InformationPreference = 'SilentlyContinue'
+function Test-Denied($e) { while ($e) { if ($e -is [System.UnauthorizedAccessException] -or $e.NativeErrorCode -eq 5) { return $true }; $e = $e.InnerException }; $false }
+$R = [System.ServiceProcess.ServiceControllerStatus]
+$o = @{ result = 'failed' }
+$s = Get-Service -Name ([string]$p.name) -ErrorAction SilentlyContinue
+if (-not $s) { $o.result = 'notFound' } else {
+  $t = New-TimeSpan -Seconds 30
   try {
+    $o.result = 'ok'
     if ($p.action -eq 'start') {
-      if ($s.Status -ne 'Running') {
-        $s.Start()
-        $s.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, $timeout)
-      }
+      if ($s.Status -ne $R::Running) { $s.Start(); $s.WaitForStatus($R::Running, $t) }
     } else {
-      if ($s.Status -ne 'Stopped') {
-        $s.Stop()
-        $s.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, $timeout)
+      if (@($s.DependentServices | Where-Object { $_.Status -ne 'Stopped' }).Count -gt 0) { $o.result = 'dependentsRunning' } elseif ($s.Status -ne $R::Stopped) {
+        $c = @(Get-CimInstance Win32_Service | Where-Object { $_.Name -eq $s.ServiceName })
+        $v = (Invoke-CimMethod -InputObject $c[0] -MethodName StopService).ReturnValue
+        $o.result = switch ($v) {0 {'ok'} 6 {'ok'} 3 {'dependentsRunning'} 2 {'denied'} default {'failed'}}
       }
-      if ($p.action -eq 'restart') {
-        $s.Start()
-        $s.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Running, $timeout)
-      }
+      if ($o.result -eq 'ok') { $s.WaitForStatus($R::Stopped, $t); if ($p.action -eq 'restart') { $s.Start(); $s.WaitForStatus($R::Running, $t) } }
     }
-    $s.Refresh()
-    $o = [pscustomobject]@{ result = 'ok'; state = [string]$s.Status }
+    $s.Refresh(); $o.state = [string]$s.Status
   } catch [System.ServiceProcess.TimeoutException] {
-    $s.Refresh()
-    $o = [pscustomobject]@{ result = 'timeout'; state = [string]$s.Status }
+    $s.Refresh(); $o.result = 'timeout'; $o.state = [string]$s.Status
   } catch {
-    $code = 'failed'
-    if (Test-Denied $_.Exception) { $code = 'denied' }
-    $o = [pscustomobject]@{ result = $code; state = $null }
+    $o.result = if (Test-Denied $_.Exception) { 'denied' } else { 'failed' }
   }
 }
 $o | ConvertTo-Json -Compress`
@@ -536,6 +521,7 @@ func planStartType(prefix string, in ServiceStartTypeInput, raw json.RawMessage)
 }
 
 // interpretService 解释服务启停的写脚本结果。超时指状态迁移在 30 秒内未达到目标（服务可能仍在过渡状态）。
+// dependentsRunning 指脚本在停止前发现运行中的依赖服务（它们可能是确认后才启动的）：脚本没有停止或启动任何服务。
 func interpretService(out json.RawMessage) (map[string]any, error) {
 	var r struct {
 		Result string  `json:"result"`
@@ -550,6 +536,8 @@ func interpretService(out json.RawMessage) (map[string]any, error) {
 		return detail, nil
 	case "notFound":
 		return detail, errs.New(CodeServiceNotFound, "服务在确认后已不存在")
+	case "dependentsRunning":
+		return detail, errs.New(CodeServiceDependents, "确认后出现了运行中的依赖服务；没有停止或启动任何服务").WithHint("重新载入服务列表查看依赖关系后再操作")
 	case "timeout":
 		return detail, errs.New(CodeServiceTimeout, "服务状态在 30 秒内没有达到目标状态，请重新载入服务列表核对")
 	case "denied":
