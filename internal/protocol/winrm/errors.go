@@ -106,11 +106,12 @@ func Classify(err error, t Target) *diag.Error {
 	has := func(s string) bool { return strings.Contains(text, s) }
 
 	switch {
-	case errors.Is(err, ErrOutputTooLarge):
-		return diag.New(diag.StageShell, CodeOutputTooBig, "远端输出超过上限，已终止命令", "缩小查询范围或分页", false, err)
+	// 未确认退出优先于超限：超限触发的取消若没能确认远端已退出，远端进程可能仍在运行，这比「输出超限」更需要操作员处理。
 	case errors.Is(err, ErrCancelUnverified):
 		return diag.New(diag.StageShell, CodeUnverified, "已请求终止远端命令，但没能确认远端进程已退出",
 			"到目标主机上核对进程是否仍在运行；本连接已放弃", false, err)
+	case errors.Is(err, ErrOutputTooLarge):
+		return diag.New(diag.StageShell, CodeOutputTooBig, "远端输出超过上限，已终止命令", "缩小查询范围或分页", false, err)
 	case errors.Is(err, context.Canceled):
 		return diag.New(diag.StageShell, CodeCancelled, "操作已取消", "", false, err)
 	}

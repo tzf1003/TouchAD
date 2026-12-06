@@ -566,7 +566,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
   |---|---|---|---|
   | `read` | `list_domains`、`get_domain_info`、`search_ldap`、`list_domain_users`、`list_domain_computers`、`list_domain_groups`、`get_host_info`、`list_tasks`、`get_task_result` | 只读本地数据库与 LDAP；`get_host_info` 只返回台账里已有的数据，不连接设备 | `domain.read`、`directory.read`、`asset.read`、`task.read` |
   | `probe` | `check_management_status` | 对授权清单内的设备做端口与协议握手探测；不认证、不执行 | `asset.probe` |
-  | `remote-read` | `list_host_services`、`list_host_processes`、`get_event_logs` | 用已保存的凭据经 WinRM/SSH 登录设备，运行**服务端内置的固定查询**。它们在协议层面是远程执行，不是「只读」 | `remote.read` |
+  | `remote-read` | `list_host_services`、`list_host_processes`、`get_event_logs` | 用已保存的凭据经 WinRM/SSH 登录设备，运行**服务端内置的固定查询**。它们在协议层面是远程执行，不是「只读」 | `remote.query` |
   | `propose` | `propose_management_task` | 只写入待审批提案 | `task.propose` |
 
 - `remote-read` 的约束：查询脚本是随程序发布的常量；工具参数只有带类型与范围校验的数据（主机 ID、日志名、时间范围、事件 ID、条数上限），作为参数传给脚本，绝不拼接进脚本文本，也不接受任何脚本、命令或过滤表达式。仅限授权清单内的设备；每个令牌要单独开启「允许远程只读」（默认关闭）；有并发与频率上限；返回前按 `redact` 规则处理（例如进程命令行里的口令）。
@@ -632,7 +632,8 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 
 - 本机实验环境使用微软官方免费评估版 ISO（Windows Server 180 天、Windows 11 Enterprise 90 天），由使用者自行获取；ISO、磁盘镜像、产品密钥不入库，到期用脚本重建。
 - 虚拟机只接入仅宿主可达的隔离网络；测试账号口令是公开的测试口令，只用于该环境。
-- 必须放 `winlab` 的用例（#23 清单，`docs/spikes/winrm-psrp.md` §7）：Kerberos/Negotiate WinRM 与 `CbtHardeningLevel=Strict`、域账号/组授权差异、GPO 对 WinRM/PowerShell 的影响、DC 专属接口、需重启或破坏性的用例、SMB 的 Kerberos 认证。
+- 必须放 `winlab` 的用例（#23 清单，`docs/spikes/winrm-psrp.md` §7）：Kerberos/Negotiate WinRM 与 `CbtHardeningLevel=Strict`、域账号/组授权差异、GPO 对 WinRM/PowerShell 的影响、DC 专属接口、域服务与域控服务的启停、重启机器、SMB 的 Kerberos 认证。
+- 测试专用服务（测试中自建、用完即删的服务）的启停、重启、启动类型修改，以及结束测试自建的进程，不依赖域，放 `winhost`（#31 的取舍）。
 - 用例归属原则：能在 CI Windows 本机验证的一律放 `winhost`（每个 PR 自动跑）；只有依赖域的用例才放 `winlab`，并在 PR 中贴出运行输出。`winlab` 用例没有运行就合并的，必须在 PR 里明说。
 
 ## 12. 构建、打包与发布

@@ -12,6 +12,7 @@ import (
 // winRMExecer 是 WinRM 命令执行的底层（remote.Service 满足它）。
 type winRMExecer interface {
 	Exec(ctx context.Context, actor access.Actor, req remotesvc.ExecRequest, stdout, stderr io.Writer) (remotesvc.ExecResult, error)
+	QueryArray(ctx context.Context, actor access.Actor, req remotesvc.ExecRequest, depth int, out any) error
 }
 
 // winRMExec 把 WinRM 命令执行接到 remoteops。PowerShell 的错误记录以 CLIXML 写到 stderr，这里先过滤成纯文本（winrm.StderrFilter）。
@@ -26,4 +27,9 @@ func (w winRMExec) Exec(ctx context.Context, actor access.Actor, req remotesvc.E
 		err = ferr
 	}
 	return res, err
+}
+
+// QueryArray 直接转交：结构化查询的 stderr 在协议层已解析（CLIXML 过滤）并脱敏，不经过这个过滤器。
+func (w winRMExec) QueryArray(ctx context.Context, actor access.Actor, req remotesvc.ExecRequest, depth int, out any) error {
+	return w.next.QueryArray(ctx, actor, req, depth, out)
 }

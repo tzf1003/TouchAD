@@ -76,7 +76,8 @@ type fakeDialer struct {
 	err    error
 	sess   []*fakeSession
 	setup  func(*fakeSession)
-	during func() // 地址判定之后、返回会话之前执行：模拟拨号期间授权被撤销
+	wrap   func(*fakeSession) remote.Session // 可选：把替身包成别的会话类型（如实现 remote.JSONQuerier 的 WinRM 会话）
+	during func()                            // 地址判定之后、返回会话之前执行：模拟拨号期间授权被撤销
 }
 
 func (d *fakeDialer) Dial(ctx context.Context, spec DialSpec, route Route, report diag.Reporter) (remote.Session, error) {
@@ -105,6 +106,9 @@ func (d *fakeDialer) Dial(ctx context.Context, spec DialSpec, route Route, repor
 		d.setup(s)
 	}
 	d.sess = append(d.sess, s)
+	if d.wrap != nil {
+		return d.wrap(s), nil
+	}
 	return s, nil
 }
 

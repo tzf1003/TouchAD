@@ -132,8 +132,11 @@ var (
 	pemBlock   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|ENCRYPTED PRIVATE KEY|PGP PRIVATE KEY BLOCK)[A-Z0-9 ]*-----.*?(?:-----END [A-Z0-9 ]*-----|$)`)
 	authHeader = regexp.MustCompile(`(?i)\b(Bearer|Basic|Negotiate|NTLM|Kerberos)\s+[A-Za-z0-9+/=._~-]{8,}`)
 	// 键值对："password=xxx"、`password: "xxx"`、`"password":"xxx"`；值到空白/逗号/分号/引号为止。
-	kvPair  = regexp.MustCompile(`(?i)((?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|authorization|bindpw|unicodepwd|userpassword)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}\]]+)`)
-	urlUser = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@]*):([^\s/@]+)@`)
+	kvPair = regexp.MustCompile(`(?i)((?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|authorization|bindpw|unicodepwd|userpassword)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&"'}\]]+)`)
+	// 空格分隔的敏感选项："--password xxx"、"-Password xxx"、"--db_password xxx"、"--api-key xxx"；值是下一个词（或引号内的一段）。
+	// 只匹配选项名整词结尾（"--passenger"、"--password-file"、"--bypass" 不命中）。未闭合的引号一直遮蔽到结尾，宁可多遮。
+	spaceOpt = regexp.MustCompile(`(?i)((?:^|\s)--?(?:[a-z0-9]+[-_])*(?:password|passwd|pwd|pass|passphrase|secret|token|api[-_]?key|bindpw|authorization)\s+)("[^"]*"?|'[^']*'?|[^\s"']+)`)
+	urlUser  = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@]*):([^\s/@]+)@`)
 	// GSS-API/SPNEGO/Kerberos 令牌（base64 的 ASN.1，以 YII/oYI/YIIB 起头且很长）。
 	gssToken = regexp.MustCompile(`\b(?:YII|oYI|YIG|MIIB)[A-Za-z0-9+/]{60,}={0,2}`)
 )
@@ -147,6 +150,7 @@ func String(s string) string {
 	s = authHeader.ReplaceAllString(s, "$1 "+Mask)
 	s = urlUser.ReplaceAllString(s, "$1:"+Mask+"@")
 	s = kvPair.ReplaceAllString(s, "${1}"+Mask)
+	s = spaceOpt.ReplaceAllString(s, "${1}"+Mask)
 	s = gssToken.ReplaceAllString(s, Mask)
 	return s
 }

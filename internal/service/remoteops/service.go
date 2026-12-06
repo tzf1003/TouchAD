@@ -66,6 +66,7 @@ $cpus = @(Get-CimInstance -ClassName Win32_Processor)
 // PowerShell 的 CLIXML 错误记录由装配层过滤（app.winRMExec），service 不直接依赖 protocol/winrm（archtest）。
 type WinRM interface {
 	Exec(ctx context.Context, actor access.Actor, req rsvc.ExecRequest, stdout, stderr io.Writer) (rsvc.ExecResult, error)
+	QueryArray(ctx context.Context, actor access.Actor, req rsvc.ExecRequest, depth int, out any) error
 }
 
 // SSH 是 SSH 设备的会话后端（sshconn.Service 满足它）。
@@ -167,13 +168,22 @@ func (s *Service) SystemInfo(ctx context.Context, actor access.Actor, assetID, c
 	if remote.Protocol(dev.Protocol) != remote.ProtocolWinRM {
 		return Info{}, s.refuse(ctx, actor, access.ActRemoteQuery, assetID, errs.New(rsvc.CodeUnsupported, "只有 WinRM 设备提供系统信息查询"))
 	}
-	var stdout bytes.Buffer
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// 输出超过上限即取消命令并整体丢弃：系统信息只是一个 JSON 对象，超限说明远端输出异常，不能用截断的前缀去解析。
+	stdout := remote.NewLimitedWriter(remote.MaxJSONBytes, cancel)
 	res, err := s.win.Exec(ctx, actor, rsvc.ExecRequest{
 		AssetID: assetID, CredentialID: credentialID,
 		Spec:     remote.Command{Line: sysInfoScript, PowerShell: true},
 		ReadOnly: true, Timeout: sysInfoTimeout,
 		Intent: "查询系统信息", IntentEN: "Query system information",
-	}, &stdout, io.Discard)
+	}, stdout, io.Discard)
+	if stdout.Over() {
+		if errors.Is(err, remote.ErrCancelUnverified) {
+			return Info{}, err
+		}
+		return Info{}, errs.New(rsvc.CodeOutputTooLarge, "远端输出超过上限，已丢弃全部结果").WithHint("系统信息输出异常，请检查远端环境")
+	}
 	if err != nil {
 		return Info{}, err
 	}

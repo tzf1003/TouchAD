@@ -69,7 +69,45 @@ type DeviceSystemInfoDTO struct {
 	CPUCores       int    `json:"cpuCores"`
 }
 
-// RemoteOpsService 暴露交互终端、命令执行与系统信息（#29）。
+// ProcessDTO 是进程列表的一行。User、StartedAt、CommandLine 为 null 表示权限不足或属性不可读，不是错误。
+// CommandLine 已脱敏并截断，原文不出现在结果里；Protected 为 true 时界面禁止结束该进程。
+type ProcessDTO struct {
+	PID                  int     `json:"pid"`
+	Name                 string  `json:"name"`
+	User                 *string `json:"user"`
+	CPUSeconds           float64 `json:"cpuSeconds"`
+	WorkingSetBytes      int64   `json:"workingSetBytes"`
+	StartedAt            *string `json:"startedAt"`
+	CommandLine          *string `json:"commandLine"`
+	CommandLineAvailable bool    `json:"commandLineAvailable"`
+	Protected            bool    `json:"protected"`
+}
+
+// ProcessListDTO 是一次进程查询的结果；CollectedAt 为 UTC 的 RFC3339 时间。
+type ProcessListDTO struct {
+	CollectedAt string       `json:"collectedAt"`
+	Items       []ProcessDTO `json:"items"`
+}
+
+// ServiceDTO 是服务列表的一行。StartType 为 automatic、manual、disabled，其它取值（Boot、System 等）原样只读展示；
+// RunAs 为 null 表示查不到。Protected 为 true 时界面禁止停止与改启动类型。
+type ServiceDTO struct {
+	Name             string  `json:"name"`
+	DisplayName      string  `json:"displayName"`
+	State            string  `json:"state"`
+	StartType        string  `json:"startType"`
+	DelayedAutoStart bool    `json:"delayedAutoStart"`
+	RunAs            *string `json:"runAs"`
+	Protected        bool    `json:"protected"`
+}
+
+// ServiceListDTO 是一次服务查询的结果；CollectedAt 为 UTC 的 RFC3339 时间。
+type ServiceListDTO struct {
+	CollectedAt string       `json:"collectedAt"`
+	Items       []ServiceDTO `json:"items"`
+}
+
+// RemoteOpsService 暴露交互终端、命令执行、系统信息与进程/服务只读列表（#29、#31）。
 //
 // 入参只有资产 ID 与凭据 ID，没有地址、realm、KDC 或确认凭证：页面无法指定拨号目标，高风险确认由 Go 侧 access.Confirmer 完成（AGENTS.md）。
 // 每个调用都进 remoteops 门面：授权范围与配置预检、协议分流、Guard 风险确认与审计都在 Go 侧。
@@ -189,6 +227,44 @@ func (s *RemoteOpsService) SystemInfo(ctx context.Context, assetID, credentialID
 	return DeviceSystemInfoDTO{ComputerName: info.ComputerName, OSCaption: info.OSCaption, OSVersion: info.OSVersion, OSBuild: info.OSBuild,
 		ServicePack: info.ServicePack, UpdateRevision: info.UpdateRevision, LastBoot: info.LastBoot, Manufacturer: info.Manufacturer,
 		Model: info.Model, MemoryBytes: info.MemoryBytes, CPUName: info.CPUName, CPUCores: info.CPUCores}, nil
+}
+
+// Processes 返回 WinRM 设备的进程列表（只读查询，低风险，每次都写审计）。SSH 设备返回 remote.unsupported_protocol。
+// 结果整体上限 8 MiB；超限返回 remote.output_too_large，不返回部分列表。
+func (s *RemoteOpsService) Processes(ctx context.Context, assetID, credentialID string) (ProcessListDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return ProcessListDTO{}, err
+	}
+	list, err := svc.Processes(ctx, a, assetID, credentialID)
+	if err != nil {
+		return ProcessListDTO{}, s.m.Err(err)
+	}
+	out := ProcessListDTO{CollectedAt: list.CollectedAt, Items: make([]ProcessDTO, 0, len(list.Items))}
+	for _, p := range list.Items {
+		out.Items = append(out.Items, ProcessDTO{PID: p.PID, Name: p.Name, User: p.User, CPUSeconds: p.CPUSeconds,
+			WorkingSetBytes: p.WorkingSetBytes, StartedAt: p.StartedAt, CommandLine: p.CommandLine,
+			CommandLineAvailable: p.CommandLineAvailable, Protected: p.Protected})
+	}
+	return out, nil
+}
+
+// Services 返回 WinRM 设备的服务列表（只读查询，低风险，每次都写审计）。不含服务的可执行文件路径。SSH 设备返回 remote.unsupported_protocol。
+func (s *RemoteOpsService) Services(ctx context.Context, assetID, credentialID string) (ServiceListDTO, error) {
+	svc, a, err := s.ready()
+	if err != nil {
+		return ServiceListDTO{}, err
+	}
+	list, err := svc.Services(ctx, a, assetID, credentialID)
+	if err != nil {
+		return ServiceListDTO{}, s.m.Err(err)
+	}
+	out := ServiceListDTO{CollectedAt: list.CollectedAt, Items: make([]ServiceDTO, 0, len(list.Items))}
+	for _, v := range list.Items {
+		out.Items = append(out.Items, ServiceDTO{Name: v.Name, DisplayName: v.DisplayName, State: v.State,
+			StartType: v.StartType, DelayedAutoStart: v.DelayedAutoStart, RunAs: v.RunAs, Protected: v.Protected})
+	}
+	return out, nil
 }
 
 // chunkWriter 把写入的字节按 base64 经 send 送出；stream 原样传给 send（终端为空串）。

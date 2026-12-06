@@ -24,6 +24,7 @@ const (
 	CodeUnsupported        = "remote.unsupported_protocol"
 	CodeInvalidRequest     = "remote.invalid_request"
 	CodeCredentialRequired = "remote.credential_required"
+	CodeOutputTooLarge     = "remote.output_too_large"
 )
 
 // Device 是被管设备的连接参数（协议与认证方式）。ID 即资产 ID。地址、域与 KDC 不在这里：

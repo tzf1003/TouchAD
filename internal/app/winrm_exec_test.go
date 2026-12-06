@@ -23,6 +23,11 @@ func (f *fakeWinExecer) Exec(_ context.Context, _ access.Actor, req remotesvc.Ex
 	return remotesvc.ExecResult{ExitCode: 3}, nil
 }
 
+// QueryArray 不参与这里的 CLIXML 过滤测试，只需满足接口。
+func (f *fakeWinExecer) QueryArray(context.Context, access.Actor, remotesvc.ExecRequest, int, any) error {
+	return nil
+}
+
 // PowerShell 错误记录在 stderr 上是 CLIXML：调用方只看到纯文本；退出码与 PowerShell 模式请求原样保留。
 func TestWinRMExecFiltersStderrCLIXMLToPlainText(t *testing.T) {
 	f := &fakeWinExecer{stderr: "#< CLIXML\r\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\">" +

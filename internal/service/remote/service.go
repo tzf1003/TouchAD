@@ -456,6 +456,37 @@ func (s *Service) Exec(ctx context.Context, actor access.Actor, req ExecRequest,
 	if strings.TrimSpace(req.Spec.Line) == "" {
 		return ExecResult{}, errs.New(CodeInvalidRequest, "命令不能为空")
 	}
+	var res ExecResult
+	err := s.run(ctx, actor, req, func(runCtx context.Context, conn remote.Session) (map[string]any, error) {
+		so, se := &countWriter{w: stdout}, &countWriter{w: stderr}
+		started := time.Now()
+		er, err := conn.Exec(runCtx, req.Spec, remote.Streams{Stdout: so, Stderr: se})
+		res = ExecResult{ExitCode: er.ExitCode, Duration: time.Since(started), StdoutBytes: so.n.Load(), StderrBytes: se.n.Load()}
+		return map[string]any{"exit_code": res.ExitCode, "duration_ms": res.Duration.Milliseconds(),
+			"stdout_bytes": res.StdoutBytes, "stderr_bytes": res.StderrBytes}, err
+	})
+	return res, err
+}
+
+// QueryArray 在资产上执行固定的只读查询脚本（req.Spec.Line 必须是 Go 常量脚本，不能拼接外部输入），把输出按数组解码进 out：
+// 0 个、1 个或多个元素都是数组。depth 为 ConvertTo-Json 的深度。动作是 remote.query（低风险，无原生确认，每次都写审计）；
+// 输出超过上限时整体失败，out 不会收到部分数据。会话不支持结构化查询（SSH）时返回 remote.unsupported_protocol。
+func (s *Service) QueryArray(ctx context.Context, actor access.Actor, req ExecRequest, depth int, out any) error {
+	req.ReadOnly = true
+	return s.run(ctx, actor, req, func(runCtx context.Context, conn remote.Session) (map[string]any, error) {
+		q, ok := conn.(remote.JSONQuerier)
+		if !ok {
+			return nil, errs.New(CodeUnsupported, "该协议不支持结构化查询")
+		}
+		started := time.Now()
+		err := q.QueryJSONArray(runCtx, req.Spec.Line, depth, out)
+		return map[string]any{"duration_ms": time.Since(started).Milliseconds()}, err
+	})
+}
+
+// run 是 Exec 与结构化查询共用的流程：范围预检 → 设备与凭据 → Guard（判定审计）→ 取会话并钉住 → call → 释放 → 结果审计（outcome）。
+// call 返回的细节并入结果审计；命令失败且会话已不可用时，会话从池里摘掉，下次重建。
+func (s *Service) run(ctx context.Context, actor access.Actor, req ExecRequest, call func(context.Context, remote.Session) (map[string]any, error)) error {
 	timeout := req.Timeout
 	if timeout <= 0 {
 		timeout = defaultExecTimeout
@@ -465,55 +496,60 @@ func (s *Service) Exec(ctx context.Context, actor access.Actor, req ExecRequest,
 	}
 	action := execAction(req.ReadOnly)
 	if err := s.scopePrecheck(ctx, actor, action, req.AssetID); err != nil {
-		return ExecResult{}, err
+		return err
 	}
 	d, err := s.device(ctx, req.AssetID)
 	if err != nil {
-		return ExecResult{}, s.refuse(ctx, actor, action, req.AssetID, err)
+		return s.refuse(ctx, actor, action, req.AssetID, err)
 	}
 	if req.CredentialID, err = withCredential(d, req.CredentialID); err != nil {
-		return ExecResult{}, s.refuse(ctx, actor, action, d.ID, err)
+		return s.refuse(ctx, actor, action, d.ID, err)
 	}
 	rr := execRequest(actor, d, req, timeout)
 	gr, err := s.guard.Check(ctx, rr)
 	if err != nil {
-		return ExecResult{}, err
+		return err
 	}
 	info, err := s.credentialInfo(ctx, req.CredentialID)
 	if err != nil {
-		return ExecResult{}, withAuditGap(err, gr.Done(context.WithoutCancel(ctx), err, map[string]any{"ok": false, "stage": "connect"}), rr.Action)
+		return withAuditGap(err, gr.Done(context.WithoutCancel(ctx), err, map[string]any{"ok": false, "stage": "connect"}), rr.Action)
 	}
 	lo, release, err := s.acquire(ctx, gr, d, info, req.CredentialID, nil)
 	if err != nil {
-		return ExecResult{}, withAuditGap(err, gr.Done(context.WithoutCancel(ctx), err, map[string]any{"ok": false, "stage": "connect"}), rr.Action)
+		return withAuditGap(err, gr.Done(context.WithoutCancel(ctx), err, map[string]any{"ok": false, "stage": "connect"}), rr.Action)
 	}
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	so, se := &countWriter{w: stdout}, &countWriter{w: stderr}
-	started := time.Now()
-	er, err := lo.lease.Conn.Exec(runCtx, req.Spec, remote.Streams{Stdout: so, Stderr: se})
+	detail, err := call(runCtx, lo.lease.Conn)
 	release()
-	res := ExecResult{ExitCode: er.ExitCode, Duration: time.Since(started), StdoutBytes: so.n.Load(), StderrBytes: se.n.Load()}
 	if err != nil && !remote.IsAlive(lo.lease.Conn) {
 		s.pool.Invalidate(keyOf(d, req.CredentialID).String(), lo.lease.Generation, err)
 	}
-	detail := map[string]any{"ok": err == nil, "exit_code": res.ExitCode, "duration_ms": res.Duration.Milliseconds(),
-		"stdout_bytes": res.StdoutBytes, "stderr_bytes": res.StderrBytes, "dialed": lo.dialed, "generation": lo.lease.Generation}
+	if detail == nil {
+		detail = map[string]any{}
+	}
+	detail["ok"] = err == nil
+	detail["dialed"] = lo.dialed
+	detail["generation"] = lo.lease.Generation
 	if errors.Is(err, remote.ErrCancelUnverified) {
 		detail["cancel_unverified"] = true
 	}
 	aerr := gr.Done(context.WithoutCancel(ctx), err, detail)
 	if err != nil {
-		return res, withAuditGap(mapErr(err), aerr, rr.Action)
+		return withAuditGap(mapErr(err), aerr, rr.Action)
 	}
-	return res, withAuditGap(nil, aerr, rr.Action)
+	return withAuditGap(nil, aerr, rr.Action)
 }
 
 // mapErr 把底层错误转成对用户有意义的结构化错误；已是结构化错误（含 Guard 拒绝、协议诊断）的原样返回。
 func mapErr(err error) error {
 	if err == nil {
 		return nil
+	}
+	// 输出超限在协议无关的层面映射为 remote.output_too_large；若同时没能确认远端退出，保留协议层的未确认诊断（更需要操作员处理）。
+	if errors.Is(err, remote.ErrOutputTooLarge) && !errors.Is(err, remote.ErrCancelUnverified) {
+		return errs.New(CodeOutputTooLarge, "远端输出超过上限，已丢弃全部结果").WithHint("缩小查询范围")
 	}
 	var coded interface{ ErrorCode() string }
 	if errors.As(err, &coded) {

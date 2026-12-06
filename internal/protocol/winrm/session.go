@@ -9,8 +9,9 @@ import (
 )
 
 var (
-	_ remote.Session = (*Client)(nil)
-	_ remote.Aliver  = (*Client)(nil)
+	_ remote.Session     = (*Client)(nil)
+	_ remote.Aliver      = (*Client)(nil)
+	_ remote.JSONQuerier = (*Client)(nil)
 )
 
 // Exec 实现 remote.Session：cmd 命令行直接交给 WinRS，PowerShell 脚本经 -EncodedCommand。

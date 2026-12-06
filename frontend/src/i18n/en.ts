@@ -442,6 +442,7 @@ export const en: Record<MessageKey, string> = {
   "err.remote.terminal_limit": "Too many terminals are open at once; close one first",
   "err.remote.sysinfo_failed": "Could not query system information",
   "err.remote.sysinfo_invalid": "The target returned system information that could not be parsed",
+  "err.remote.output_too_large": "Remote output exceeded the limit; all results were discarded",
   "err.directory.query_bad_name": "The query name is required and at most 100 characters",
   "err.directory.query_filter_too_long": "The filter is too long (max 4096 characters)",
   "err.directory.query_base_too_long": "The Base DN is too long (max 1024 characters)",

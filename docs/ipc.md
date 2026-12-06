@@ -45,7 +45,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |
 | remote（#27） | `remote.device_not_found` `remote.unsupported_protocol` `remote.invalid_request` `remote.failed` `remote.audit_incomplete` | 远程会话服务；Guard 拒绝沿用 `access.*` |
 | remote 连接配置（#26 PR-A3） | `remote.not_configured`（设备尚未保存远程连接配置，连接前拒绝并审计）`remote.conn_invalid`（配置不合法）`remote.credential_required`（未指定凭据，且设备没有默认凭据） | 配置由 `DeviceConnService` 保存；配置缺失时远程连接一律拒绝 |
-| remote 终端、命令与系统信息（#29） | `remote.terminal_not_found`（会话不存在或已结束）`remote.terminal_exists`（会话 ID 重复）`remote.terminal_limit`（同时打开的终端达到 16）`remote.sysinfo_failed`（查询返回非零退出码）`remote.sysinfo_invalid`（输出无法解析） | `RemoteOpsService` 的错误码。`remote.unsupported_protocol` 同样用于：SSH 设备的 PowerShell 执行与系统信息、WinRM 设备开终端。Guard 拒绝沿用 `access.*` |
+| remote 终端、命令、系统信息与进程/服务列表（#29、#31） | `remote.terminal_not_found`（会话不存在或已结束）`remote.terminal_exists`（会话 ID 重复）`remote.terminal_limit`（同时打开的终端达到 16）`remote.sysinfo_failed`（查询返回非零退出码）`remote.sysinfo_invalid`（输出无法解析）`remote.output_too_large`（远端输出超过 8 MiB，整体丢弃，不返回部分数据） | `RemoteOpsService` 的错误码。`remote.unsupported_protocol` 同样用于：SSH 设备的 PowerShell 执行、系统信息与进程/服务列表，WinRM 设备开终端。Guard 拒绝沿用 `access.*` |
 | 在线探测（#25） | `asset.probe_canceled`（探测被取消：不写记录、不推送结果）`asset.probe_failed`（探测过程出错）`invalid_argument`（探测间隔不在 300–86400 秒之间，或未选择设备）。拨号前的未授权拒绝不是错误：该设备的结果带 `access.out_of_scope`，`online` 为空，且不发出任何包 | `AssetService.Probe` / `SetProbeConfig` |
 | 授权范围（#26） | `asset.scope_stale`（预览之后范围或授权状态变了：整笔不写，重新预览后再提交）`asset.still_out_of_scope`（显式授权后仍在范围外：域闸门未开，或被排除规则拦住；整笔回滚）`asset.observed_ip_refused`（探测回填的对象不是已授权的目录设备：手工设备与未授权设备的探测结果不写回台账，`SetObservedIP` 直接拒绝）。提交前的预检在 Guard 之前拒绝、不写审计；确认之后在事务内发现的（确认期间范围或授权状态变了），整笔回滚并写一条失败审计（`gr.Finish`） | 范围预览与授权写入（`AssetService.SetAuthorized`、`AccessService.AddScope` 等） |
 | winrm（#27） | `winrm.dns.*` `winrm.tcp.*` `winrm.tls.*`（含 `winrm.tls.pin_mismatch`、`unknown_authority`、`hostname_mismatch`、`cert_expired`）`winrm.auth.rejected` `winrm.auth.failed` `winrm.kerberos.salt_unsupported` `winrm.shell.*` `winrm.exec_timeout` `winrm.session_closed`（会话已关闭，之后的请求直接拒绝、不再发起认证） `winrm.stdin_unsupported` `winrm.output_write_failed` `winrm.output_too_large` `winrm.cancelled` `winrm.cancel_unverified`（已要求终止但没能确认远端进程退出，按「可能仍在运行」处理） | 随 `stage`（dns/tcp/tls/auth/shell）给出；Kerberos 取票据失败沿用 `ldap.kerberos.*` |
@@ -209,8 +209,8 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.probe`（手动
 
 `DeviceConnDTO{assetId,configured,protocol,port,https,winrmAuth,skipVerify,caPem,defaultCredentialId,updatedAt}`。`protocol` ∈ `ssh|winrm`；`port` 为 0 时取协议默认端口（ssh 22，WinRM HTTP 5985，HTTPS 5986）；`winrmAuth` ∈ `ntlm|kerberos|basic`，`basic` 只能用于 HTTPS。ssh 配置不得设置 HTTPS、认证方式、跳过校验或 CA。`defaultCredentialId` 必须存在于默认项目。
 
-### RemoteOpsService（#29）
-交互终端、命令执行与系统信息。页面只传资产 ID、凭据 ID 与会话 ID：会话 ID 由页面生成（32 位十六进制），服务端只检查非空与长度上限（64）。拨号地址仍只来自资产记录并经 `Guard.AuthorizeDial`，与 `RemoteService` 相同。高风险确认由 Go 侧 `access.Confirmer` 弹出，方法没有确认参数。
+### RemoteOpsService（#29、#31）
+交互终端、命令执行、系统信息与进程/服务只读列表。页面只传资产 ID、凭据 ID 与会话 ID：会话 ID 由页面生成（32 位十六进制），服务端只检查非空与长度上限（64）。拨号地址仍只来自资产记录并经 `Guard.AuthorizeDial`，与 `RemoteService` 相同。高风险确认由 Go 侧 `access.Confirmer` 弹出，方法没有确认参数。
 
 | 方法 | 说明 |
 |---|---|
@@ -220,6 +220,8 @@ Guard 动作：`asset.read`（只读）、`asset.write`、`asset.probe`（手动
 | `TerminalClose(sessionID)` | 结束终端并释放远端会话。页面关标签或卸载时调用。错误码同上 |
 | `Exec(ExecDTO, Channel<ExecChunkDTO>)` → `ExecResultDTO` | 每条命令都经高风险确认（动作 `remote.exec`）。SSH 设备：`powerShell` 为真返回 `remote.unsupported_protocol`；审计只记命令的 SHA-256、长度、程序名与退出码。WinRM 设备：经 WinRS 执行，PowerShell 模式以 `-EncodedCommand` 传入脚本，完整命令行（`powershell.exe …` 前缀加 base64 编码后的脚本）超过 8000 字符直接报错，不分段。两种设备的审计都不记命令原文（参数里可能有口令）。stdout 与 stderr 分通道实时推送；非零退出码不是错误 |
 | `SystemInfo(assetID, credentialID)` → `DeviceSystemInfoDTO` | WinRM 设备的固定只读 PowerShell 查询，输出 JSON。低风险（动作 `remote.query`），每次都写审计。SSH 设备返回 `remote.unsupported_protocol`；查询返回非零退出码时为 `remote.sysinfo_failed`，输出无法解析时为 `remote.sysinfo_invalid` |
+| `Processes(assetID, credentialID)` → `ProcessListDTO` | WinRM 设备的固定只读 PowerShell 查询（`Win32_Process`），低风险（动作 `remote.query`），每次都写审计。返回 `{collectedAt, items}`，每项含 `pid`、`name`、`user`、`cpuSeconds`（累计秒数）、`workingSetBytes`、`startedAt`（ISO 8601 UTC）、`commandLine`、`commandLineAvailable`、`protected`。`user`、`startedAt`、`commandLine` 取不到（权限不足、进程已退出）时为 null，不是错误。命令行经服务端脱敏并截断到 2048 个字符，原文不返回。`protected` 为真时界面禁止结束（PID 0、4 与 T8 列出的系统进程；服务端的写动作拒绝在 PR-2 加入）。整体上限 8 MiB，超限返回 `remote.output_too_large`，不返回部分列表。SSH 设备返回 `remote.unsupported_protocol` |
+| `Services(assetID, credentialID)` → `ServiceListDTO` | WinRM 设备的固定只读 PowerShell 查询（`Win32_Service`），低风险（动作 `remote.query`），每次都写审计。每项含 `name`、`displayName`（中文原样返回）、`state`、`startType`（`automatic`、`manual`、`disabled`；`Boot`、`System` 等原样只读展示）、`delayedAutoStart`、`runAs`（查不到为 null）、`protected`。不返回服务的可执行文件路径（`PathName`）。上限与错误码同 `Processes`。SSH 设备返回 `remote.unsupported_protocol` |
 
 - 终端与命令输出一律是 base64 编码的原始字节：JSON 字符串装不下任意字节，UTF-8 字符也可能被切在两段之间，页面用流式解码器拼接。
 - 会话与命令历史只在页面内存里，不建 `remote_sessions`、`command_history` 表：页面卸载或进程退出即丢失。

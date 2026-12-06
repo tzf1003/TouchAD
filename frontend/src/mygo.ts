@@ -1160,6 +1160,28 @@ export interface ProbeState {
   error?: string;
 }
 
+/**
+ * ProcessDTO 是进程列表的一行。User、StartedAt、CommandLine 为 null 表示权限不足或属性不可读，不是错误。
+ * CommandLine 已脱敏并截断，原文不出现在结果里；Protected 为 true 时界面禁止结束该进程。
+ */
+export interface ProcessDTO {
+  pid: number;
+  name: string;
+  user: string | null;
+  cpuSeconds: number;
+  workingSetBytes: number;
+  startedAt: string | null;
+  commandLine: string | null;
+  commandLineAvailable: boolean;
+  protected: boolean;
+}
+
+/** ProcessListDTO 是一次进程查询的结果；CollectedAt 为 UTC 的 RFC3339 时间。 */
+export interface ProcessListDTO {
+  collectedAt: string;
+  items: ProcessDTO[];
+}
+
 /** RemoteStatusDTO 是一条远程会话的状态。 */
 export interface RemoteStatusDTO {
   assetId: string;
@@ -1336,6 +1358,26 @@ export interface SecretDTO {
 export interface ServerDTO {
   host: string;
   addr?: string;
+}
+
+/**
+ * ServiceDTO 是服务列表的一行。StartType 为 automatic、manual、disabled，其它取值（Boot、System 等）原样只读展示；
+ * RunAs 为 null 表示查不到。Protected 为 true 时界面禁止停止与改启动类型。
+ */
+export interface ServiceDTO {
+  name: string;
+  displayName: string;
+  state: string;
+  startType: string;
+  delayedAutoStart: boolean;
+  runAs: string | null;
+  protected: boolean;
+}
+
+/** ServiceListDTO 是一次服务查询的结果；CollectedAt 为 UTC 的 RFC3339 时间。 */
+export interface ServiceListDTO {
+  collectedAt: string;
+  items: ServiceDTO[];
 }
 
 /** StageDTO 是连接测试里一个阶段的实时结果。 */
@@ -1852,7 +1894,7 @@ export const DeviceConnService = {
 } as const;
 
 /**
- * RemoteOpsService 暴露交互终端、命令执行与系统信息（#29）。
+ * RemoteOpsService 暴露交互终端、命令执行、系统信息与进程/服务只读列表（#29、#31）。
  *
  * 入参只有资产 ID 与凭据 ID，没有地址、realm、KDC 或确认凭证：页面无法指定拨号目标，高风险确认由 Go 侧 access.Confirmer 完成（AGENTS.md）。
  * 每个调用都进 remoteops 门面：授权范围与配置预检、协议分流、Guard 风险确认与审计都在 Go 侧。
@@ -1869,6 +1911,13 @@ export const RemoteOpsService = {
    * 页面关闭通道或导航离开会取消 ctx，终端随之结束；页面主动结束用 TerminalClose。
    */
   openTerminal: bind<[TerminalOpenDTO, Channel<TerminalChunkDTO>], TerminalDoneDTO>("RemoteOpsService.OpenTerminal", (in_: TerminalOpenDTO, out: Channel<TerminalChunkDTO>) => [in_, out]),
+  /**
+   * Processes 返回 WinRM 设备的进程列表（只读查询，低风险，每次都写审计）。SSH 设备返回 remote.unsupported_protocol。
+   * 结果整体上限 8 MiB；超限返回 remote.output_too_large，不返回部分列表。
+   */
+  processes: bind<[string, string], ProcessListDTO>("RemoteOpsService.Processes", (assetID: string, credentialID: string) => [assetID, credentialID]),
+  /** Services 返回 WinRM 设备的服务列表（只读查询，低风险，每次都写审计）。不含服务的可执行文件路径。SSH 设备返回 remote.unsupported_protocol。 */
+  services: bind<[string, string], ServiceListDTO>("RemoteOpsService.Services", (assetID: string, credentialID: string) => [assetID, credentialID]),
   /** SystemInfo 返回 WinRM 设备的系统信息（只读查询，低风险，每次都写审计）。SSH 设备不提供这项查询，门面以不支持的错误拒绝（见 remoteops.SystemInfo）。 */
   systemInfo: bind<[string, string], DeviceSystemInfoDTO>("RemoteOpsService.SystemInfo", (assetID: string, credentialID: string) => [assetID, credentialID]),
   /** TerminalClose 结束一个终端（页面关标签时调用）。未知或已结束的会话返回 remote.terminal_not_found。 */
