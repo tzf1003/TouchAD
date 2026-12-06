@@ -56,11 +56,14 @@ type Service struct {
 	status map[string]Status // 池键 → 最近一次状态
 	dialed map[string]string // 池键 → 建立该会话时的拨号名（忘记已知主机密钥时据此找资产，见 DialedAssets）
 	notify func(Status)
+
+	wmu     sync.Mutex
+	writing map[string]bool // 设备键（项目|资产）→ 该设备上正在执行的写操作（#31，见 write.go）
 }
 
 // New 构造。idle 为空闲回收时间（0 取 5 分钟）。
 func New(guard *access.Guard, deps Deps, idle time.Duration) *Service {
-	s := &Service{guard: guard, deps: deps, status: map[string]Status{}, dialed: map[string]string{}}
+	s := &Service{guard: guard, deps: deps, status: map[string]Status{}, dialed: map[string]string{}, writing: map[string]bool{}}
 	s.pool = session.New[remote.Session](session.Options{IdleTimeout: idle, Classify: classify, OnStatus: s.onStatus})
 	return s
 }

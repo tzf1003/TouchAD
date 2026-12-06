@@ -37,6 +37,12 @@ const canary = "CANARY-31"
 // winhostInventory 搭起与 TestWinHostRemoteScope 相同的真实链路（台账 → Guard → WinRM 拨号），只为一台已授权的靶机，返回 remoteops 门面与资产 ID。
 func winhostInventory(t *testing.T) (*remoteops.Service, string) {
 	t.Helper()
+	return winhostRemoteOps(t, winhostConfirm{})
+}
+
+// winhostRemoteOps 与 winhostInventory 相同，确认框由调用方提供：写操作测试要数弹框次数，并决定回答。
+func winhostRemoteOps(t *testing.T, confirm access.Confirmer) (*remoteops.Service, string) {
+	t.Helper()
 	cfg := winhostFromEnv(t)
 	st, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "inventory.db"))
 	if err != nil {
@@ -46,7 +52,7 @@ func winhostInventory(t *testing.T) (*remoteops.Service, string) {
 	accesstest.EnableWrites(t, st)
 	g := access.NewGuard(st, audit.New(st.Audit()), nil, nil)
 	g.SetResolver(winhostResolver{})
-	g.SetConfirmer(winhostConfirm{})
+	g.SetConfirmer(confirm)
 	svc := remotesvc.New(g, remotesvc.Deps{Devices: asset.NewDeviceSource(st), Credentials: winhostCreds{user: cfg.user, pass: cfg.pass}, Dialer: remoteDialer{}}, 0)
 	t.Cleanup(svc.Close)
 
@@ -62,9 +68,19 @@ func winhostInventory(t *testing.T) (*remoteops.Service, string) {
 // startWinHostSleeper 以本测试二进制运行 TestWinHostSleepHelper，命令行里带 "--password <canary>"。子进程用完即杀。
 func startWinHostSleeper(t *testing.T) *exec.Cmd {
 	t.Helper()
+	return startWinHostSleeperAs(t, "")
+}
+
+// startWinHostSleeperAs 同 startWinHostSleeper；name 非空时先把测试二进制复制为 t.TempDir() 下的同名文件再运行，
+// 使进程列表里的进程名即为 name（用于验证按名称判定的受保护进程）。复制件随测试结束删除，不影响系统里的任何真实进程。
+func startWinHostSleeperAs(t *testing.T, name string) *exec.Cmd {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if name != "" {
+		exe = winHostCopyBinary(t, exe, name)
 	}
 	cmd := exec.Command(exe, "-test.run=^TestWinHostSleepHelper$", "--", "--password", canary)
 	cmd.Env = append(os.Environ(), "TOUCHAD_WINHOST_SLEEPER=1")
@@ -76,6 +92,21 @@ func startWinHostSleeper(t *testing.T) *exec.Cmd {
 		_ = cmd.Wait()
 	})
 	return cmd
+}
+
+// winHostCopyBinary 把可执行文件 src 复制为 t.TempDir() 下的 name 并返回新路径。
+// t.TempDir 先于子进程的 Cleanup 注册，因此 LIFO 顺序下先结束子进程，再删除目录。
+func winHostCopyBinary(t *testing.T, src, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(dst, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dst
 }
 
 // TestWinHostSleepHelper 只在 startWinHostSleeper 启动的子进程里运行：睡一会儿，让进程列表能看到它。

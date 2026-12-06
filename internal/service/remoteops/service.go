@@ -67,6 +67,7 @@ $cpus = @(Get-CimInstance -ClassName Win32_Processor)
 type WinRM interface {
 	Exec(ctx context.Context, actor access.Actor, req rsvc.ExecRequest, stdout, stderr io.Writer) (rsvc.ExecResult, error)
 	QueryArray(ctx context.Context, actor access.Actor, req rsvc.ExecRequest, depth int, out any) error
+	Mutate(ctx context.Context, actor access.Actor, ws rsvc.WriteSpec) error
 }
 
 // SSH 是 SSH 设备的会话后端（sshconn.Service 满足它）。

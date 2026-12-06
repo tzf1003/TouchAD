@@ -11,14 +11,17 @@ import (
 // 入参名里没有地址、realm、KDC 或确认凭证——页面只能给资产 ID、凭据 ID 与会话 ID，拨号目标只来自资产记录（plan §2.5）。
 // 「未授权资产调用 → 拒绝且不拨号」的行为断言在 internal/service/remoteops 的测试里（那里能装配 Guard 与假后端）。
 var remoteOpsIPCMethods = map[string][]string{
-	"Exec":           {"ctx", "in", "out"},
-	"OpenTerminal":   {"ctx", "in", "out"},
-	"Processes":      {"ctx", "assetID", "credentialID"},
-	"Services":       {"ctx", "assetID", "credentialID"},
-	"SystemInfo":     {"ctx", "assetID", "credentialID"},
-	"TerminalClose":  {"sessionID"},
-	"TerminalResize": {"sessionID", "cols", "rows"},
-	"TerminalWrite":  {"sessionID", "data"},
+	"Exec":                {"ctx", "in", "out"},
+	"OpenTerminal":        {"ctx", "in", "out"},
+	"Processes":           {"ctx", "assetID", "credentialID"},
+	"Services":            {"ctx", "assetID", "credentialID"},
+	"SystemInfo":          {"ctx", "assetID", "credentialID"},
+	"TerminalClose":       {"sessionID"},
+	"TerminalResize":      {"sessionID", "cols", "rows"},
+	"TerminalWrite":       {"sessionID", "data"},
+	"KillProcess":         {"ctx", "in"},
+	"ControlService":      {"ctx", "in"},
+	"SetServiceStartType": {"ctx", "in"},
 }
 
 // 进程与服务列表只读：DTO 不含可执行文件路径（PathName）字段（plan T7，只暴露到服务名与运行账号为止）。
@@ -64,7 +67,7 @@ func TestRemoteOpsIPCMethodsAreTabled(t *testing.T) {
 
 // 页面发来的入参 DTO 不含地址、realm 或 KDC 字段：终端与命令只认资产 ID 与凭据 ID（plan §2.5）。
 func TestRemoteOpsInputDTOsHaveNoAddressFields(t *testing.T) {
-	for _, v := range []any{TerminalOpenDTO{}, ExecDTO{}} {
+	for _, v := range []any{TerminalOpenDTO{}, ExecDTO{}, KillProcessDTO{}, ControlServiceDTO{}, SetServiceStartTypeDTO{}} {
 		typ := reflect.TypeOf(v)
 		for i := 0; i < typ.NumField(); i++ {
 			name := strings.ToLower(typ.Field(i).Name)

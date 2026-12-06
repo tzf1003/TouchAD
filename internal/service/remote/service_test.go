@@ -173,12 +173,22 @@ func setup(t *testing.T, pins []string) *env {
 
 func setupIdle(t *testing.T, pins []string, idle time.Duration) *env {
 	t.Helper()
+	return setupWith(t, pins, idle, nil)
+}
+
+// setupWith 同 setupIdle；wrap 可包装审计仓库（写路径的结果审计失败测试用）。
+func setupWith(t *testing.T, pins []string, idle time.Duration, wrap func(store.AuditRepo) store.AuditRepo) *env {
+	t.Helper()
 	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	rec := audit.New(db.Audit())
+	var repo store.AuditRepo = db.Audit()
+	if wrap != nil {
+		repo = wrap(repo)
+	}
+	rec := audit.New(repo)
 	g := access.NewGuard(db, rec, nil, nil)
 	g.SetResolver(fixedResolver{})
 	e := &env{st: db, rec: rec, conf: &confirmer{answer: true}, g: g, creds: &fakeCreds{at: time.Unix(1, 0)}, d: &fakeDialer{}}

@@ -3,6 +3,7 @@ package ipc
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
 	"testing"
 
@@ -10,6 +11,8 @@ import (
 	"github.com/tzf1003/touchad/internal/audit"
 	"github.com/tzf1003/touchad/internal/service/asset"
 	"github.com/tzf1003/touchad/internal/service/deviceconn"
+	rsvc "github.com/tzf1003/touchad/internal/service/remote"
+	"github.com/tzf1003/touchad/internal/service/remoteops"
 	"github.com/tzf1003/touchad/internal/store"
 	"github.com/tzf1003/touchad/internal/store/sqlite"
 )
@@ -73,6 +76,69 @@ func TestReadOnlyWritesReturnReadOnlyCodeThroughIPC(t *testing.T) {
 	}
 	if _, err := db.DeviceConns().Get(ctx, store.DefaultProjectID, "a1"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("只读拒绝后不应写入连接配置，实际 err=%v", err)
+	}
+}
+
+// roWinRM 记录所有到达目标机的远端调用；只读拒绝之后这些计数必须为零（#31 PR-2 的 "只读零远程连接" 门禁）。
+type roWinRM struct{ calls int }
+
+func (w *roWinRM) Exec(context.Context, access.Actor, rsvc.ExecRequest, io.Writer, io.Writer) (rsvc.ExecResult, error) {
+	w.calls++
+	return rsvc.ExecResult{}, nil
+}
+
+func (w *roWinRM) QueryArray(context.Context, access.Actor, rsvc.ExecRequest, int, any) error {
+	w.calls++
+	return nil
+}
+
+func (w *roWinRM) Mutate(context.Context, access.Actor, rsvc.WriteSpec) error {
+	w.calls++
+	return nil
+}
+
+// 远程写操作（结束进程、服务启停、修改启动类型）在只读模式下必须在任何远端连接之前拒绝，返回 access.read_only，
+// 并且不触发任何 WinRM 调用（只读模式下零远程连接到达目标机）。
+func TestReadOnlyRemoteWritesRefuseBeforeTargetContact(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.Security().Set(ctx, access.SettingReadOnly, []byte("true")); err != nil {
+		t.Fatal(err)
+	}
+
+	op := access.Local("tester")
+	actor := func() access.Actor { return op }
+	g := access.NewGuard(db, audit.New(db.Audit()), nil, nil)
+	win := &roWinRM{}
+	m := NewMapper(nil, func(s string) string { return s })
+	ro := NewRemoteOpsService(m)
+	AttachRemoteOps(ro, remoteops.New(db, g, win, nil), actor)
+
+	cases := map[string]func() error{
+		"KillProcess": func() error {
+			_, err := ro.KillProcess(ctx, KillProcessDTO{AssetID: "a1", PID: 1234, Name: "notepad.exe", StartedAt: "2026-01-01T00:00:00.0000000Z"})
+			return err
+		},
+		"ControlService": func() error {
+			_, err := ro.ControlService(ctx, ControlServiceDTO{AssetID: "a1", Name: "Spooler", Action: "stop"})
+			return err
+		},
+		"SetServiceStartType": func() error {
+			_, err := ro.SetServiceStartType(ctx, SetServiceStartTypeDTO{AssetID: "a1", Name: "Spooler", StartType: "manual"})
+			return err
+		},
+	}
+	for name, call := range cases {
+		if code := ipcErrCode(t, call()); code != "access.read_only" {
+			t.Fatalf("RemoteOpsService.%s 只读：期望 access.read_only，实际 %q", name, code)
+		}
+	}
+	if win.calls != 0 {
+		t.Fatalf("只读模式下不得有任何 WinRM 调用到达目标机，实际 %d 次", win.calls)
 	}
 }
 

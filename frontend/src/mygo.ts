@@ -60,6 +60,15 @@ export interface AccessStateDTO {
   maxMinutes: number;
 }
 
+/**
+ * ActionResultDTO 是写操作的结果。失败走 AppError，因此 Result 只会是 "ok"。
+ * AuditIncomplete 为 true 表示操作已经生效，只是结果没能写进审计日志：界面必须提示，且不得让用户重复提交。
+ */
+export interface ActionResultDTO {
+  result: string;
+  auditIncomplete: boolean;
+}
+
 /** Asset 是台账里的一台设备。 */
 export interface Asset {
   id: string;
@@ -204,6 +213,14 @@ export interface CertDTO {
   issuer: string;
   notBefore: string;
   notAfter: string;
+}
+
+/** ControlServiceDTO 是服务启动、停止与重启的入参（#31 PR-2）；Action 为 start、stop、restart。 */
+export interface ControlServiceDTO {
+  assetId: string;
+  credentialId: string;
+  name: string;
+  action: string;
 }
 
 /** CreateComputerRequest 新建计算机账户（目录里的账户记录，不会让任何机器加域）。 */
@@ -779,6 +796,18 @@ export interface ImportRow {
   action: string;
   errors?: RowError[];
   warnings?: string[];
+}
+
+/**
+ * KillProcessDTO 是结束进程的入参（#31 PR-2，高风险）。PID、进程名与启动时间共同构成进程身份；服务端在确认前后都核对三者，
+ * 身份不符返回 remote.process_changed，绝不误杀重用同一 PID 的其它进程。
+ */
+export interface KillProcessDTO {
+  assetId: string;
+  credentialId: string;
+  pid: number;
+  name: string;
+  startedAt: string;
 }
 
 /** Kind 是对象的管理类型。 */
@@ -1380,6 +1409,14 @@ export interface ServiceListDTO {
   items: ServiceDTO[];
 }
 
+/** SetServiceStartTypeDTO 是修改服务启动类型的入参（#31 PR-2）；StartType 为 automatic、manual、disabled。 */
+export interface SetServiceStartTypeDTO {
+  assetId: string;
+  credentialId: string;
+  name: string;
+  startType: string;
+}
+
 /** StageDTO 是连接测试里一个阶段的实时结果。 */
 export interface StageDTO {
   server: string;
@@ -1894,17 +1931,24 @@ export const DeviceConnService = {
 } as const;
 
 /**
- * RemoteOpsService 暴露交互终端、命令执行、系统信息与进程/服务只读列表（#29、#31）。
+ * RemoteOpsService 暴露交互终端、命令执行、系统信息、进程/服务只读列表（#29、#31），以及结束进程、服务启停与改启动类型（#31 PR-2）。
  *
  * 入参只有资产 ID 与凭据 ID，没有地址、realm、KDC 或确认凭证：页面无法指定拨号目标，高风险确认由 Go 侧 access.Confirmer 完成（AGENTS.md）。
  * 每个调用都进 remoteops 门面：授权范围与配置预检、协议分流、Guard 风险确认与审计都在 Go 侧。
  */
 export const RemoteOpsService = {
+  /** ControlService 启动、停止或重启一个服务（#31 PR-2）。受保护服务只允许启动；有运行中依赖时停止与重启被拒绝（不加 -Force）。 */
+  controlService: bind<[ControlServiceDTO], ActionResultDTO>("RemoteOpsService.ControlService", (in_: ControlServiceDTO) => [in_]),
   /**
    * Exec 在设备上执行一条命令；stdout 与 stderr 实时经 out 推送（base64），返回远端退出码。
    * 执行前经 Guard 做高风险确认（SSH 由 sshconn 的会话确认；WinRM 由 remote.Service 确认）。
    */
   exec: bind<[ExecDTO, Channel<ExecChunkDTO>], ExecResultDTO>("RemoteOpsService.Exec", (in_: ExecDTO, out: Channel<ExecChunkDTO>) => [in_, out]),
+  /**
+   * KillProcess 结束一个进程（#31 PR-2，高风险）。进程身份由 PID、进程名与启动时间共同核对；身份不符返回 remote.process_changed 且不结束任何进程。
+   * 只读模式在任何远端连接之前拒绝；确认由 Go 侧原生确认框完成，页面不参与。
+   */
+  killProcess: bind<[KillProcessDTO], ActionResultDTO>("RemoteOpsService.KillProcess", (in_: KillProcessDTO) => [in_]),
   /**
    * OpenTerminal 打开交互终端并阻塞到它结束；输出经 out 实时推送（base64 原始字节）。
    * 只提供给 SSH 设备（WinRM 设备返回 remote.unsupported_protocol）。打开前经 Guard 做高风险确认（原生确认框，页面不参与）。
@@ -1918,6 +1962,8 @@ export const RemoteOpsService = {
   processes: bind<[string, string], ProcessListDTO>("RemoteOpsService.Processes", (assetID: string, credentialID: string) => [assetID, credentialID]),
   /** Services 返回 WinRM 设备的服务列表（只读查询，低风险，每次都写审计）。不含服务的可执行文件路径。SSH 设备返回 remote.unsupported_protocol。 */
   services: bind<[string, string], ServiceListDTO>("RemoteOpsService.Services", (assetID: string, credentialID: string) => [assetID, credentialID]),
+  /** SetServiceStartType 修改服务的启动类型（#31 PR-2，高风险）。受保护服务与 Boot、System 驱动拒绝修改。 */
+  setServiceStartType: bind<[SetServiceStartTypeDTO], ActionResultDTO>("RemoteOpsService.SetServiceStartType", (in_: SetServiceStartTypeDTO) => [in_]),
   /** SystemInfo 返回 WinRM 设备的系统信息（只读查询，低风险，每次都写审计）。SSH 设备不提供这项查询，门面以不支持的错误拒绝（见 remoteops.SystemInfo）。 */
   systemInfo: bind<[string, string], DeviceSystemInfoDTO>("RemoteOpsService.SystemInfo", (assetID: string, credentialID: string) => [assetID, credentialID]),
   /** TerminalClose 结束一个终端（页面关标签时调用）。未知或已结束的会话返回 remote.terminal_not_found。 */
