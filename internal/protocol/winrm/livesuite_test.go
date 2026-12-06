@@ -34,7 +34,7 @@ func suiteBasic(t *testing.T, tg Target) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	c.main.tr = &dgTransport{t: t, inner: c.main.tr} // DIAG(#121): 临时，修复后删除
+	dgWrap(t, c.main) // DIAG(#121): 临时，修复后删除
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
