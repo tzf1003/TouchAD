@@ -954,8 +954,11 @@ func (s *Service) ImportLDIF(ctx context.Context, actor access.Actor, domainID s
 	if res.Stopped || res.Failed > 0 {
 		ferr = errs.New(CodeWriteFailed, fmt.Sprintf("导入未全部完成：成功 %d、失败 %d、未执行 %d", res.Succeeded, res.Failed, res.NotExecuted))
 	}
-	if aerr := gr.Finish(ctx, ferr, map[string]any{"succeeded": res.Succeeded, "failed": res.Failed, "skipped": res.Skipped,
-		"not_executed": res.NotExecuted, "stopped": res.Stopped, "audit_failed": res.AuditFailed}); aerr != nil {
+	aerr := gr.Finish(ctx, ferr, map[string]any{"succeeded": res.Succeeded, "failed": res.Failed, "skipped": res.Skipped,
+		"not_executed": res.NotExecuted, "stopped": res.Stopped, "audit_failed": res.AuditFailed})
+	// Finish 在导入未全部完成（ferr 非空）时原样返回 ferr，那不是审计失败；只有结果审计写不进去（AuditOutcomeError）才计入。
+	var ao *access.AuditOutcomeError
+	if errors.As(aerr, &ao) {
 		res.AuditFailed++
 	}
 	return res, nil

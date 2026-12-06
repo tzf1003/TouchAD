@@ -691,7 +691,7 @@ CI 的局限：Windows CI 的「无运行时」用 `WEBVIEW2_BROWSER_EXECUTABLE_
 | 用户/计算机/组/OU 管理 | `service/directory`（`objects*.go`、`password.go`）、`ipc.ObjectService`、`frontend/src/pages/objects/` | 2 | #18 |
 | 属性查看与编辑 | `service/directory` | 2 | #16 #17 |
 | LDAP Filter 查询 | `service/directory` | 2 | #16 |
-| LDIF 导入导出 | `protocol/ldif`（解析/写出）、`service/directory`（`PreviewLDIF`/`ImportLDIF`/`ExportLDIF`，复用 #17 写服务）、`ipc.LdifService` | 2 | #19（已实现：默认试运行、整批高风险确认 + 逐条审计、失败即停并报告已执行/未执行、导出排除敏感属性；口令类属性（#87）按高风险追加两级原生确认、仅加密连接，派生口令材料仍拒绝；确认框列出全部高风险记录） |
+| LDIF 导入导出 | `protocol/ldif`（解析/写出）、`service/directory`（`PreviewLDIF`/`ImportLDIF`/`ExportLDIF`，复用 #17 写服务）、`ipc.LdifService` | 2 | #19（已实现：默认试运行、整批高风险确认 + 逐条审计、失败即停并报告已执行/未执行、导出排除敏感属性；口令类属性（#87）按高风险追加两级原生确认、仅加密连接，派生口令材料仍拒绝；确认框列出全部高风险记录；预览记下已存在目标的 `objectGUID`/`uSNChanged` 并计入 `planDigest`，执行时作为 `Expect` 交给写服务，不一致则该条以 `directory.write_conflict` 中止，同样是客户端比对、有 #17 行所述的 TOCTOU 窗口（#85）） |
 | 信任关系、ACL 查看、GPO 查看 | `service/directory`（LDAP 元数据，#20 已实现，只读）；`protocol/secdesc`（安全描述符解析）；GPO 的 SYSVOL 内容经 `smbx`（未做） | 2；4（SYSVOL 内容） | #20 #32 |
 | 写操作权限检查 + 审计 | `access`、`audit` | 1（骨架）；2 | #6 #17 |
 | **资产台账** | | | |

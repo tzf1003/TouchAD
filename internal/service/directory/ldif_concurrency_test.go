@@ -106,6 +106,10 @@ func wantConflictStop(t *testing.T, res ImportResult, err error) {
 	if err != nil || res.Failed != 1 || !res.Stopped || len(res.Failures) != 1 || res.Failures[0].Code != CodeWriteConflict {
 		t.Fatalf("期望这一条因并发冲突失败并中止导入: err=%v res=%+v", err, res)
 	}
+	// 导入中止不等于审计缺口：结果审计正常写入时 AuditFailed 必须为 0。
+	if res.AuditFailed != 0 {
+		t.Errorf("结果审计正常写入，不应报告审计缺口: AuditFailed=%d", res.AuditFailed)
+	}
 }
 
 // 预览之后、执行之前目标被改动：整批在确认前就被拒绝（预览摘要不再一致），一条都不写。
