@@ -144,7 +144,7 @@ func (w *memberWalk) lookupChain(ctx context.Context, target string) chainResult
 		return chainResult{unknown: true}
 	}
 	esc := escapeFilter(target)
-	rows, err := searchAll(ctx, w.c, ldapx.SearchRequest{
+	rows, truncated, err := searchAllWithTruncation(ctx, w.c, ldapx.SearchRequest{
 		BaseDN:     nc,
 		Scope:      ldapx.ScopeSub,
 		Filter:     "(|(distinguishedName=" + esc + ")(member:" + inChainRule + ":=" + esc + "))",
@@ -154,7 +154,9 @@ func (w *memberWalk) lookupChain(ctx context.Context, target string) chainResult
 	if err != nil {
 		return chainResult{unknown: true, err: err}
 	}
-	if len(rows) >= maxChainRows {
+	// 服务器按大小上限截断（SizeLimited）时，遗漏的祖先可能就是特权组，只能按无法判定处理；行数达到上限同样视为截断。
+	// 不单凭行数判断完整性，行数判断只作为第二道保险。
+	if truncated || len(rows) >= maxChainRows {
 		return chainResult{unknown: true}
 	}
 	return interpretChain(nc, target, rows)
@@ -190,7 +192,13 @@ func interpretChain(nc, target string, rows []ldapx.Entry) chainResult {
 	if !found {
 		return chainResult{unknown: true}
 	}
-	sort.Slice(anc, func(i, j int) bool { return anc[i].dn < anc[j].dn })
+	// 按名称排序（同名再按 DN）：批内移动特权祖先组会改变它的 DN，按 DN 排序会让预览与执行的原因文字顺序不一致。
+	sort.Slice(anc, func(i, j int) bool {
+		if anc[i].name != anc[j].name {
+			return anc[i].name < anc[j].name
+		}
+		return anc[i].dn < anc[j].dn
+	})
 	for _, a := range anc {
 		res.ancestors = append(res.ancestors, a.name)
 	}
@@ -252,5 +260,34 @@ func (st *ldifState) membership(dn string, changes []ldapx.Change, targetExists 
 	if st.walk == nil {
 		st.walk = newMemberWalk(st.c)
 	}
-	return st.walk.risk(st.ctx, dn, changes, targetExists)
+	return st.walk.risk(st.ctx, st.realDN(dn), st.realChanges(changes), targetExists)
+}
+
+// realDN 返回 dn 在目录里实际的 DN。批内移动或改名过的对象，预览时目录里仍是移动前的 DN，查询要用它；
+// 否则查不到这个对象，判为无法判定，而执行时它已在新位置，查到的是真实的特权链，两边结论对不上。
+func (st *ldifState) realDN(dn string) string {
+	if orig, ok := st.origin[st.key(dn)]; ok {
+		return orig
+	}
+	return dn
+}
+
+// realChanges 把 memberOf 值里批内移动过的 DN 换成真实 DN。返回新切片，不改动调用方的 changes。
+func (st *ldifState) realChanges(changes []ldapx.Change) []ldapx.Change {
+	if len(st.origin) == 0 {
+		return changes
+	}
+	out := make([]ldapx.Change, len(changes))
+	for i, ch := range changes {
+		out[i] = ch
+		if attrKey(ch.Attr) != "memberof" {
+			continue
+		}
+		vals := make([]string, len(ch.Vals))
+		for j, v := range ch.Vals {
+			vals[j] = st.realDN(v)
+		}
+		out[i].Vals = vals
+	}
+	return out
 }

@@ -63,6 +63,8 @@ type fakeConn struct {
 	chainQueries int
 	// chainPad 非零：链查询结果额外追加这么多域内占位行（用于构造结果过长的截断场景）。
 	chainPad int
+	// chainSizeLimit 非零：链查询模拟服务器大小上限，只返回前这么多行，并带 SizeLimited 标记（与 ldapx 对 sizeLimitExceeded 的处理一致）。
+	chainSizeLimit int
 }
 
 func (c *fakeConn) recordWrite(op string) error {
@@ -98,7 +100,20 @@ func (c *fakeConn) Add(_ context.Context, dn string, at []ldapx.NewAttr) error {
 	if c.addRejectsExisting && exists {
 		return &goldap.Error{ResultCode: goldap.LDAPResultEntryAlreadyExists}
 	}
-	return c.recordWrite("add|" + dn)
+	if err := c.recordWrite("add|" + dn); err != nil {
+		return err
+	}
+	// 新建成功后对象留在目录里（与真实目录一致）：写后读回才能拿到 uSNChanged，LDIF 批内后面的记录才能确认这个对象。
+	if !exists {
+		attrs := map[string][]string{"uSNChanged": {"1"}}
+		for _, a := range at {
+			attrs[a.Name] = cloneStrs(a.Vals)
+		}
+		c.mu.Lock()
+		c.byDN[dn] = ldapx.Entry{DN: dn, Attributes: attrs}
+		c.mu.Unlock()
+	}
+	return nil
 }
 
 func cloneStrs(in []string) []string {
@@ -124,7 +139,49 @@ func (c *fakeConn) DeleteTree(_ context.Context, dn string) error {
 	return c.recordWrite("deletetree|" + dn)
 }
 func (c *fakeConn) ModifyDN(_ context.Context, dn, rdn, sup string, _ bool) error {
-	return c.recordWrite("moddn|" + dn + "|" + rdn + "|" + sup)
+	if err := c.recordWrite("moddn|" + dn + "|" + rdn + "|" + sup); err != nil {
+		return err
+	}
+	newParent := sup
+	if newParent == "" { // 改名：留在原来的容器里
+		newParent = dnParent(dn)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.moveLocked(dn, rdn+","+newParent)
+	return nil
+}
+
+// moveLocked 模拟改名/移动：条目按新 DN 存放，指向它的 member/memberOf 链接跟着改写（与 AD 的反向链接一致），
+// 之后的嵌套链查询才能从新位置找到它的父组。调用方持有 c.mu。条目可能已被 advanceOnWrite 等钩子先挪走，
+// 所以链接改写不以是否还能找到旧条目为前提。
+func (c *fakeConn) moveLocked(oldDN, newDN string) {
+	for k, e := range c.byDN {
+		if ldapx.SameDN(k, oldDN) {
+			delete(c.byDN, k)
+			e.DN = newDN
+			c.byDN[newDN] = e
+			break
+		}
+	}
+	for _, e := range c.byDN {
+		for _, attr := range []string{"member", "memberOf"} {
+			vals := e.Attributes[attr]
+			for i, v := range vals {
+				if ldapx.SameDN(v, oldDN) {
+					vals[i] = newDN
+				}
+			}
+		}
+	}
+}
+
+// dnParent 返回去掉第一个 RDN 之后的父 DN；测试里的 DN 不含转义逗号。
+func dnParent(dn string) string {
+	if i := strings.Index(dn, ","); i >= 0 {
+		return dn[i+1:]
+	}
+	return ""
 }
 
 func (c *fakeConn) RootDSE(context.Context) (ldapx.RootDSE, error) {

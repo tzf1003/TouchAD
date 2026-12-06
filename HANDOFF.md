@@ -1,6 +1,6 @@
 # HANDOFF：在飞状态快照
 
-> 快照时间：2026-12-06。本文只记录「此刻」的状态；合并后清理已完成项。历史以 issue、PR 与 git 记录为准。
+> 快照时间：2026-12-07。本文只记录「此刻」的状态；合并后清理已完成项。历史以 issue、PR 与 git 记录为准。
 
 ## 当前阶段
 
@@ -10,7 +10,6 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 
 | 分支 | PR | 内容 | 状态 |
 |---|---|---|---|
-| `claude/fix-121-winrm-exitcode` | 草稿 PR（Closes #121） | winrm 退出码：Done 状态缺少 stdout/stderr 结束标记，或 ExitCode 缺失/不是整数时返回 `winrm.exec.exit_missing`，不再当作 0（实测根因：首个 Receive 晚于命令退出，服务端返回 Done/0 且无输出流；不重试）；winhost 增加非零退出码多次核对 | 草稿；winhost 基础用例已按协调者决定改为带输出或 ping 的严格断言，并增加立即退出探针（只接受 7 或 exit_missing）；最终 head 的 CI 全绿后待交叉评审；合并后删除本行 |
 | `claude/phase2-directory-read` | #15 的 PR | `ldapx` 分页/范围检索/Filter 解析，`adattr` 属性解码，`internal/session` 连接池与状态机，`service/directory`（Guard 读检查、敏感属性屏蔽、`ReadSecret`、游标与截断），域服务 `Open`/`OnChange` | 草稿；评审修订已处理（证书固定接入连接池、敏感属性带选项/OID 写法、游标服务器端放弃、锁屏回收）；CI 通过后复审 |
 | `claude/phase2-ldap-explorer` | #16 的 PR（base = `claude/phase2-directory-read`） | `DirectoryService` IPC（Children/Search/Entry/ValidateFilter/RevealSecret/保存查询…）、`saved_queries` 迁移与 `service/directory.Queries`、LDAP 浏览器页面（懒加载目录树、分页结果、属性面板、保存查询、CSV/LDIF 导出） | 草稿；#15 合并后需改 base 为 `master` |
 | `claude/arch-design-followups` | #61（Closes #59） | 文档：证书固定设计、审批人约束默认值、`design/` 目录、负责人已定事项；并按已合并的 Phase 1 实现核对三份文档 | 草稿，已交叉评审（无阻塞项），已 rebase 到 Phase 1 合并后的 `master`；新 head 需重新评审后由协调者安排合并 |
@@ -24,8 +23,7 @@ Phase 1 已全部合并到 `master`（PR #53、#54、#56、#57；#2–#11、#13 
 | `claude/phase3-asset-ledger` | #24 的 PR | `store` 的 `0004_assets.sql`（`assets`/`asset_tags`/`asset_favorites`/`asset_probes`/`asset_sync_state`）与仓储，`service/asset`（Guard + 两段式审计；LDAP 增量同步与消失标记；手工设备；标签/备注/收藏；CSV 导入预览 + 错误行报告 + digest 核对；CSV/JSON 导出与公式转义）、`ipc.AssetService`、`access` 新动作 `asset.read/write/sync/import/export` | 草稿；评审修订已做（DC 身份用 `invocationId`、水位取搜索前 `highestCommittedUSN`、CSV 转义覆盖空白/全角、Guard 先于读取、导出 keyset、孤儿资产认领；收尾复核连接代次与 DC 身份，不一致放弃本轮；认领核对域 SID）；Samba 集成测试覆盖增/改/移动/删与往返；**不含**授权状态 `SetAuthorized`（#26）、探测（#25）、Computers 页（#30）。迁移编号 0004 若与并行的 #25/#26 冲突，后合并者顺延编号 |
 | `claude/password-two-level` | #93 #94 的 PR（Closes #93、Closes #94） | **凡写口令类属性一律两级原生确认**：单账号 `ResetPassword`/`ChangePassword`、`CreateUser` 的初始口令、计算机账号口令都经 `Guard` 的 `Reconfirm`（第二级文案由 `accountPasswordReconfirm` 后端生成，中英双语，不含口令；第二级取消零写入；两级之间写模式到期/切只读则拒绝写入；审计 `confirm_levels=2`）；`msLAPS-Encrypted*` 导入默认拒绝（`directory.laps_encrypted_attribute`）；写模式到期的拒绝文案改为「写模式已到期…」，不再说「全局只读」；集成用例连续重置两次后断言最早口令 52e；ARCHITECTURE/UI-DESIGN §4.3/§6/ipc/README 统一表述 | 草稿；Samba 集成测试覆盖两级确认、第二级取消保持旧口令、连续两次重置/导入后最早口令 52e、`msLAPS-Encrypted*` 预览无效；**未跑 winlab**；`CreateUser` 带初始口令时新建、`unicodePwd`、最终 UAC 在同一次 Add 里写入，两级确认通过后才发出，任一级取消不留账号；写模式到期的拒绝码为 `access.write_expired`（原为 `access.read_only`，按错误码分支的调用方需同步） |
 | `claude/fix-115-computers-p2` | #115 的草稿 PR（Closes #115） | PR #114 合入后的 5 项 P2 与 3 项收尾：分组筛选改为显式 `Filter.group`（精确成员，「未设置」与「未选分组」分开，列表、计数与批量范围同源）；手工设备编辑持久化标签与备注；计算机详情 Terminal 切换 Tab 时保活（`hidden` 而非卸载）；敏感属性各自 30 秒隐藏；`RemoteWorkspace` 按代次丢弃旧设备的在飞输出；范围批量混合放行与阻断的回滚用例 | 草稿，待 CI 与交叉评审；Windows/macOS 窗口与原生确认框未实机验证，交互由 Vitest 覆盖 |
-| `claude/issue-86-ldif-range-export` | #86 的草稿 PR（Closes #86） | `ldapx.ErrRangeRounds` 改为结构化错误码 `ldap.range.too_many_rounds`（前端有双语说明，不再落入 `internal`）；续取中途停止分段改报新码 `ldap.range.incomplete`（原来静默返回部分值）；LDIF 导出完整续取大组成员、不设值数上限，超轮次或分段异常则整次中止、不落盘；`ldif.export.sensitive` 文案与 README LDIF 说明修正（文件头注释不列属性名，README 补 64 MiB 上限与乐观并发细节） | 草稿，待 CI 与交叉评审；Samba 靶场新增 P2-HugeGroup（6000 成员）集成用例；范围续取本身只由 fake 覆盖（Samba 不分段），真实 DC 见 #82 |
-| `claude/issue-75-nested-priv-group` | #75 的草稿 PR（Closes #75） | 组成员变更的间接特权判定：`write_membership.go` 用 `LDAP_MATCHING_RULE_IN_CHAIN` 一次子树检索判定目标组是否经嵌套组隶属于特权组或 `adminCount=1` 组；`memberOf` 增删与整体替换同样判定；查询失败、超时、结果不完整一律高风险（fail-closed）；LDIF 预览与执行共用同一判定入口，预览每组只查一次；Samba 集成用例覆盖两层嵌套 Domain Admins | 草稿，待交叉评审；未跑 winlab |
+| `claude/fix-124-membership-truncation-ldif` | #124 的草稿 PR（Closes #124） | 成员链查询的截断判定（P1）：`searchAll` 保留服务器 `SizeLimited` 标记（`searchAllWithTruncation`），截断一律按无法判定高风险 fail-closed，不再只看行数；LDIF 批内改名/移动（P2）：预览按移动前的真实 DN 查询（`ldifState.origin`，批内新建对象不映射），原因文字里的祖先按名称排序，预览与执行一致；`fakeConn` 的 Add/ModifyDN 改为真实持久化并改写链接 | 草稿，待 CI 与交叉评审；Samba 靶场新增 `TestLabLDIFRenamedMovedGroupMemberChangeMatchesExecution`（`-tags integration`，本地实跑通过）；其余新增用例是 fake 目录单测；残留：同一份 LDIF 里较早记录新建的嵌套关系对预览不可见（ARCHITECTURE §3.1 已知限制）；合并后删除本行 |
 | `claude/p4-1-pr2-writes` | 本 PR 的草稿（Refs #31；PR-3 前端合并后关闭 #31） | Issue #31 PR-2 后端写操作：`remote.process_kill`、`remote.service_control`（含 `start`，同为高风险确认）、`remote.service_start_type` 三个动作；只读门禁前移到远程预检之前（只读时零远程连接）；同设备写互斥 fail-fast（`remote.target_busy`，查询不占用）；预检后先释放会话租约再弹原生确认框；写脚本参数只作 Base64 JSON 数据；`KillProcess`/`ControlService`/`SetServiceStartType` IPC；`//go:build winhost` 真实靶机测试（进程、受保护拒绝、测试专用服务启停与依赖） | 草稿，待交叉评审；CI 与 `winhost` 结果待贴入 PR；未跑 winlab；PowerShell 本机无法执行，只在 CI 的 `winhost` 任务中验证；前端（PR-3）未做 |
 
 ## Phase 1 遗留（未完成）
