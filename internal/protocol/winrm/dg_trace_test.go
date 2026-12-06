@@ -149,16 +149,27 @@ func (d *dgTransport) Post(client *mwinrm.Client, msg *soap.SoapMessage) (string
 
 // dgManual 手工执行 Create → Command → Receive（首个 Done 缺少 End 时按 dgWaits 追加 Receive）→ Delete，
 // 不经过 receiveLoop。prefix 为真时先在同一连接上执行一次 echo。各类结果计数后输出到日志（DGMAN）。
-func dgManual(ctx context.Context, t *testing.T, c *Client, label, cmd string, prefix bool, iters int) {
+type dgOpts struct {
+	label   string
+	cmd     string
+	prefix  bool
+	iters   int
+	preRecv time.Duration // Command 之后、首个 Receive 之前等待
+	postDel time.Duration // 上一轮 Delete 之后、下一轮 Create 之前等待
+}
+
+func dgManual(ctx context.Context, t *testing.T, c *Client, o dgOpts) {
 	m := c.main
+	cmd := o.cmd
 	stats := map[string]int{}
-	for i := 0; i < iters; i++ {
-		if prefix {
+	for i := 0; i < o.iters; i++ {
+		if o.prefix {
 			var o, e bytes.Buffer
 			if _, err := c.Run(ctx, "echo hello-winrm & whoami", &o, &e); err != nil {
 				stats["echo_err"]++
 			}
 		}
+		time.Sleep(o.postDel)
 		shell, err := c.openShell(ctx, m)
 		if err != nil {
 			stats["open_err"]++
@@ -170,6 +181,7 @@ func dgManual(ctx context.Context, t *testing.T, c *Client, label, cmd string, p
 			_ = c.deleteShell(shell)
 			continue
 		}
+		time.Sleep(o.preRecv)
 		recv := func() (string, error) {
 			return m.post(context.Background(), mwinrm.NewGetOutputRequest(m.uri, shell, cmdID, "stdout stderr", mwinrm.NewParameters("PT2S", "en-US", 153600)))
 		}
@@ -204,7 +216,7 @@ func dgManual(ctx context.Context, t *testing.T, c *Client, label, cmd string, p
 			stats["delete_err"]++
 		}
 	}
-	t.Logf("DGMAN %s (cmd=%q prefix=%t iters=%d): %v", label, cmd, prefix, iters, stats)
+	t.Logf("DGMAN %s (cmd=%q prefix=%t iters=%d preRecv=%s postDel=%s): %v", o.label, cmd, o.prefix, o.iters, o.preRecv, o.postDel, stats)
 }
 
 // dgEvents 在出现过缺失 End 标记的 Done 之后，转储目标端 WinRM 与系统错误日志（DGEVT）。

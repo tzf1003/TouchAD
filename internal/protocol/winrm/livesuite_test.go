@@ -49,14 +49,20 @@ func suiteBasic(t *testing.T, tg Target) {
 	t.Logf("whoami = %s", strings.TrimSpace(strings.TrimPrefix(so.String(), "hello-winrm")))
 
 	// DIAG(#121): 同一连接上反复 echo + exit 7，采集偶发失败的报文轨迹；修复定位后删除。
-	dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer dcancel()
-	dgManual(dctx, t, c, "exit7-after-echo", "cmd /c exit 7", true, 8)
-	dgManual(dctx, t, c, "exit7-only", "cmd /c exit 7", false, 8)
-	dgManual(dctx, t, c, "exit0-only", "cmd /c exit 0", false, 6)
+	dgManual(dctx, t, c, dgOpts{label: "A-ctl-exit7-after-echo", cmd: "cmd /c exit 7", prefix: true, iters: 20})
+	dgManual(dctx, t, c, dgOpts{label: "B-preRecv1s", cmd: "cmd /c exit 7", prefix: true, iters: 20, preRecv: time.Second})
+	dgManual(dctx, t, c, dgOpts{label: "C-postDel1s", cmd: "cmd /c exit 7", prefix: true, iters: 20, postDel: time.Second})
+	dgManual(dctx, t, c, dgOpts{label: "D-ping-after-echo", cmd: `cmd /c "ping -n 2 127.0.0.1 >nul & exit 7"`, prefix: true, iters: 20})
+	dgManual(dctx, t, c, dgOpts{label: "E-echo-out-after-echo", cmd: "cmd /c echo x & exit 7", prefix: true, iters: 20})
+	dgManual(dctx, t, c, dgOpts{label: "F-exit7-only", cmd: "cmd /c exit 7", prefix: false, iters: 20})
 	if dgPrematureN.Load() > 0 {
 		dgEvents(dctx, t, c)
 	}
+	cancel()
+	ctx, cancel = context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
 
 	// 退出码
 	so.Reset()
