@@ -231,7 +231,7 @@ npm run shots      # 用本机 Chrome 重新生成 design/screenshots/*.png
 
 ![状态样例](../../design/screenshots/09-states-light.png)
 
-`states.html` 把各种状态集中在一页，分六组，共 18 个样例：
+`states.html` 把各种状态集中在一页，分六组：
 
 | 组 | 样例 | 规则 |
 |---|---|---|
