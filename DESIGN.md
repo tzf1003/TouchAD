@@ -39,10 +39,10 @@
 
 ### 2.3 已定义、还没有人用
 
-`sunken`、`chart-*`、`term-border`、`term-muted`、`term-selection`、`term-red` 到 `term-cyan` 这些颜色类（终端的 ANSI 色由 xterm 直接读变量，见 §2.2；`bg-term` 与 `text-term-foreground` 已在终端里使用）、`shadow-popover`、`text-2xs`、`text-2xl`、`.selectable`，以及 `mac:`、`win:`、`ro:` 三个变体。`border-strong` 只用在全局滚动条上。它们多数在等图表、表格这些功能落地；需要时直接用，不要另起一个名字。下面的命令没有输出，就说明仍然没人用：
+`chart-*`、`term-border`、`term-muted`、`term-selection`、`term-red` 到 `term-cyan` 这些颜色类（终端的 ANSI 色由 xterm 直接读变量，见 §2.2；`bg-term` 与 `text-term-foreground` 已在终端里使用）、`shadow-popover`、`text-2xl`，以及 `mac:`、`win:`、`ro:` 三个变体。`border-strong` 只用在全局滚动条上；`--statusbar-height` 也还没有被引用（还没有状态栏组件）。它们多数在等图表、表格这些功能落地；需要时直接用，不要另起一个名字。下面的命令没有输出，就说明上面列出的类与变体仍然没人用：
 
 ```sh
-grep -rnE 'bg-sunken|-chart-[1-5]|(bg|text|border)-term-(border|muted|selection|red|green|yellow|blue|magenta|cyan)|shadow-popover|text-2x[sl]|selectable|[" `](mac|win|ro):' \
+grep -rnE -- '-chart-[1-5]|(bg|text|border)-term-(border|muted|selection|red|green|yellow|blue|magenta|cyan)|text-2xl|shadow-popover|[" `](mac|win|ro):' \
   frontend/src/pages frontend/src/components
 ```
 
@@ -118,10 +118,12 @@ grep -rnE '(warning|success|danger|info)-subtle' pages $X                       
 grep -rnE '<button|<label' pages components $X | grep -v components/ui/         # C10 原生按钮与标签
 ```
 
+> 快照（2026-12-07）：上面的检索命令是权威的；条目里的文件清单与计数没有逐条重算。检索命中、但正文没有列出的文件有：`pages/Computers.tsx`、`pages/RemoteManagement.tsx`、`pages/computers/AssetDialogs.tsx`、`pages/computers/ComputerDetail.tsx`、`pages/settings/ScopeSection.tsx`、`components/ExplicitAssetsDialog.tsx`、`components/AddScopeRuleDialog.tsx`、`components/RemoteWorkspace.tsx`。
+
 ### A. 影响全局，先定方向
 
-1. **（已定）间距刻度保持 3.25px。** 负责人决定保留 13px 根字号下的刻度（与设计稿 mockup 实际渲染一致），文档数字已改成实际值（DESIGN-SYSTEM.md §4）；侧栏 224px、顶栏 40px、对话框 520px 用固定 px 令牌（`Sidebar`、`Topbar`、`ui/dialog.tsx` 引用 `--sidebar-width`、`--titlebar-height`、`--dialog-width`）。写成 rem 的任意值与 `max-w-3xl` 到 `max-w-6xl` 仍按 13px 缩放，按实际渲染值取舍。
-2. **（已定）窗口尺寸令牌已被使用。** 仍没有引用的是 `--statusbar-height`（还没有状态栏组件）。
+（第 1、2 条已解决并删除；保留编号 3，§2.2 引用它。）
+
 3. **`tokens.css` 有两份且已经不同。** DESIGN-SYSTEM.md 开头说唯一来源是 `design/mockups/assets/tokens.css`，而前端用的是 `styles/tokens.css`，后者多了 `--primary-hover`、`--destructive-hover`、`--dialog-width`。需要明确哪一份是源头，并把另一份与文档对齐。
 
 ### B. 令牌用法不一致
@@ -131,7 +133,7 @@ grep -rnE '<button|<label' pages components $X | grep -v components/ui/         
 3. **页面标题字号两套，且都不是设计稿的 `text-base`。** `text-xl`：`Overview`、`Settings`、`Audit`、`Credentials`、`Domains`、`GroupPolicies`；`text-lg`：`pages/LdapExplorer.tsx` 的 `Explorer`、`pages/objects/ObjectsPage.tsx` 的 `ObjectsView`。二级标题同样不统一：`pages/Settings.tsx` 的 `AccessSection`、`AppearanceSection` 用 `font-medium`，`pages/objects/Detail.tsx` 的 `ObjectDetailPanel` 用 `text-base font-semibold`。
 4. **不带后缀的 `rounded`**，不属于设计稿的任何一档圆角。`components/PinPanel.tsx` 的 `PinPanel`、`CertColumn`；`pages/LdapExplorer.tsx` 的 `Explorer`（保存的查询标签）；`pages/ldap/LdifDialogs.tsx` 的 `ImportDialog`、`ImportResult`。
 5. **行的悬停与选中各写各的。** 设计稿规定悬停 `accent`、选中 `selection` 加左侧边，只有 `Sidebar` 照做。其余：`pages/objects/ObjectsPage.tsx` 的 `ObjectsView`（悬停与选中都是 `bg-accent`）、`pages/GroupPolicies.tsx` 的 `GpoTable`（都是 `bg-muted/50`）、`pages/LdapExplorer.tsx` 的 `Explorer` 与 `pages/ldap/Tree.tsx` 的 `TreeInner`（悬停 `bg-accent/50`，选中 `bg-accent`）。
-6. **带透明度的颜色**（`bg-muted/30`、`bg-muted/50`、`bg-accent/50`、`border-destructive/50`）绕开了令牌的对比度检查。位置见 B1、B5 与 `PinPanel`。表头与内嵌区本该用还没人用的 `sunken`。
+6. **带透明度的颜色**（`bg-muted/30`、`bg-muted/50`、`bg-accent/50`、`border-destructive/50`）绕开了令牌的对比度检查。位置见 B1、B5 与 `PinPanel`。表头与内嵌区本该用 `sunken`。
 7. **控件高度被逐处改写成 `h-8`。** `pages/LdapExplorer.tsx` 的 `Explorer`（域下拉、保存的查询下拉与名称输入框）、`pages/ldap/EntryPanel.tsx` 的 `EntryPanel`（属性搜索框）。
 
 ### C. 该用组件却手写，或缺组件

@@ -1,4 +1,4 @@
-# IPC 接口（Phase 1–2）
+# IPC 接口
 
 页面（前端）与 Go 后端之间的全部接口。**唯一权威是代码**：`frontend/src/mygo.ts` 由 `mygo generate` 生成并提交，CI 校验它与 Go 绑定一致；
 本文说明约定与每个服务的语义。Go 侧每个绑定类型的导出方法清单由 `internal/ipc/surface_test.go` 锁定，新增导出方法必须同时更新那张清单与本文。
@@ -40,7 +40,7 @@ Go 返回的 `error` 经 `Mapper.Err` 统一编码成**单行 JSON** 放进错�
 | domain（审计） | `domain.audit_incomplete` | 动作已执行，但「结果」记录没能写进审计日志；连接测试不报错而是在结果里带 `auditFailed:true` |
 | settings | `settings.key_not_allowed` `settings.invalid_value` | 通用设置只接受界面偏好白名单 |
 | net / ldap | `net.dns.*` `net.tcp.*` `ldap.tls.*`（含 `ldap.tls.pin_mismatch`）`ldap.bind.*` `ldap.kerberos.*` `ldap.rootdse.failed` `ldap.config.*` `ldap.modify.insecure_password` `ldap.range.too_many_rounds` `ldap.range.incomplete` | 来自协议层，随 `stage` 给出失败阶段；`ldap.range.*` 是大属性范围检索的失败，没有 `stage`，表示已放弃操作、没有返回部分结果 |
-| directory | `directory.invalid_filter`（带位置与原因，不发请求）`directory.access_denied` `directory.time_limit` `directory.read_failed` `directory.cursor_expired`（连接重建后旧分页游标失效，重新查询）`directory.too_many_cursors` `directory.not_sensitive` `directory.sensitive_filter`（MCP 来源按敏感属性过滤）`directory.query_name_taken` `directory.query_bad_name` `directory.query_filter_too_long` `directory.query_base_too_long` `directory.query_too_many_attrs` `directory.query_bad_attr`（保存查询的字段校验） | 目录读取与保存查询 |
+| directory（保存查询） | `directory.query_name_taken` `directory.query_bad_name` `directory.query_filter_too_long` `directory.query_base_too_long` `directory.query_too_many_attrs` `directory.query_bad_attr` | 保存查询的字段校验 |
 | ssh / remote（#28，服务层；#29 起由 `RemoteOpsService` 绑定） | `ssh.handshake.failed` `ssh.hostkey.changed`（主机密钥与已记录的不一致、或服务器不再提供已固定类型的密钥，**阻断**，未发送凭据；须经「替换主机密钥」显式处置）`ssh.hostkey.rejected` `ssh.hostkey.unsupported` `ssh.hostkey.failed` `ssh.auth.failed` `ssh.key.invalid` `ssh.key.passphrase_required` `ssh.config.invalid` `ssh.session.failed` `ssh.exec.exit_missing` `ssh.connection.lost` `ssh.known_host.not_found` `ssh.known_host.changed`（确认期间已固定的记录被改动，需重新操作）`ssh.known_host.unchanged` `remote.invalid_target` `remote.credential_kind` | 阶段 `dns`/`tcp`/`handshake`/`hostkey`/`auth`；首次连接的主机密钥经原生确认框（SHA256 指纹）固定到 `ssh_known_hosts` |
 | 明文绑定 | `ldap.bind.plaintext_refused` | 明文 LDAP 上默认不发口令/票据；Guard 与 ldapx 各拒绝一次 |
 | remote（#27） | `remote.device_not_found` `remote.unsupported_protocol` `remote.invalid_request` `remote.failed` `remote.audit_incomplete` | 远程会话服务；Guard 拒绝沿用 `access.*` |

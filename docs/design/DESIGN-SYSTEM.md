@@ -96,12 +96,13 @@
 | `--term-border` | `#1e242d` | `--term-blue` | `#7eaaf7` |
 | `--term-selection` | `#24406f` | `--term-magenta` | `#a994f2` |
 | `--term-black` | `#1a1f27` | `--term-cyan` | `#5fb8c9` |
+| `--term-cursor` | `#d5d9e0` | `--term-white` | `#d5d9e0` |
 
 接 xterm.js 时把这些值填进 `ITheme`（`background`、`foreground`、`cursor`、`selectionBackground` 和 8 个 ANSI 色）。
 
 ### 2.6 图表色
 
-`--chart-1` 到 `--chart-5` 依次为蓝、绿、琥珀、紫、灰，取值与对应的状态主色相同。图表规则：一个坐标轴；分段条之间留 2px 间隙；多于一个系列时必须有图例；数值文字用正文色而不是系列色。
+`--chart-1` 到 `--chart-5` 依次为蓝、绿、琥珀、紫、灰。`--chart-1` 浅色与 `--primary` 同值、深色与 `--info` 同值；`--chart-2` 到 `--chart-4` 与 `--success`、`--warning`、`--agent` 同值（浅色、深色都是）；`--chart-5` 是独立的灰，与 `--neutral` 不同。图表规则：一个坐标轴；分段条之间留 2px 间隙；多于一个系列时必须有图例；数值文字用正文色而不是系列色。
 
 ### 2.7 对比度
 
@@ -229,6 +230,8 @@ Inter 开启了 `cv05`、`cv08`、`ss03`、`calt` 这几个 OpenType 特性，�
 - 不使用彩色图标、双色图标和 emoji。
 
 ## 7. 窗口框架
+
+> 状态：**设计目标，代码尚未实现**（截至 2026-12-07，代码中没有 `TitleBarStyle` 设置）。
 
 MyGo 窗口使用 `TitleBarStyle: hiddenInset`，系统保留原生的窗口控制按钮，页面自己画 40px 高的标题栏。
 
@@ -541,6 +544,8 @@ v3 下有一个限制：颜色是 `var()` 引用，所以 `bg-primary/50` 这种
 这段 v3 配置是按 token 名对照写出的，没有在 v3 工程里实际构建过；稿子本身只用 v4 构建。
 
 ### 9.4 平台与只读模式的挂载点
+
+> 状态：只有 `class="dark"` 已实现（`frontend/src/lib/theme.tsx:50`）。`data-platform`、`data-mode` 目前只作为 `frontend/src/styles/theme.css:7–9` 的 `@custom-variant` 选择器出现，应用代码不设置它们；`data-write` 与下文的全局禁用规则在代码里都还没有。下面是计划中的挂载点。
 
 应用启动时在 `<html>` 上设置三个标记，样式和组件据此分支：
 

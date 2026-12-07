@@ -14,9 +14,9 @@ docker compose -f deploy/samba-ad/compose.yaml down -v
 
 没起靶场时集成测试默认**跳过**；设 `TOUCHAD_REQUIRE_LAB=1`（CI 已设）则改为失败，避免静默没测。
 
-## 两个域控
+## 域控
 
-两者共用镜像，是各自独立的同名域（互不相通），区别只在 `ldap server require strong auth`：
+三者共用镜像，各自是独立的同名域（互不相通）。区别见下表的「配置」列（即 `ldap server require strong auth` 的取值），`dc-rotate` 另外支持证书轮换：
 
 | 服务 | LDAP | LDAPS | GC | GC-SSL | KDC | 配置 | 用途 |
 |---|---|---|---|---|---|---|---|
@@ -33,7 +33,7 @@ docker compose -f deploy/samba-ad/compose.yaml down -v
 - 连接时用 `Host=dc1.lab.touchad.test`（TLS 校验与 Kerberos SPN）+ `Addr=127.0.0.1:<端口>`（跳过 DNS）
 - 管理员 `Administrator` / `TouchAD-Lab-Admin1!`；种子用户 `alice` `bob` `svc-ldap` `svc-http`（带 SPN）/ 已禁用的 `locked`，口令 `TouchAD-Lab-User1!`
 - OU `Corp/{Users,Servers,Workstations,Groups}`，组 `IT-Admins`（bob）、`Developers`（alice、bob），计算机 `WS01`、`SRV01`
-- Kerberos KDC：`127.0.0.1:10088`（strict）/ `11088`（lenient），TCP
+- Kerberos KDC：`127.0.0.1:10088`（strict）/ `11088`（lenient）/ `12088`（rotate），TCP 与 UDP
 
 ## TLS 证书
 
