@@ -11,7 +11,7 @@ Phase 1–3 的功能已合并到 `master`。仍开着的收尾项：Phase 1 的
 | 分支 | PR | 内容 | 状态 |
 |---|---|---|---|
 | `claude/fix-124-membership-truncation-ldif` | #127（草稿，Closes #124） | #124：截断结果未按高风险判定（P1），LDIF 预览批内移动（P2） | 草稿，待评审 |
-| `claude/p4-1-pr3-frontend` | #129（草稿，#31 PR-3） | 计算机详情新增进程与服务 Tab（前端） | 草稿，待评审 |
+| `claude/p4-1-pr3-frontend` | #129（草稿，#31 PR-3） | 计算机详情新增进程与服务 Tab（前端） | 草稿（已合并 master 解决 HANDOFF 冲突）；评审两处未修：表头与表体横向滚动不同步（`InventoryPanel.tsx:249`）、切换 Tab 丢失在途写操作的告警（`ComputerDetail.tsx:1121`）；TouchAD 暂停，接续说明见 #129 评论 |
 | `claude/weekly-doc-audit` | 本 PR（草稿，Closes #130） | 每周文档审计：删除已完成计划与过期快照，改正路径、命令与数字，合并重复内容（只改文档） | 草稿 |
 
 ## Phase 1 遗留（未完成）

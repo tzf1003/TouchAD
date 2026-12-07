@@ -559,7 +559,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 - RBAC（P5）：角色（`admin`/`operator`/`auditor`/`readonly`）→ 动作（`domain.read`、`directory.write`、`remote.exec`、`task.approve`…）。
 - 项目/演练范围隔离：域与设备必须属于当前项目的授权白名单，否则 Guard 拒绝（无论 UI 还是 MCP）。
 - 全局只读模式与每域只读：只读生效时所有写类 Action 在 Guard 层被拒绝，而非依赖 UI 隐藏按钮。全局默认只读；开启写模式是高风险 Action 且限时（默认 45 分钟，到期自动回到只读），只能经 `AccessService.EnableWriteMode`（§3.1），不能经通用设置接口。
-- 高风险动作（删除/移动目录对象、重置密码、终止进程、停服务、删文件、跳过 TLS 校验、允许明文绑定、固定或替换域控证书、开启写模式、关闭审批人约束、读取敏感属性等）由原生确认框二次确认（§3.1）；风险只分普通写与高风险两级。多设备任务需要审批；审批人是否须不同于发起人可配置，默认关闭时由本人经原生确认框确认（§3.1）。
+- 高风险动作（删除/移动目录对象、重置密码、终止进程、启动/停止/重启服务、修改服务启动类型、删文件、跳过 TLS 校验、允许明文绑定、固定或替换域控证书、开启写模式、关闭审批人约束、读取敏感属性等）由原生确认框二次确认（§3.1）；风险只分普通写与高风险两级。多设备任务需要审批；审批人是否须不同于发起人可配置，默认关闭时由本人经原生确认框确认（§3.1）。
 - 审计（两段式）：Guard 写**判定**记录（允许/拒绝及原因）；动作结束后调用方经 `Grant.Finish` 追加**结果**记录（它包了一层 `Grant.Done`：动作本身成功但结果记录写不进审计时，向调用方返回错误而不是静默吞掉）（成功/失败/取消、错误码、耗时）。两条记录以 `request_id` 关联；只有判定、没有结果的（例如应用中途退出）在界面上标为「结果未知」。覆盖范围：域增删改、连接测试、目录写操作、远程连接与执行、文件传输、审批、凭据使用、安全开关与设置变更、MCP 调用，均记录 `actor/action/target/result/risk/detail`；详情已脱敏；哈希链。
 - 敏感属性（**唯一清单**在 `internal/redact`（`SensitiveAttributes` 与 `sensitiveOIDs`），日志、审计、MCP、界面共用，变更需评审；`service/directory` 只引用它，不另存一份）：
   - 清单：口令与密钥类 `unicodePwd`、`userPassword`、`unixUserPassword`、`msSFU30Password`、`dBCSPwd`、`ntPwdHistory`、`lmPwdHistory`、`supplementalCredentials`、`trustAuthIncoming`、`trustAuthOutgoing`、`initialAuthIncoming`、`initialAuthOutgoing`、`currentValue`、`priorValue`；LAPS `ms-Mcs-AdmPwd`、`msLAPS-Password`、`msLAPS-EncryptedPassword`、`msLAPS-EncryptedPasswordHistory`、`msLAPS-EncryptedDSRMPassword`、`msLAPS-EncryptedDSRMPasswordHistory`；BitLocker `msFVE-RecoveryPassword`、`msFVE-KeyPackage`；gMSA `msDS-ManagedPassword`；以及 schema 中 `searchFlags` 带机密位（`0x80`）的属性。

@@ -25,13 +25,17 @@ import {
 import { DeleteButton } from "@/components/DeleteButton";
 import { DeviceConnDialog } from "@/components/DeviceConnDialog";
 import { ErrorState } from "@/components/ErrorState";
+import type { RemoteTarget } from "@/components/InventoryPanel";
 import { Notice } from "@/components/Notice";
+import { ProcessesPanel } from "@/components/ProcessesPanel";
+import { RemoteCredentialBar } from "@/components/RemoteCredentialBar";
 import { RemoteWorkspace } from "@/components/RemoteWorkspace";
 import { ScopePlanDialog } from "@/components/ScopePlanDialog";
+import { ServicesPanel } from "@/components/ServicesPanel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, Select, TextArea, TextInput } from "@/components/ui/field";
+import { Field, TextArea, TextInput } from "@/components/ui/field";
 import { useI18n, type MessageKey } from "@/i18n";
 import { useAccessState } from "@/lib/access";
 import { toAppError, type AppError } from "@/lib/errors";
@@ -82,8 +86,8 @@ const TABS: readonly TabDef[] = [
   { id: "properties", labelKey: "computerDetail.tab.properties" },
   { id: "terminal", labelKey: "computerDetail.tab.terminal" },
   { id: "files", labelKey: "computerDetail.tab.files", futurePhase: 4 },
-  { id: "processes", labelKey: "computerDetail.tab.processes", futurePhase: 4 },
-  { id: "services", labelKey: "computerDetail.tab.services", futurePhase: 4 },
+  { id: "processes", labelKey: "computerDetail.tab.processes" },
+  { id: "services", labelKey: "computerDetail.tab.services" },
   { id: "event-logs", labelKey: "computerDetail.tab.eventLogs", futurePhase: 4 },
   { id: "task-history", labelKey: "computerDetail.tab.taskHistory", futurePhase: 5 },
 ];
@@ -106,12 +110,10 @@ function KvRow({ k, v, mono = false }: { k: string; v?: string | number | null; 
 }
 
 /** Phase 4 / Phase 5 占位标签页：明确标注所属 Phase，不展示任何假数据。 */
-function FutureTabPanel({ tab }: { tab: "files" | "processes" | "services" | "event-logs" | "task-history" }) {
+function FutureTabPanel({ tab }: { tab: "files" | "event-logs" | "task-history" }) {
   const { t } = useI18n();
   const map: Record<typeof tab, { phase: 4 | 5; title: MessageKey; desc: MessageKey }> = {
     files: { phase: 4, title: "computerDetail.future.files.title", desc: "computerDetail.future.files.desc" },
-    processes: { phase: 4, title: "computerDetail.future.processes.title", desc: "computerDetail.future.processes.desc" },
-    services: { phase: 4, title: "computerDetail.future.services.title", desc: "computerDetail.future.services.desc" },
     "event-logs": { phase: 4, title: "computerDetail.future.eventLogs.title", desc: "computerDetail.future.eventLogs.desc" },
     "task-history": { phase: 5, title: "computerDetail.future.taskHistory.title", desc: "computerDetail.future.taskHistory.desc" },
   };
@@ -647,6 +649,14 @@ function ComputerDetailInner({
 
   const ipMeta = formatIpSourceMeta(t, lang, asset.ip ?? "", asset.fieldSources?.ip);
   const verdictText = verdict ? scopeVerdictSummary(t, verdict) : t("computers.remote.disabledReason");
+  const inventoryTarget: RemoteTarget = {
+    assetId: asset.id,
+    credentialId,
+    isAuthorized,
+    configured,
+    protocol: cfg?.protocol,
+    readOnly,
+  };
   const lastProbedLabel = asset.probe?.probedAt
     ? formatShortTimestamp(asset.probe.probedAt, lang)
     : t("computers.probe.never");
@@ -1079,35 +1089,23 @@ function ComputerDetailInner({
           </Card>
         ) : null}
 
+        {/* 远程凭据与连接入口：终端、进程、服务 Tab 共用，切换 Tab 时保持同一凭据选择。 */}
+        {isAuthorized && (activeTab === "terminal" || activeTab === "processes" || activeTab === "services") ? (
+          <RemoteCredentialBar
+            credentialId={credentialId}
+            onCredentialChange={setPickedCred}
+            credentials={credsQ.data ?? []}
+            configured={configured}
+            protocol={cfg?.protocol}
+            connError={connQ.isError ? toAppError(connQ.error) : null}
+            connLoaded={connQ.isSuccess}
+            onConfigure={() => setConnDialogOpen(true)}
+          />
+        ) : null}
+
         {/* 终端工作区：切走终端 Tab 只隐藏、不卸载，保留远端会话与输出；离开详情页、切换设备或设备不再授权时才卸载，卸载即释放远端会话。 */}
         {isAuthorized && (terminalVisited || activeTab === "terminal") ? (
           <div className="space-y-4" hidden={activeTab !== "terminal"}>
-            <Card>
-              <CardContent className="space-y-3 py-3">
-                <div className="flex flex-wrap items-end justify-between gap-3">
-                  <div className="min-w-60 flex-1">
-                    <Field id="detail-cred" label={t("rm.credential")}>
-                      <Select id="detail-cred" value={credentialId} onChange={(e) => setPickedCred(e.target.value)}>
-                        <option value="">{t("rm.credential.placeholder")}</option>
-                        {(credsQ.data ?? []).map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {`${c.name} (${c.username})`}
-                          </option>
-                        ))}
-                      </Select>
-                    </Field>
-                  </div>
-                  <Button size="sm" variant="outline" onClick={() => setConnDialogOpen(true)}>
-                    <Settings2 />
-                    {configured ? t("rm.conn.edit") : t("rm.conn.configure")}
-                  </Button>
-                </div>
-                {connQ.isError ? <ErrorState error={toAppError(connQ.error)} /> : null}
-                {connQ.isSuccess && !configured ? <Notice tone="warning">{t("rm.notConfigured")}</Notice> : null}
-                {configured && cfg?.protocol === "winrm" ? <Notice>{t("rm.winrmNote")}</Notice> : null}
-              </CardContent>
-            </Card>
-
             <RemoteWorkspace
               assetId={asset.id}
               hostname={asset.hostname}
@@ -1119,11 +1117,10 @@ function ComputerDetailInner({
           </div>
         ) : null}
 
-        {activeTab === "files" ||
-        activeTab === "processes" ||
-        activeTab === "services" ||
-        activeTab === "event-logs" ||
-        activeTab === "task-history" ? (
+        {activeTab === "processes" ? <ProcessesPanel key={asset.id} target={inventoryTarget} /> : null}
+        {activeTab === "services" ? <ServicesPanel key={asset.id} target={inventoryTarget} /> : null}
+
+        {activeTab === "files" || activeTab === "event-logs" || activeTab === "task-history" ? (
           <FutureTabPanel tab={activeTab} />
         ) : null}
       </div>
