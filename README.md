@@ -2,9 +2,9 @@
 
 开源、现代化的 **Agentless Active Directory 集中管理平台**，面向**授权的网络安全演练**与**企业运维**。
 
-TouchAD 是一个桌面程序（Windows / macOS），只通过标准协议——LDAP/LDAPS/StartTLS/全局编录、Kerberos、WinRM/PSRP、SMB、SSH——连接域控制器与域内设备，把目录管理、资产台账、远程运维、任务调度、审计与 MCP Server 放在同一个界面里。被管设备上不需要安装任何 Agent。
+TouchAD 是一个桌面程序（Windows / macOS），只通过标准协议——LDAP/LDAPS/StartTLS/全局编录、Kerberos、WinRM（WinRS）、SMB、SSH——连接域控制器与域内设备，把目录管理、资产台账、远程运维、任务调度、审计与 MCP Server 放在同一个界面里。被管设备上不需要安装任何 Agent。
 
-> **项目状态：Phase 1 已合并（2026-11-30），Phase 2（目录管理）进行中。** 现在可以构建并运行桌面程序：管理域连接与凭据，对域控做分阶段连接测试与 RootDSE 识别，查看并校验审计日志，切换只读/限时写模式；目录浏览、用户/计算机/组/OU 管理与 ACL/信任/GPO 只读视图见下文「目录管理使用说明」。资产、远程管理、任务与 MCP 尚未实现，对应页面是注明 Phase 的空态。产物未签名，Windows 与 macOS 实机行为还在验证（[#12](https://github.com/tzf1003/TouchAD/issues/12)）。进度见 [ROADMAP.md](ROADMAP.md) 与 [Issues](https://github.com/tzf1003/TouchAD/issues)。
+> **项目状态：Phase 1–3 主体功能已合并，Phase 4（远程设备管理）进行中。** 现在可以构建并运行桌面程序：管理域连接与凭据，对域控做分阶段连接测试与 RootDSE 识别，查看并校验审计日志，切换只读/限时写模式；目录浏览、用户/计算机/组/OU 管理与 ACL/信任/GPO 只读视图见下文「目录管理使用说明」。任务中心（Phase 5）与 MCP Server（Phase 6）尚未实现，对应页面是注明 Phase 的空态。产物未签名，Windows 与 macOS 实机行为还在验证（[#12](https://github.com/tzf1003/TouchAD/issues/12)）。进度见 [ROADMAP.md](ROADMAP.md) 与 [Issues](https://github.com/tzf1003/TouchAD/issues)。
 
 ## 定位与授权使用声明
 
@@ -19,14 +19,14 @@ TouchAD 是管理工具，不是攻击工具：
 
 ## 功能与进度
 
-Phase 1 已实现，Phase 2 进行中，其余按 Phase 推进。
+Phase 1–3 的主体功能已实现（收尾项见对应 issue），Phase 4 进行中，其余按 Phase 推进。
 
 | 模块 | 内容 | Phase |
 |---|---|---|
 | 域连接管理 | 多域；LDAP/LDAPS/StartTLS/GC；域账号与 Kerberos；自动识别 Base DN、域名与命名上下文；分阶段连接诊断（DNS/TCP/TLS/认证/RootDSE）；凭据加密 | 1 |
 | 域目录管理 | 目录树；用户/计算机/组/OU 管理；属性查看与编辑；LDAP Filter 查询；LDIF 导入导出；信任关系、ACL、GPO 查看 | 2 |
 | 资产台账 | 主机信息、在线状态、远程管理服务状态、标签/备注/收藏、授权管理状态；区分 LDAP 计算机对象与实际在线设备 | 3 |
-| 远程设备管理 | WinRM/PSRP、SSH；交互式终端、PowerShell、系统信息；进程、服务、文件、事件日志、网络与磁盘 | 3–4 |
+| 远程设备管理 | WinRM（WinRS）、SSH；交互式终端、PowerShell、系统信息；进程、服务、文件、事件日志、网络与磁盘 | 3–4 |
 | 任务中心 | 单设备与经审批的多设备任务；队列、并发限制、实时输出、超时、取消、失败诊断、历史 | 5 |
 | 权限与审计 | RBAC、项目/演练范围隔离、授权白名单、只读模式、完整审计（哈希链） | 1–5 |
 | MCP Server | 只读查询工具 + `propose_management_task`（仅提案，需人工审批） | 6 |
@@ -51,9 +51,9 @@ Phase 1 已实现，Phase 2 进行中，其余按 Phase 推进。
 - **Go** + [**MyGo**](https://github.com/egoist/mygo)：纯 Go、无 cgo 的桌面框架，使用系统 WebView（macOS WKWebView / Windows WebView2），前端通过 typed IPC 与流式通道调用 Go 服务。
 - **前端**：React + TypeScript + Vite + Tailwind CSS + shadcn/ui；终端使用 xterm.js。
 - **数据库**：SQLite（`modernc.org/sqlite`，纯 Go），仓储接口预留 PostgreSQL。
-- **协议**：`go-ldap/ldap`、`jcmturner/gokrb5`、`masterzen/winrm`、`golang.org/x/crypto/ssh`、`hirochachacha/go-smb2`。
+- **协议**：`go-ldap/ldap`、`jcmturner/gokrb5`、`masterzen/winrm`、`golang.org/x/crypto/ssh`、`hirochachacha/go-smb2`（Phase 4 规划，尚未引入）。
 - **凭据**：AES-256-GCM 信封加密，主密钥保存在系统钥匙串（macOS Keychain / Windows Credential Manager）；明文不入库、不进日志。
-- **MCP**：`modelcontextprotocol/go-sdk`。
+- **MCP**：`modelcontextprotocol/go-sdk`（Phase 6 规划，尚未引入）。
 
 选型理由、分层与安全设计见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
@@ -76,7 +76,7 @@ bun run dev            # 开发运行（mygo dev，热重载）
 bun run generate       # 改动 Go 绑定后重新生成 frontend/src/mygo.ts
 bun run build          # 构建当前平台的应用产物到 build/（Windows 安装包 / macOS app、dmg）
 
-go vet ./... && go test ./...        # Go 检查与单元测试
+go vet ./... && go test ./...        # Go 检查与单元测试（含 internal/archtest 的分层与策略检查）
 bun run --cwd frontend lint && bun run --cwd frontend typecheck && bun run --cwd frontend test
 
 # 对隔离的 Samba AD 实验环境运行集成测试（说明见 deploy/samba-ad/README.md）
@@ -97,7 +97,12 @@ CI 产物（未签名）在每次运行的 Artifacts 里：macOS 首次打开需
 | [HANDOFF.md](HANDOFF.md) | 在飞状态快照 |
 | [docs/ipc.md](docs/ipc.md) | 页面 ↔ Go 的 IPC 接口：服务、方法、错误码、事件、Channel 约定 |
 | [docs/design/](docs/design/) | 设计系统（`DESIGN-SYSTEM.md`）与界面设计说明（`UI-DESIGN.md`）；可交互静态稿与截图在顶层 [design/](design/) |
-| [deploy/samba-ad/README.md](deploy/samba-ad/README.md) | 隔离的 Samba AD 实验环境：两个域控的端口、配置与测试账号 |
+| [DESIGN.md](DESIGN.md) | 改界面前先读：设计令牌去哪查、可复用组件清单、代码与设计稿的已知不一致 |
+| [docs/plans/](docs/plans/) | 功能的实施计划与取舍记录 |
+| [docs/spikes/](docs/spikes/) | 选型与可行性评估记录，例如 WinRM/PSRP 的取舍 |
+| [deploy/samba-ad/README.md](deploy/samba-ad/README.md) | 隔离的 Samba AD 实验环境：域控的端口、配置与测试账号 |
+| [deploy/ssh-lab/README.md](deploy/ssh-lab/README.md) | SSH 连接器的隔离靶机（公开测试凭据，仅限实验环境） |
+| [deploy/windows-lab/README.md](deploy/windows-lab/README.md) | 本机 Windows 域实验环境（`-tags winlab`，不进 CI） |
 
 ## 参与贡献
 
