@@ -111,6 +111,8 @@ func TestLabNestedPrivilegedMembershipIsHighRisk(t *testing.T) {
 // 改名或移动后，目录按新 DN 返回的 memberOf 仍指向中间组；预览判为高风险并点名特权组；执行时风险原因与预览一致，
 // 整批只确认一次、完整执行，成员写入新 DN。普通组批内改名后加成员作为对照，不应误报为高风险。
 func TestLabLDIFRenamedMovedGroupMemberChangeMatchesExecution(t *testing.T) {
+	// 靶场未启动时整个用例跳过：requireLab 必须先于残留核对的注册。否则跳过后核对仍会运行，docker 失败会把跳过变成失败。
+	requireLab(t)
 	suffix := fmt.Sprint(time.Now().UnixNano() % 1000000000)
 	// 先注册残留核对、再建临时 OU：清理按注册的逆序执行，核对在 OU 递归删除之后才运行（此时数据库已关闭，只用 samba-tool 核对）。
 	t.Cleanup(func() { assertNoLabResidue(t, suffix) })
