@@ -10,7 +10,7 @@ Phase 1–3 的功能已合并到 `master`。仍开着的收尾项：Phase 1 的
 
 | 分支 | PR | 内容 | 状态 |
 |---|---|---|---|
-| `claude/fix-124-membership-truncation-ldif` | #127（草稿，Closes #124） | #124：截断结果未按高风险判定（P1），LDIF 预览批内移动（P2） | 草稿，待评审 |
+| `claude/fix-124-membership-truncation-ldif` | #127（草稿，Closes #124） | #124：成员链截断按高风险判定（P1，`searchAllWithTruncation`）；LDIF 批内改名/移动后的成员风险预览与执行一致（P2，`ldifState.origin`）；Samba 靶场用例 `TestLabLDIFRenamedMovedGroupMemberChangeMatchesExecution` | 草稿；P1 线程已回复，P2 线程（`t.Cleanup` 残留核对前置 `requireLab`）已修；新 head 待未参与实现的线程交叉评审；残留：同一份 LDIF 内较早新建的嵌套关系对预览不可见（ARCHITECTURE §3.1）；合并后删除本行 |
 | `claude/p4-1-pr3-frontend` | #129（草稿，#31 PR-3） | 计算机详情新增进程与服务 Tab（前端） | 草稿，待评审 |
 | `claude/weekly-doc-audit` | 本 PR（草稿，Closes #130） | 每周文档审计：删除已完成计划与过期快照，改正路径、命令与数字，合并重复内容（只改文档） | 草稿 |
 

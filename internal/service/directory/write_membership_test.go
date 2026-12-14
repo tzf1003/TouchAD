@@ -59,6 +59,9 @@ func (c *fakeConn) chainSearch(r ldapx.PageRequest) (ldapx.PageResult, error) {
 		rows = append(rows, ldapx.Entry{DN: fmt.Sprintf("CN=pad%05d,OU=Corp,%s", i, baseDN), Attributes: map[string][]string{
 			"objectClass": {"top", "group"}, "sAMAccountName": {fmt.Sprintf("pad%05d", i)}}})
 	}
+	if c.chainSizeLimit > 0 && len(rows) > c.chainSizeLimit { // 服务器大小上限：只给前一部分行，并标记截断
+		return ldapx.PageResult{Entries: rows[:c.chainSizeLimit], Done: true, SizeLimited: true}, nil
+	}
 	return ldapx.PageResult{Entries: rows, Done: true}, nil
 }
 
@@ -306,5 +309,156 @@ func TestRangedMemberOfIsFailClosed(t *testing.T) {
 	}}
 	if res := interpretChain(baseDN, chainGrp, []ldapx.Entry{row}); !res.unknown {
 		t.Fatalf("memberOf 分段返回应按无法判定处理: %+v", res)
+	}
+}
+
+// 服务器大小上限截断：返回行数远小于 maxChainRows，却漏掉了特权祖先 Domain Admins。
+// 只看行数会误判为普通风险；SizeLimited 必须按无法判定处理，高风险并要求原生确认。
+func TestServerSizeLimitedChainIsFailClosed(t *testing.T) {
+	e := chainLab(t)
+	e.put(chainNest, chainGroup(t, chainNest, "Nest1", 1201, "").Attributes)
+	e.nest(chainDA, chainNest)
+	e.nest(chainNest, chainGrp)
+	e.conn.chainSizeLimit = 2 // 完整链是 staff、Nest1、Domain Admins 三行；服务器只回前两行并标记 SizeLimited
+
+	e.conf.answer = false
+	if _, err := addAliceToGroup(e, chainGrp); err == nil || e.conf.n != 1 || len(e.writes()) != 0 {
+		t.Fatalf("服务器截断的成员链应判为高风险并弹确认，拒绝后零写入: err=%v confirms=%d writes=%v", err, e.conf.n, e.writes())
+	}
+	if !hasReason(e.conf.last.Risks, unknownChainZH) {
+		t.Fatalf("确认框应写明无法判定的链: %v", e.conf.last.Risks)
+	}
+	e.conf.answer = true
+	e.adv(access.DeclineCooldown + time.Second)
+	if res, err := addAliceToGroup(e, chainGrp); err != nil || res.Risk != "high" || len(e.writes()) != 1 {
+		t.Fatalf("确认后应按高风险写入: %+v %v writes=%v", res, err, e.writes())
+	}
+}
+
+// ldifMoveLab 搭 LDIF 批内移动/改名的环境：OU=Sub 作为移动目标，目标组 staff 位于 OU=Corp；
+// nested 为真时 staff 嵌套在 Domain Admins 之下（Domain Admins ⊃ Nest1 ⊃ staff）。
+func ldifMoveLab(t *testing.T, nested bool) *env {
+	t.Helper()
+	e := ldifEnv(t)
+	e.writable(t)
+	e.put(ouDN, map[string][]string{"ou": {"Sub"}, "objectClass": {"top", "organizationalUnit"}})
+	e.put(chainDA, chainGroup(t, chainDA, "Domain Admins", 512, "").Attributes)
+	e.put(chainGrp, chainGroup(t, chainGrp, "staff", 1200, "").Attributes)
+	e.withAlice("512")
+	if nested {
+		e.put(chainNest, chainGroup(t, chainNest, "Nest1", 1201, "").Attributes)
+		e.nest(chainDA, chainNest)
+		e.nest(chainNest, chainGrp)
+	}
+	return e
+}
+
+// ldifItem 按记录序号取预览条目：plan.Items 不一定按记录顺序排列，不能直接用下标。
+func ldifItem(t *testing.T, items []ImportItem, index int) ImportItem {
+	t.Helper()
+	for _, it := range items {
+		if it.Index == index {
+			return it
+		}
+	}
+	t.Fatalf("预览里没有第 %d 条记录: %+v", index, items)
+	return ImportItem{}
+}
+
+// LDIF 批内把普通组或嵌套特权组改名/移动，随后改它的 member：预览与执行结论一致，批次不会半途中止；
+// 嵌套特权组仍判为高风险并弹确认。修复前预览会查新 DN（目录里还没有），判为无法判定。
+func TestLDIFMovedGroupMemberChangeMatchesExecution(t *testing.T) {
+	cases := []struct {
+		name   string
+		nested bool
+		modrdn string // modrdn 记录 dn 行之后的属性行
+		newDN  string
+	}{
+		{"普通组改名", false, "newrdn: CN=staff2\ndeleteoldrdn: 1\n", "CN=staff2," + corpDN},
+		{"普通组移动", false, "newrdn: CN=staff\ndeleteoldrdn: 1\nnewsuperior: " + ouDN + "\n", "CN=staff," + ouDN},
+		{"嵌套特权组改名", true, "newrdn: CN=staff2\ndeleteoldrdn: 1\n", "CN=staff2," + corpDN},
+		{"嵌套特权组移动", true, "newrdn: CN=staff\ndeleteoldrdn: 1\nnewsuperior: " + ouDN + "\n", "CN=staff," + ouDN},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := ldifMoveLab(t, tc.nested)
+			src := "dn: " + chainGrp + "\nchangetype: modrdn\n" + tc.modrdn + "\n" +
+				"dn: " + tc.newDN + "\nchangetype: modify\nadd: member\nmember: " + aliceDN + "\n-\n"
+			plan := e.previewDigest(t, src)
+			if len(plan.Items) != 2 || ldifItem(t, plan.Items, 2).HighRisk != tc.nested || hasRiskText(plan.Risks, unknownChainZH) {
+				t.Fatalf("批内移动后的成员变更应只因嵌套特权而高风险（嵌套=%v），不能判为无法判定: items=%+v risks=%+v", tc.nested, plan.Items, plan.Risks)
+			}
+			if tc.nested && !hasRiskText(plan.Risks, fmt.Sprintf(ancestorChainZH, "staff", "Domain Admins")) {
+				t.Fatalf("预览应写明间接特权原因: %+v", plan.Risks)
+			}
+			res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: plan.PlanDigest}, nil)
+			if err != nil || res.Stopped || res.Succeeded != 2 || len(e.writes()) != 2 {
+				t.Fatalf("执行应与预览一致，批次不中止: %+v %v writes=%v", res, err, e.writes())
+			}
+			if tc.nested && e.conf.n == 0 {
+				t.Fatal("嵌套特权组的成员变更执行时应弹出高风险确认")
+			}
+		})
+	}
+}
+
+// 两个特权祖先中有一个在同一批里改名，改名后它的 DN 排到了另一个祖先之后：原因文字里的祖先顺序要按名字排，
+// 不能按 DN 排。按 DN 排时，预览用改名前的 DN、执行用改名后的 DN，顺序不同，原因文字对不上，riskCovered 会中止批次。
+func TestLDIFRenamedAncestorKeepsChainReasonConsistent(t *testing.T) {
+	e := ldifEnv(t)
+	e.writable(t)
+	e.withAlice("512")
+	zed, mid := "CN=Zed,"+corpDN, "CN=Mid,"+corpDN
+	e.put(zed, chainGroup(t, zed, "Zed", 1302, "1").Attributes)
+	e.put(mid, chainGroup(t, mid, "Mid", 1303, "1").Attributes)
+	e.put(chainGrp, chainGroup(t, chainGrp, "staff", 1200, "").Attributes)
+	e.nest(zed, chainGrp)
+	e.nest(mid, chainGrp)
+	src := "dn: " + mid + "\nchangetype: modrdn\nnewrdn: CN=Zzz\ndeleteoldrdn: 1\n\n" +
+		"dn: " + chainGrp + "\nchangetype: modify\nadd: member\nmember: " + aliceDN + "\n-\n"
+	plan := e.previewDigest(t, src)
+	if !hasRiskText(plan.Risks, fmt.Sprintf(ancestorChainZH, "staff", "Mid、Zed")) {
+		t.Fatalf("预览应按名字排序写明两个特权祖先: %+v", plan.Risks)
+	}
+	res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: plan.PlanDigest}, nil)
+	if err != nil || res.Stopped || res.Succeeded != 2 {
+		t.Fatalf("执行时的原因文字应与预览一致，批次不中止: %+v %v", res, err)
+	}
+}
+
+// 批内把嵌套特权组改名，随后让用户的 memberOf 指向新名字：预览按移动前的真实 DN 查链，执行按新 DN 查链，结论一致。
+func TestLDIFMemberOfReferenceToMovedGroupMatchesExecution(t *testing.T) {
+	e := ldifMoveLab(t, true)
+	e.conn.schema = append(e.conn.schema, ldapx.Entry{DN: "CN=memberOf," + schemaNC, Attributes: map[string][]string{
+		"lDAPDisplayName": {"memberOf"}, "attributeID": {"9.9.memberOf"}, "searchFlags": {"0"}, "attributeSyntax": {"2.5.5.1"}, "isSingleValued": {"FALSE"}}})
+	bobDN := "CN=bob," + corpDN
+	e.put(bobDN, map[string][]string{"cn": {"bob"}, "sAMAccountName": {"bob"}, "objectClass": {"top", "person", "user"}, "userAccountControl": {"512"}})
+	src := "dn: " + chainGrp + "\nchangetype: modrdn\nnewrdn: CN=staff2\ndeleteoldrdn: 1\n\n" +
+		"dn: " + bobDN + "\nchangetype: modify\nadd: memberOf\nmemberOf: CN=staff2," + corpDN + "\n-\n"
+	plan := e.previewDigest(t, src)
+	if len(plan.Items) != 2 || !ldifItem(t, plan.Items, 2).HighRisk || hasRiskText(plan.Risks, unknownChainZH) ||
+		!hasRiskText(plan.Risks, fmt.Sprintf(ancestorChainZH, "staff", "Domain Admins")) {
+		t.Fatalf("memberOf 指向批内改名的嵌套特权组：预览应高风险并写明特权原因: items=%+v risks=%+v", plan.Items, plan.Risks)
+	}
+	res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: plan.PlanDigest}, nil)
+	if err != nil || res.Stopped || res.Succeeded != 2 {
+		t.Fatalf("执行应与预览一致，批次不中止: %+v %v", res, err)
+	}
+}
+
+// 批内新建的组还不在目录里（virtual），移动后再加成员：预览不能去查不存在的 DN，也不能把它当成真实对象的旧 DN。
+// 预览与执行都应判为普通风险，批次照常完成。
+func TestLDIFBatchCreatedGroupMovedThenMemberAddStaysConsistent(t *testing.T) {
+	e := ldifMoveLab(t, false)
+	src := "dn: CN=newgrp," + corpDN + "\nchangetype: add\nobjectClass: top\nobjectClass: group\ncn: newgrp\nsAMAccountName: newgrp\n\n" +
+		"dn: CN=newgrp," + corpDN + "\nchangetype: modrdn\nnewrdn: CN=newgrp2\ndeleteoldrdn: 1\n\n" +
+		"dn: CN=newgrp2," + corpDN + "\nchangetype: modify\nadd: member\nmember: " + aliceDN + "\n-\n"
+	plan := e.previewDigest(t, src)
+	if len(plan.Items) != 3 || ldifItem(t, plan.Items, 3).HighRisk || hasRiskText(plan.Risks, unknownChainZH) {
+		t.Fatalf("批内新建并改名的组：成员变更预览应为普通风险: items=%+v risks=%+v", plan.Items, plan.Risks)
+	}
+	res, err := e.svc.ImportLDIF(context.Background(), local, "d1", ldifSrc(src), ImportOptions{PlanDigest: plan.PlanDigest}, nil)
+	if err != nil || res.Stopped || res.Succeeded != 3 {
+		t.Fatalf("执行应与预览一致，批次不中止: %+v %v", res, err)
 	}
 }

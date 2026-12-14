@@ -358,9 +358,10 @@ func TestTypedMoveAndDeleteAreHighRisk(t *testing.T) {
 	if err != nil || res.Risk != "high" || e.conf.n != 1 {
 		t.Fatalf("类型化移动应是高风险并确认: %+v %v confirms=%d", res, err, e.conf.n)
 	}
-	// 通用移动（目录浏览器）仍按 #17 的规则，普通用户移动是低风险。
+	// 通用移动（目录浏览器）仍按 #17 的规则，普通用户移动是低风险。上一步已把 alice 移到 target，
+	// 这一步从她现在的位置移回原来的 OU（fake 目录会真实地挪动条目）。
 	e.conf.n, e.conf.all = 0, nil
-	res, err = e.svc.MoveEntry(ctx, local, MoveRequest{DomainID: "d1", DN: aliceDN, NewParentDN: target})
+	res, err = e.svc.MoveEntry(ctx, local, MoveRequest{DomainID: "d1", DN: "CN=alice," + target, NewParentDN: "OU=Corp," + baseDN})
 	if err != nil || res.Risk != "low" || e.conf.n != 0 {
 		t.Fatalf("通用移动不受影响: %+v %v confirms=%d", res, err, e.conf.n)
 	}
