@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Check, Field, TextInput } from "@/components/ui/field";
 import { useI18n } from "@/i18n";
 import { toAppError, type AppError } from "@/lib/errors";
+import { formatGiB } from "@/lib/format";
 import { appendCapped, decodeBase64, StreamDecoder } from "@/lib/remoteOutput";
 import { TerminalSession, type TerminalState } from "@/lib/terminalSession";
 import {
@@ -37,10 +38,6 @@ interface HistoryEntry {
   powerShell: boolean;
   exitCode?: number;
   error?: AppError;
-}
-
-function formatGiB(bytes: number): string {
-  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 }
 
 export function DeviceSysInfoGrid({ info }: { info: DeviceSystemInfoDTO }) {
