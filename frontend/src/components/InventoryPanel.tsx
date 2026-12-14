@@ -1,6 +1,6 @@
 import { useQuery, type QueryKey } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, ArrowUpDown, RefreshCw } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
 import { ErrorState } from "@/components/ErrorState";
 import { Notice } from "@/components/Notice";
 import { VirtualList } from "@/components/VirtualList";
@@ -240,6 +240,16 @@ export function InventoryTable<T, K extends string>({
   total,
 }: InventoryTableProps<T, K>) {
   const template = columns.map((c) => c.width).join(" ");
+  const empty = rows.length === 0;
+  // 表头与表体共用一个横向滚动位置：表体（VirtualList）横向滚动时把 scrollLeft 同步给表头；表头 overflow-x-hidden，不接受用户滚动。
+  const headerRef = useRef<HTMLDivElement>(null);
+  const syncHeader = (e: UIEvent<HTMLDivElement>) => {
+    if (headerRef.current) headerRef.current.scrollLeft = e.currentTarget.scrollLeft;
+  };
+  // 表体卸载（无行）后，重新出现的表体从 0 开始，表头也要回到 0，否则两者错位。
+  useLayoutEffect(() => {
+    if (empty && headerRef.current) headerRef.current.scrollLeft = 0;
+  }, [empty]);
   return (
     <div
       role="table"
@@ -248,18 +258,19 @@ export function InventoryTable<T, K extends string>({
       aria-busy={busy || undefined}
       className="overflow-hidden rounded-md border"
     >
-      <div role="rowgroup">
+      {/* 边框与底色挂在裁剪容器上：表头行随表体横向滚动时，底色不会被截断；[scrollbar-gutter:stable] 与表体的纵向滚动条占位一致，两者可见宽度相同。 */}
+      <div ref={headerRef} role="rowgroup" className="overflow-x-hidden border-b bg-sunken [scrollbar-gutter:stable]">
         <div
           role="row"
           style={{ gridTemplateColumns: template }}
-          className="grid items-center gap-x-3 border-b bg-sunken px-3 py-2 text-xs text-muted-foreground"
+          className="grid items-center gap-x-3 px-3 py-2 text-xs text-muted-foreground"
         >
           {columns.map((c) => (
             <SortHeader key={c.label} column={c} sort={sort} onSort={onSort} />
           ))}
         </div>
       </div>
-      {rows.length === 0 ? (
+      {empty ? (
         <p className="px-3 py-10 text-center text-sm text-muted-foreground">{total === 0 ? emptyText : noMatchText}</p>
       ) : (
         <VirtualList
@@ -267,7 +278,8 @@ export function InventoryTable<T, K extends string>({
           itemRole="none"
           rowHeight={ROW_HEIGHT}
           items={rows}
-          className="h-[min(60vh,32rem)]"
+          className="h-[min(60vh,32rem)] [scrollbar-gutter:stable]"
+          onScroll={syncHeader}
           render={(row, index) => (
             <div
               role="row"
