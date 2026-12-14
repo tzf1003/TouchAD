@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/i18n";
 import { RemoteOpsService, type ProcessDTO, type ProcessListDTO } from "@/mygo";
-import type { RemoteTarget } from "./InventoryPanel";
+import type { RemoteTarget, WriteResult } from "./InventoryPanel";
 import { ProcessesPanel } from "./ProcessesPanel";
 
 vi.mock("@/mygo", async () => (await import("@/test/mygoMock")).createMygoMock());
@@ -46,12 +47,18 @@ function callError(code: string, hint?: string): Error {
   return e;
 }
 
+/** 与页面一致：写结果由外部持有（页面按设备整页重挂载，故按 assetId 键控），面板本身不保存结果。 */
+function Host({ target }: { target: RemoteTarget }) {
+  const [result, setResult] = useState<WriteResult | null>(null);
+  return <ProcessesPanel target={target} result={result} onResult={setResult} />;
+}
+
 function mount(overrides: Partial<RemoteTarget> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ui = (target: RemoteTarget) => (
     <I18nProvider>
       <QueryClientProvider client={client}>
-        <ProcessesPanel target={target} />
+        <Host key={target.assetId} target={target} />
       </QueryClientProvider>
     </I18nProvider>
   );

@@ -25,7 +25,7 @@ import {
 import { DeleteButton } from "@/components/DeleteButton";
 import { DeviceConnDialog } from "@/components/DeviceConnDialog";
 import { ErrorState } from "@/components/ErrorState";
-import type { RemoteTarget } from "@/components/InventoryPanel";
+import type { RemoteTarget, WriteResult } from "@/components/InventoryPanel";
 import { Notice } from "@/components/Notice";
 import { ProcessesPanel } from "@/components/ProcessesPanel";
 import { RemoteCredentialBar } from "@/components/RemoteCredentialBar";
@@ -473,6 +473,10 @@ function ComputerDetailInner({
   const [probing, setProbing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [opError, setOpError] = useState<AppError | null>(null);
+  // 写操作结果提升到本页：切换 Tab 会卸载面板，在途操作返回的 auditIncomplete / 结果未知告警必须留在这里。
+  // 本组件按设备 assetId 整页重挂载（见 RouterComputerDetail），切换设备时结果随之清空。
+  const [processResult, setProcessResult] = useState<WriteResult | null>(null);
+  const [serviceResult, setServiceResult] = useState<WriteResult | null>(null);
 
   // 标签与备注表单状态（跟随加载到的 asset 初始化）
   const asset = assetQ.data;
@@ -1117,8 +1121,12 @@ function ComputerDetailInner({
           </div>
         ) : null}
 
-        {activeTab === "processes" ? <ProcessesPanel key={asset.id} target={inventoryTarget} /> : null}
-        {activeTab === "services" ? <ServicesPanel key={asset.id} target={inventoryTarget} /> : null}
+        {activeTab === "processes" ? (
+          <ProcessesPanel key={asset.id} target={inventoryTarget} result={processResult} onResult={setProcessResult} />
+        ) : null}
+        {activeTab === "services" ? (
+          <ServicesPanel key={asset.id} target={inventoryTarget} result={serviceResult} onResult={setServiceResult} />
+        ) : null}
 
         {activeTab === "files" || activeTab === "event-logs" || activeTab === "task-history" ? (
           <FutureTabPanel tab={activeTab} />

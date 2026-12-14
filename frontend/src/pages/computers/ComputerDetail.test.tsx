@@ -484,4 +484,94 @@ describe("计算机详情多 Tab 框架", () => {
     expect(await screen.findByText("没有服务数据。")).toBeInTheDocument();
     expect(remoteOps.services).toHaveBeenCalledWith("a1", "c1");
   });
+
+  // 写操作结果由页面持有：切换 Tab 会卸载面板，在途操作在卸载期间返回，切回后告警仍须可见。
+  it("服务操作在途时切走 Tab：审计不完整的告警在切回服务 Tab 后仍可见", async () => {
+    const user = userEvent.setup();
+    conns.get!.mockResolvedValue(winrmConn());
+    remoteOps.services!.mockResolvedValue(serviceList());
+    remoteOps.processes!.mockResolvedValue({ collectedAt: "2026-12-07T05:00:00Z", items: [] });
+    let finish!: (r: { result: string; auditIncomplete: boolean }) => void;
+    remoteOps.controlService!.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    renderDetail("/computers/a1?tab=services");
+    await screen.findByText("Spooler");
+    await user.click(within(rowOf("Spooler")).getByRole("button", { name: "停止" }));
+    expect(remoteOps.controlService).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("tab", { name: /^进程/ }));
+    expect(await screen.findByText("没有进程数据。")).toBeInTheDocument();
+
+    await act(async () => {
+      finish({ result: "ok", auditIncomplete: true });
+    });
+
+    await user.click(screen.getByRole("tab", { name: /^服务/ }));
+    expect(await screen.findByText("操作已执行，但审计记录不完整，请到审计页核对；请勿重复执行。")).toBeInTheDocument();
+  });
+
+  it("进程操作在途时切走 Tab：结果未知的告警在切回进程 Tab 后仍可见", async () => {
+    const user = userEvent.setup();
+    conns.get!.mockResolvedValue(winrmConn());
+    remoteOps.processes!.mockResolvedValue(processList());
+    remoteOps.services!.mockResolvedValue({ collectedAt: "2026-12-07T05:00:00Z", items: [] });
+    let fail!: (e: Error) => void;
+    remoteOps.killProcess!.mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
+    renderDetail("/computers/a1?tab=processes");
+    await screen.findByText("notepad.exe");
+    await user.click(within(rowOf("notepad.exe")).getByRole("button", { name: "结束进程" }));
+    expect(remoteOps.killProcess).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("tab", { name: /^服务/ }));
+    expect(await screen.findByText("没有服务数据。")).toBeInTheDocument();
+
+    await act(async () => {
+      fail(callError("remote.state_unknown"));
+    });
+
+    await user.click(screen.getByRole("tab", { name: /^进程/ }));
+    expect(await screen.findByText("结果未知：操作可能已执行，请刷新核对，不要重复执行。")).toBeInTheDocument();
+  });
 });
+
+/** 取服务或进程名所在的表格行（须在名称已渲染后调用）。 */
+function rowOf(text: string): HTMLElement {
+  const row = screen.getByText(text).closest('[role="row"]');
+  if (!(row instanceof HTMLElement)) throw new Error(`找不到表格行：${text}`);
+  return row;
+}
+
+function serviceList() {
+  return {
+    collectedAt: "2026-12-07T05:00:00Z",
+    items: [
+      {
+        name: "Spooler",
+        displayName: "Print Spooler",
+        state: "Running",
+        startType: "automatic",
+        delayedAutoStart: false,
+        runAs: "LocalSystem",
+        protected: false,
+      },
+    ],
+  };
+}
+
+function processList() {
+  return {
+    collectedAt: "2026-12-07T05:00:00Z",
+    items: [
+      {
+        pid: 1234,
+        name: "notepad.exe",
+        user: "ops",
+        cpuSeconds: 1,
+        workingSetBytes: 1024,
+        startedAt: "2026-12-01T00:00:00Z",
+        commandLine: null,
+        commandLineAvailable: false,
+        protected: false,
+      },
+    ],
+  };
+}

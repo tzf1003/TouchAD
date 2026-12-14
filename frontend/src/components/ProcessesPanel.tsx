@@ -25,7 +25,16 @@ import { formatShortTimestamp } from "@/lib/remoteStatus";
 import { RemoteOpsService, type ProcessDTO } from "@/mygo";
 
 /** 计算机详情 · 进程 Tab：一次全量查询，前端虚拟滚动、搜索与排序；命令行只显示后端脱敏后的文本。 */
-export function ProcessesPanel({ target }: { target: RemoteTarget }) {
+export function ProcessesPanel({
+  target,
+  result,
+  onResult,
+}: {
+  target: RemoteTarget;
+  /** 页面持有的最近一次写操作结果；切换 Tab 会卸载本面板，结果不能只存在这里。 */
+  result: WriteResult | null;
+  onResult: (r: WriteResult) => void;
+}) {
   const { t, lang, errorText } = useI18n();
   const qc = useQueryClient();
   const uid = useId();
@@ -43,10 +52,9 @@ export function ProcessesPanel({ target }: { target: RemoteTarget }) {
 
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortSpec<ProcessSortKey>>({ key: "pid", dir: "asc" });
-  const [result, setResult] = useState<WriteResult | null>(null);
 
   const settle = (r: WriteResult) => {
-    setResult(r);
+    onResult(r);
     // 取消确认框未改变任何状态，不需要刷新；其它结果（含未知）都要重新核对列表。
     if (r.kind !== "cancelled") void qc.invalidateQueries({ queryKey });
   };

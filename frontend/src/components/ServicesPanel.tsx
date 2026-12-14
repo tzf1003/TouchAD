@@ -50,7 +50,16 @@ type ServiceAction = "start" | "stop" | "restart";
 type StartChoice = "automatic" | "manual" | "disabled";
 
 /** 计算机详情 · 服务 Tab：一次全量查询，前端虚拟滚动、搜索、筛选与排序；启停与启动类型修改都经后端原生确认。 */
-export function ServicesPanel({ target }: { target: RemoteTarget }) {
+export function ServicesPanel({
+  target,
+  result,
+  onResult,
+}: {
+  target: RemoteTarget;
+  /** 页面持有的最近一次写操作结果；切换 Tab 会卸载本面板，结果不能只存在这里。 */
+  result: WriteResult | null;
+  onResult: (r: WriteResult) => void;
+}) {
   const { t, lang, errorText } = useI18n();
   const qc = useQueryClient();
   const uid = useId();
@@ -70,12 +79,11 @@ export function ServicesPanel({ target }: { target: RemoteTarget }) {
   const [stateFilter, setStateFilter] = useState<ServiceStateFilter>("all");
   const [typeFilter, setTypeFilter] = useState<StartTypeFilter>("all");
   const [sort, setSort] = useState<SortSpec<ServiceSortKey>>({ key: "name", dir: "asc" });
-  const [result, setResult] = useState<WriteResult | null>(null);
   const [typeTarget, setTypeTarget] = useState<ServiceDTO | null>(null);
   const [typeChoice, setTypeChoice] = useState<StartChoice>("automatic");
 
   const settle = (r: WriteResult) => {
-    setResult(r);
+    onResult(r);
     // 取消确认框未改变任何状态，不需要刷新；其它结果（含未知）都要重新核对列表。
     if (r.kind !== "cancelled") void qc.invalidateQueries({ queryKey });
   };
