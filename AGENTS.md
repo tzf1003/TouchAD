@@ -21,7 +21,7 @@
 
 - 提交信息简洁，用中文或英文均可，说明「为什么」。
 - **不要在提交信息、PR 标题或描述里写模型名称**。
-- **禁止提交密钥**：令牌、密码、私钥、真实域凭据、`.env`、导出的凭据库。测试口令只用 `deploy/samba-ad`、`deploy/windows-lab` 里公开的测试账号，且仅用于隔离实验环境；Windows ISO、虚拟机镜像、产品密钥不入库。发现已提交的密钥，立即视为泄露：轮换并从历史清除。
+- **禁止提交密钥**：令牌、密码、私钥、真实域凭据、`.env`、导出的凭据库。测试口令只用 `deploy/samba-ad`、`deploy/ssh-lab` 里公开的测试账号，且仅用于隔离实验环境；`deploy/windows-lab` 的口令与 SSH 密钥在首次 `up` 时随机生成、只存在 `$WINLAB_HOME/secrets/`，不入库；Windows ISO、虚拟机镜像、产品密钥不入库。发现已提交的密钥，立即视为泄露：轮换并从历史清除。
 - 日志/错误/审计里不得出现明文凭据；新增敏感字段要加入 `internal/redact` 的规则与测试。
 - **临时文件写磁盘，不写 `/tmp`**：`/tmp` 是 tmpfs，大体积临时文件（Go 构建/测试产物、构建缓存、容器日志导出、截图）会把它写满。跑 Go 命令前 `mkdir -p "$HOME/.cache/go-tmp" && export GOTMPDIR="$HOME/.cache/go-tmp"`；其余临时文件放 `$HOME/.cache/` 下，用完清理，不要提交到仓库。
 
@@ -37,7 +37,7 @@
 - **前端渲染约束（安全）**：来自目标环境的任何字符串（LDAP 属性、事件日志、命令输出、主机名……）一律按纯文本渲染；禁止 `dangerouslySetInnerHTML`；不在应用窗口加载第三方/用户提供的 HTML；不放宽 `index.html` 的 CSP 与主窗口的导航允许清单，不设置 `TrustedOrigins`，不注册用于预览目标数据的自定义协议（ARCHITECTURE.md §2.2）；终端不启用剪贴板（OSC 52）与窗口内打开链接（§10）。原因：MyGo 允许应用自己的页面调用全部 Go 绑定，目标环境数据一旦成为脚本就等于控制本机服务。
 - **界面规范**：视觉与交互以 `docs/design/` 为准；设计有缺口时先在对应 issue 里提出，不自行发明另一套样式。改 UI 前先读 [DESIGN.md](DESIGN.md)（代码现有的设计令牌与可复用组件清单），优先复用已有组件；确需新令牌或新组件时，在同一个 PR 里同步更新 DESIGN.md。界面文案走 `frontend/src/i18n`（简体中文与 English 两份，键集合一致），组件里不写死文案；来自目标环境的原始数据不翻译。
 - **错误处理**：协议层返回带阶段与错误码的结构化错误；`ipc` 层统一编码为 `AppError`（ARCHITECTURE.md §7.2），前端只经 `toAppError` 读取；对用户展示可读诊断，原始错误经脱敏后只写本地日志。
-- **测试分层**：本地只跑改动涉及的轻量测试（`go test ./internal/<改动的包>/...`、`bun run --cwd frontend test <相关文件>`），不要每次全量。CI（`.github/workflows/ci.yml`）目前**没有路径过滤，也没有 `ci:full` 之类的标签**：每次推送都会跑 `checks`、`build`（Windows/macOS）、`winhost`、`integration` 四个 job，所以草稿阶段少推送、攒成有意义的提交；合并前以 CI 在最终 head SHA 上全绿为准，再本地跑一遍 `go vet ./... && go test ./...`（见下「常用命令」）。若日后给 CI 加了路径过滤或全量标签，在这里写明：草稿 PR 只跑相关范围，转 Ready 前先加全量标签。
+- **测试分层**：本地只跑改动涉及的轻量测试（`go test ./internal/<改动的包>/...`、`bun run --cwd frontend test <相关文件>`），不要每次全量。CI（`.github/workflows/ci.yml`）目前**没有路径过滤，也没有 `ci:full` 之类的标签**：每次推送都会跑 `checks`、`build`（Windows/macOS）、`winhost`、`integration` 四个 job，所以草稿阶段少推送、攒成有意义的提交；合并前以 CI 在最终 head SHA 上全绿为准，再本地跑一遍 `go vet ./... && go test ./...`（见 [README.md](README.md)「构建与开发」）。若日后给 CI 加了路径过滤或全量标签，在这里写明：草稿 PR 只跑相关范围，转 Ready 前先加全量标签。
 - **测试**：新增逻辑配单元测试（断言行为，不为凑覆盖率写机械测试）；涉及协议的改动配真实集成测试并在 PR 里贴实测输出——LDAP/目录类对 Samba AD 容器（`-tags integration`）；Windows 远程管理类对 CI `windows-latest` 本机（`-tags winhost`）；依赖域的用例对本机 Windows 域实验环境（`-tags winlab`，不进 CI，没跑就在 PR 里明说）。分工见 ARCHITECTURE.md §11.2。不能实测的部分（如 Windows/macOS 实机行为）在 PR 里明说，靠 CI 产物验证。
 - **依赖**：新增第三方依赖需在 PR 里说明理由与许可证；MyGo 版本固定，升级单独 PR。
 - **生成物**：`frontend/src/mygo.ts` 由 `mygo generate` 生成并提交，改动 Go 绑定后需重新生成；CI 会检查生成物是否最新。
@@ -46,21 +46,7 @@
 
 ## 常用命令
 
-```sh
-bun install                                         # 安装前端与 MyGo CLI 依赖（在仓库根目录，Bun workspace）
-go vet ./... && go test ./...                       # Go 检查与单测（含 internal/archtest 的分层与策略检查）
-bun run --cwd frontend lint && bun run --cwd frontend typecheck && bun run --cwd frontend test
-bun run dev                                         # 开发运行（mygo dev，热重载）
-bun run generate                                    # 重新生成 frontend/src/mygo.ts
-bun run build                                       # 构建应用产物（mygo build，当前平台）
-
-# 隔离 AD 实验环境集成测试（端口与测试账号见 deploy/samba-ad/README.md）
-docker compose -f deploy/samba-ad/compose.yaml up -d --build --wait
-go test -tags integration ./internal/protocol/... ./internal/service/...
-docker compose -f deploy/samba-ad/compose.yaml down -v
-```
-
-（以上与 `package.json`、`.github/workflows/ci.yml` 一致；脚本变更时同步更新本节。）
+命令清单只在 [README.md](README.md) 的「构建与开发」一节维护（与 `package.json`、`.github/workflows/ci.yml` 保持一致）；脚本变更时同步更新那一节，不在这里另抄一份。
 
 ## 在飞状态、文档与规则沉淀
 

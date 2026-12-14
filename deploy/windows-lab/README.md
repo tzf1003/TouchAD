@@ -26,7 +26,7 @@ go test -count=1 -tags winlab -v ./internal/protocol/ldapx/ -run Winlab
 ./winlab.sh down                  # 销毁虚拟机、磁盘、快照、网络与口令（--purge 连 ISO 缓存）
 ```
 
-所有命令幂等：`up` 在中途失败后重跑会接着做；`down` 对已销毁的环境也成功（前提是 `$WINLAB_HOME` 里还有标记文件，见下）；`reset` 总是回到同一个干净状态。`./winlab.sh help` 列出全部命令（`start|stop|status|snapshot|ssh|vnc|test`）。
+所有命令幂等：`up` 在中途失败后重跑会接着做；`down` 对已销毁的环境也成功（前提是 `$WINLAB_HOME` 里还有标记文件，见下）；`reset` 总是回到同一个干净状态。`./winlab.sh help` 列出全部命令（`setup-host|fetch|up|down|start|stop|snapshot|restore|reset|status|env|test|ssh|dc-policy|vnc|w10|help`）。
 
 ## 资源与耗时（实测：i5-8300H 8 线程 / 13.5 GB 内存 / SSD，宿主同时在跑其他负载）
 

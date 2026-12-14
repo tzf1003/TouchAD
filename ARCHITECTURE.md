@@ -3,7 +3,7 @@
 > 状态：Phase 1 已实现并合并（2026-11-30），本文已按实现核对；Phase 2 及以后的内容是设计基线。设计变更须通过 PR 修改本文并说明理由。
 > 相关文档：[ROADMAP.md](ROADMAP.md)（阶段与 issue）、[AGENTS.md](AGENTS.md)（协作规范）、[HANDOFF.md](HANDOFF.md)（在飞状态）。
 
-TouchAD 是一个开源、现代化、面向**授权网络安全演练及企业运维**的 Active Directory 集中管理平台。它以**桌面程序**形态运行，**Agentless**：只通过标准协议（LDAP/LDAPS/StartTLS/GC、Kerberos、WinRM/PSRP、SMB、SSH）连接域控及域内设备，遵循目标设备原有的认证与权限，**不做认证绕过，不做漏洞利用**。
+TouchAD 是一个开源、现代化、面向**授权网络安全演练及企业运维**的 Active Directory 集中管理平台。它以**桌面程序**形态运行，**Agentless**：只通过标准协议（LDAP/LDAPS/StartTLS/GC、Kerberos、WinRM（WinRS）、SMB、SSH）连接域控及域内设备，遵循目标设备原有的认证与权限，**不做认证绕过，不做漏洞利用**。
 
 ## 1. 设计目标与非目标
 
@@ -104,7 +104,7 @@ connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-a
 │  Guard：只读/范围/RBAC/审批    │  连接池、连接状态机、空闲回收         │
 ├──────────────────────────────┴─────────────────────────────────────┤
 │  协议连接层 internal/protocol/*（独立接口，无业务依赖）                │
-│  netprobe(dns/tcp/tls) · ldapx · kerb · winrm · psrp · sshx · smbx  │
+│  netprobe(dns/tcp/tls) · ldapx · kerb · winrm · sshx · smbx         │
 ├────────────────────────────────────────────────────────────────────┤
 │  基础设施 internal/store（仓储+迁移）· internal/secret（加密/钥匙串） │
 │  internal/audit · internal/redact · internal/platform                │
@@ -181,7 +181,7 @@ RBAC 约束的是「应用内的动作」，不替代目标环境的权限：对
 
 ### 3.3 连接状态管理（统一）
 
-所有协议连接（LDAP、WinRM/PSRP、SSH、SMB）由 `internal/session` 统一管理，状态机一致：
+所有协议连接（LDAP、WinRM、SSH、SMB）由 `internal/session` 统一管理，状态机一致：
 
 ```
 idle → connecting → connected ⇄ degraded(重连中) → disconnected
@@ -204,7 +204,7 @@ TouchAD/
 ├── internal/
 │   ├── app/                     # 组合根：依赖装配、生命周期（WhenReady 后初始化）
 │   ├── ipc/                     # MyGo 绑定的服务（薄适配层）、DTO、错误编码、事件
-│   ├── mcpserver/               # MCP Server 适配（P6）
+│   ├── mcpserver/               # MCP Server 适配（P6，尚未建立）
 │   ├── service/                 # 业务服务；ipc 与 mcpserver 只调用这一层
 │   │   ├── domain/              # 域连接管理（P1）
 │   │   ├── credential/          # 凭据管理（P1 基础，P5 完整）
@@ -216,24 +216,34 @@ TouchAD/
 │   │   ├── directory/           # 目录管理（P2）
 │   │   ├── asset/               # 资产台账、探测、授权清单（P3）
 │   │   ├── remote/              # 远程设备管理（P3/P4）
-│   │   └── task/                # 任务中心与调度（P5）
+│   │   ├── deviceconn/          # 设备远程连接配置（#26）
+│   │   ├── remoteops/           # 远程管理的应用层门面（#29）
+│   │   ├── sshconn/             # SSH 连接器的服务层（#28）
+│   │   └── task/                # 任务中心与调度（P5，尚未建立）
 │   ├── access/                  # Guard、Actor、动作注册表、Confirmer 接口；RBAC、项目范围、审批（P5）；accesstest/ 供测试用
 │   ├── session/                 # 连接池与连接状态机（P2 起）
 │   ├── audit/                   # 审计写入与查询、哈希链
 │   ├── secret/                  # secret.Bytes、信封加密、KeyStore 接口
 │   ├── redact/                  # 日志与错误脱敏
+│   ├── dialaddr/                # 协议层拨号入口唯一接受的地址类型
+│   ├── remote/                  # 远程管理连接器（SSH、WinRM）共用的最小会话契约（§6.3）
 │   ├── store/                   # 仓储接口、事务；storetest/ 是各实现共用的一致性测试套件
 │   │   ├── sqlite/              # SQLite 实现与迁移器
-│   │   ├── postgres/            # PostgreSQL 实现（P5）
+│   │   ├── postgres/            # PostgreSQL 实现（P5，尚未建立）
 │   │   └── migrations/          # 按方言存放的 SQL 迁移
 │   ├── protocol/
+│   │   ├── adattr/              # 解码 AD 目录属性（objectSid、objectGUID、FILETIME、userAccountControl 等）
+│   │   ├── certpin/             # 服务器证书公钥固定（SPKI SHA-256，§6.1）
 │   │   ├── diag/                # 分阶段诊断模型：StageResult、Diagnosis（§6.5）
 │   │   ├── netprobe/            # DNS/TCP/TLS 分阶段探测
 │   │   ├── ldapx/               # LDAP 连接器（对 go-ldap 的接口封装）
 │   │   ├── kerb/                # Kerberos（KDC 发现、TGT、GSSAPI）
-│   │   ├── winrm/  psrp/        # P3
-│   │   ├── sshx/                # P3
-│   │   └── smbx/                # P4
+│   │   ├── ldif/                # RFC 2849 的 LDIF 解析与写出
+│   │   ├── secdesc/             # 自相对安全描述符解析（MS-DTYP §2.4.6）
+│   │   ├── svcprobe/            # 判断 WinRM、SSH 在已授权地址上的状态（#25）
+│   │   ├── winrm/               # P3：WinRS 客户端；不做 PSRP，见 docs/spikes/winrm-psrp.md
+│   │   ├── sshx/                # P3：SSH 连接器的协议层
+│   │   └── smbx/                # P4，尚未建立
 │   ├── archtest/                # 以测试形式强制 §3 的依赖规则、导入约束、禁用符号与 CSP 基线
 │   └── platform/                # 数据目录、钥匙串适配（mygo.Secrets）、原生确认框、导航锁、窗口；主题/语言同步（`UIPrefs`）；锁屏事件（后续）
 ├── frontend/                    # React + TS 前端工程（Bun workspace 成员）
@@ -242,17 +252,21 @@ TouchAD/
 ├── design/                      # UI 设计稿（#14）：mockups/ 可交互静态稿、screenshots/ 截图；只作参考，不参与构建与打包
 ├── deploy/
 │   ├── samba-ad/                # 隔离 AD 实验环境（docker compose）
+│   ├── ssh-lab/                 # SSH 连接器的隔离靶机（公开测试凭据，仅限实验环境）
+│   ├── windows-ci/              # CI winhost job 的 Windows 主机准备脚本（setup-winhost.ps1）
 │   └── windows-lab/             # 本机 Windows 域实验环境脚本（QEMU/KVM，P3，#51）
 ├── docs/
 │   ├── design/                  # 设计说明：DESIGN-SYSTEM.md、UI-DESIGN.md（#14）；稿子本身在顶层 design/
 │   ├── ipc.md                   # IPC 接口清单（P1 起）
-│   ├── mcp-tools.md             # MCP 工具清单（P6）
-│   └── spikes/                  # 选型评估记录
+│   ├── mcp-tools.md             # MCP 工具清单（P6，尚未建立）
+│   ├── plans/                   # 功能的实施计划与取舍记录
+│   └── spikes/                  # 选型与可行性评估记录
+├── packaging/                   # Windows 安装包脚本（NSIS：windows/installer.nsh）
 ├── .github/workflows/
 ├── mygo.config.ts               # main: ./cmd/touchad，frontendDist: frontend/dist，out: build
 ├── package.json                 # workspaces: ["frontend"]；脚本 dev/build/generate
 ├── go.mod                       # module github.com/tzf1003/touchad
-└── ARCHITECTURE.md  ROADMAP.md  AGENTS.md  HANDOFF.md  README.md  LICENSE  NOTICE
+└── ARCHITECTURE.md  ROADMAP.md  AGENTS.md  HANDOFF.md  DESIGN.md  README.md  LICENSE  NOTICE
 ```
 
 ## 5. 数据模型
@@ -426,7 +440,7 @@ go-ldap v3 的能力边界（对照 v3 源码）：
 - 在 `LdapEnforceChannelBinding=2` 的域，#21 之后 Kerberos 应当直接可用；若仍被 `80090346` 拒绝，先排查 TLS 是否被中间设备终止，再核对 `Bnd` 计算（单测覆盖了 RFC 4121 的结构）。
 - **#21 待实机验证清单**（winlab 环境被清掉、未重建，本 PR 未实测）：① `strict`/`default`/`sign` 三策略下 LDAPS、StartTLS、GC 上的 Kerberos（`TestWinlabKerberosOverTLS`）；② `LdapEnforceChannelBinding=1`；③ `AuthKerberosSSPI` 在加域 Windows 成员机上对 `strict` 域控的绑定；④ Windows 域控对错误 `Bnd` 的拒绝（`80090346`）。
 
-### 6.3 WinRM/PSRP、SSH、SMB（Phase 3/4）
+### 6.3 WinRM（WinRS）、SSH、SMB（Phase 3/4）
 
 - `remote.Session` 统一接口：`Exec`（一次性命令/脚本，结构化结果）、`Shell`（交互式，对接 xterm.js）、`Upload/Download`。
 - WinRM：HTTP 5985 / HTTPS 5986；认证 Negotiate/Kerberos/NTLM、Basic（仅 HTTPS），**使用该设备原有的认证与权限**；一律以口令原文或票据交换认证，不接受哈希。
@@ -607,7 +621,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 | 单元测试 | 针对接口：fake `ldapx.Conn`/`KeyStore`/时钟只出现在 `_test.go`；表驱动；覆盖加解密、迁移器、仓储、诊断阶段、脱敏、Guard | `go test ./...`（Windows/macOS/Linux CI） |
 | 仓储测试 | 对真实 SQLite（临时文件）跑接口一致性测试套件，P5 对 PostgreSQL 复用 | 同上 |
 | 集成测试 | **真实协议**连接隔离的 Samba AD DC（`-tags integration`）：LDAP/LDAPS/StartTLS/GC、简单绑定、Kerberos、RootDSE 识别、各阶段错误（错误密码、未知主机、端口关闭、证书不受信、KDC 不可达、要求签名、明文绑定默认被客户端拒绝） | ubuntu runner + docker compose |
-| Windows 协议集成（非域） | **真实协议**连接 runner 本机：WinRM/PSRP、OpenSSH、SMB、进程、服务、事件日志、网络、磁盘（`-tags winhost`，§11.2） | `windows-latest` runner，每个 PR，P3 起 |
+| Windows 协议集成（非域） | **真实协议**连接 runner 本机：WinRM（WinRS）、OpenSSH、SMB、进程、服务、事件日志、网络、磁盘（`-tags winhost`，§11.2） | `windows-latest` runner，每个 PR，P3 起 |
 | Windows 域端到端 | 真实 Windows 域（域控 + 成员机）：加域、Kerberos（含到 WinRM 与 LDAP channel binding）、GPO/SYSVOL、ACL（`-tags winlab`，§11.2） | 开发者本机实验环境，按需运行并在 PR 贴输出，P3 起 |
 | 前端 | `tsc --noEmit`、ESLint、Vitest（组件与纯函数）、`vite build` | CI |
 | 应用构建 | `mygo build` 产出 Windows 安装包（NSIS）与 macOS app/dmg，CI 断言安装包存在并上传为产物 | windows-latest / macos-latest |
@@ -620,7 +634,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 - 自签 CA 由容器生成并导出，测试覆盖「导入 CA」与「跳过校验」两条路径；证书固定（#60）再加三条：固定后连接、换密钥后被拒绝、同密钥换发后仍通过。
 - 没启动靶场时集成测试默认跳过；CI 设 `TOUCHAD_REQUIRE_LAB=1`，此时改为失败，避免静默没测。
 - 定位：开发者与 CI 的**隔离靶场**；不连接真实企业域；脚本与文档明确标注用途，防止被误指向生产环境。
-- Samba 不提供 WinRM/PSRP/Windows 事件日志：Phase 3–6 的 Windows 侧测试由 §11.2 的两套环境承担；Samba 容器继续负责 CI 中的 LDAP/目录类集成测试。
+- Samba 不提供 WinRM/Windows 事件日志：Phase 3–6 的 Windows 侧测试由 §11.2 的两套环境承担；Samba 容器继续负责 CI 中的 LDAP/目录类集成测试。
 
 ### 11.2 Windows 测试环境
 
@@ -628,7 +642,7 @@ MyGo 只把错误文本传给页面，因此约定线格式：`ipc` 层把所有
 
 | 环境 | 覆盖 | 运行方式 | 限制 |
 |---|---|---|---|
-| Samba AD 容器（`deploy/samba-ad`，#11 #22） | LDAP/LDAPS/StartTLS/GC、Kerberos 绑定、目录读写、LDIF、信任/ACL/GPO 的 LDAP 元数据 | ubuntu runner，每个 PR（`-tags integration`） | 不是 Windows：无 WinRM/PSRP/事件日志/Windows 服务 |
+| Samba AD 容器（`deploy/samba-ad`，#11 #22） | LDAP/LDAPS/StartTLS/GC、Kerberos 绑定、目录读写、LDIF、信任/ACL/GPO 的 LDAP 元数据 | ubuntu runner，每个 PR（`-tags integration`） | 不是 Windows：无 WinRM/事件日志/Windows 服务 |
 | CI Windows 本机（`windows-latest`，#23 起；`winhost` job，`deploy/windows-ci/setup-winhost.ps1`） | 在 job 内启用 WinRM（HTTP 5985 + HTTPS 5986）与 OpenSSH Server、创建测试专用本地管理员，对 `localhost` 做 WinRM/SSH/SMB/进程/服务/事件日志/网络/磁盘的真实集成测试（已落地：WinRM NTLM 加密、HTTPS 固定、OpenSSH 主机密钥固定） | windows runner，每个 PR（`-tags winhost`）；公开仓库免费 | runner 不能重启，故不在其上建域控；不是域成员，覆盖不到 Kerberos、GPO、域账号授权 |
 | 本机 Windows 域实验环境（`deploy/windows-lab`，#51） | Windows Server Core 域控 + 1 台成员机：加域、Kerberos（到 LDAP 与 WinRM）、LDAP channel binding（#21）、GPO/SYSVOL、ACL，以及发布前的端到端场景（#48） | 开发者本机脚本一键搭建/销毁（QEMU/KVM + libvirt，已落地：`deploy/windows-lab/README.md`；重建约 30 分钟、还原快照约 40 秒、两台共 3.5 GB 内存），按需启停；`-tags winlab`，结果贴在 PR | 不进 CI；宿主内存紧（8 核 / 13 GB），两台虚拟机不常驻；评估版有期限 |
 
@@ -705,7 +719,7 @@ CI 的局限：Windows CI 的「无运行时」用 `WEBVIEW2_BROWSER_EXECUTABLE_
 | 区分 LDAP 计算机对象与实际在线设备 | `service/asset` | 3 | #24（`directory` 与 `probe` 两个独立维度，列表/导出分列）#25 |
 | **远程设备管理** | | | |
 | 仅授权清单内设备 | `access`、`service/asset` | 3 | #26 |
-| WinRM / PSRP | `protocol/winrm`、`psrp`、`session` | 3 | #23 #27 |
+| WinRM（WinRS） | `protocol/winrm`、`session` | 3 | #23 #27 |
 | SSH | `protocol/sshx` | 3 | #28 |
 | 交互式终端、PowerShell、系统信息 | `service/remote`、终端 UI | 3 | #29 |
 | 进程、服务 | `service/remote` | 4 | #31 |

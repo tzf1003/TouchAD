@@ -369,6 +369,7 @@ func TestControlInterpretMapsResults(t *testing.T) {
 		{"notFound", CodeServiceNotFound},
 		{"timeout", CodeServiceTimeout},
 		{"denied", CodeServiceAccessDenied},
+		{"dependentsRunning", CodeServiceDependents},
 		{"failed", rsvc.CodeFailed},
 	}
 	for _, c := range cases {
@@ -384,6 +385,39 @@ func TestControlInterpretMapsResults(t *testing.T) {
 				return
 			}
 			assertCode(t, err, c.code)
+		})
+	}
+}
+
+// 确认后依赖服务才启动（预检时没有运行中的依赖）：写脚本在停止前重查并返回 dependentsRunning，停止与重启都必须映射为
+// remote.service_dependents；提示引导重新核对依赖关系，审计记下确认后的服务状态，文案说明没有停止或启动任何服务。
+func TestControlInterpretDependentsStartedAfterConfirm(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	for _, action := range []string{"stop", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			if err := e.svc.ControlService(ctx, actor, ServiceControlInput{AssetID: e.winDev, Name: "Spooler", Action: action}); err != nil {
+				t.Fatal(err)
+			}
+			p, err := planOf(t, lastWrite(t, e), rowsJSON(t, servicePrecheck{Found: true, Name: "Spooler", DisplayName: "测试服务", State: "Running", StartMode: "Auto"}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			detail, err := p.Interpret(json.RawMessage(`{"result":"dependentsRunning","state":"Running"}`))
+			assertCode(t, err, CodeServiceDependents)
+			var ee *errs.Error
+			if !errors.As(err, &ee) || !strings.Contains(ee.Hint, "重新载入服务列表") {
+				t.Fatalf("提示应引导重新核对依赖关系，got %v", err)
+			}
+			if !strings.Contains(ee.Message, "没有停止或启动任何服务") {
+				t.Fatalf("错误文案应说明没有停止或启动任何服务: %q", ee.Message)
+			}
+			if detail["result"] != "dependentsRunning" {
+				t.Fatalf("审计缺少原始结果: %v", detail)
+			}
+			if st, _ := detail["state_after"].(*string); st == nil || *st != "Running" {
+				t.Fatalf("审计应记下确认后的服务状态: %v", detail)
+			}
 		})
 	}
 }

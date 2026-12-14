@@ -19,6 +19,7 @@ import (
 	"github.com/tzf1003/touchad/internal/service/errs"
 	"github.com/tzf1003/touchad/internal/service/remoteops"
 	winsvc "golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
 )
 
 // winHostTestService 是测试服务的控制处理器：启动后报告运行中，接受停止与关机，收到停止即退出。
@@ -176,4 +177,78 @@ func TestWinHostServiceDependents(t *testing.T) {
 		t.Fatalf("依赖方停止后停止基础服务：%v", err)
 	}
 	winHostExpectService(t, svc, id, base, "Stopped", "manual")
+}
+
+// winHostStartAndWait 启动测试服务并等它进入运行状态；已在运行则直接返回。只用于在确认框替身里安排依赖方启动，不经过被测的写链路。
+func winHostStartAndWait(name string) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(name)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	deadline := time.Now().Add(30 * time.Second)
+	started := false
+	for {
+		st, err := s.Query()
+		if err != nil {
+			return err
+		}
+		if st.State == winsvc.Running {
+			return nil
+		}
+		if st.State == winsvc.Stopped && !started {
+			if err := s.Start(); err != nil {
+				return err
+			}
+			started = true
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("服务 %s 在 30 秒内没有进入运行状态", name)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// TestWinHostServiceDependentStartedAfterPrecheck：预检时依赖方还是停止的，弹框期间它被启动，写脚本执行时才出现运行中的依赖。
+// 写脚本必须在停止前拒绝：基础服务与依赖方都保持运行。若停止走 ServiceController.Stop()，依赖方会被级联停止，基础服务也会停下。
+func TestWinHostServiceDependentStartedAfterPrecheck(t *testing.T) {
+	answer := &winhostAnswer{}
+	svc, id := winhostRemoteOps(t, answer)
+	base := winHostServiceName("touchad-race-base")
+	dep := winHostServiceName("touchad-race-dep")
+	winHostRegisterService(t, base, "TouchAD 中文竞态基础服务")
+	winHostRegisterService(t, dep, "TouchAD 中文竞态依赖方服务")
+	scCommand(t, "config", dep, "depend=", base)
+
+	answer.set(true)
+	if err := winhostControl(svc, id, base, "start"); err != nil {
+		t.Fatalf("确认后启动基础服务：%v", err)
+	}
+	winHostExpectService(t, svc, id, base, "Running", "manual")
+	winHostExpectService(t, svc, id, dep, "Stopped", "manual")
+
+	for _, action := range []string{"stop", "restart"} {
+		answer.setOnAsk(func() {
+			if err := winHostStartAndWait(dep); err != nil {
+				t.Errorf("弹框期间启动依赖方 %s：%v", dep, err)
+			}
+		})
+		if got := errs.CodeOr(winhostControl(svc, id, base, action), ""); got != remoteops.CodeServiceDependents {
+			t.Fatalf("%s：确认后出现的运行中依赖应返回 %s，实际 %q", action, remoteops.CodeServiceDependents, got)
+		}
+		answer.setOnAsk(nil)
+		winHostExpectService(t, svc, id, base, "Running", "manual")
+		winHostExpectService(t, svc, id, dep, "Running", "manual")
+
+		// 复位：确认后停止依赖方，下一轮从「依赖方停止、基础服务运行」开始。
+		if err := winhostControl(svc, id, dep, "stop"); err != nil {
+			t.Fatalf("复位：确认后停止依赖方：%v", err)
+		}
+		winHostExpectService(t, svc, id, dep, "Stopped", "manual")
+	}
 }

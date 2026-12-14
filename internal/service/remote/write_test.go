@@ -150,6 +150,46 @@ func TestWriteDeclinedConfirmSendsNoWriteScript(t *testing.T) {
 	}
 }
 
+// 确认框必须能分辨目标机器：两台设备上的同名进程或服务执行同一写操作（计划文本完全相同），
+// 每次弹框的中英文摘要与目标列表都要带上各自的设备名，且两台设备的文本互不相同。
+func TestWriteConfirmTextNamesTheDevice(t *testing.T) {
+	e := writeReady(t, time.Minute)
+	e.useWriteSession("{}", nil)
+	other, _ := e.seed(t, "win-b.lab.test", testIP, true)
+	a := winrm(e.asset, false)
+	a.Name = "win-a.lab.test"
+	b := winrm(other, false)
+	b.Name = "win-b.lab.test"
+	e.devices[e.asset], e.devices[other] = a, b
+
+	for _, id := range []string{e.asset, other} {
+		ws := writeSpec(e, writeCanary, nil)
+		ws.AssetID = id
+		if err := e.svc.Mutate(context.Background(), op, ws); err != nil {
+			t.Fatalf("设备 %s 的写操作失败: %v", id, err)
+		}
+	}
+	if len(e.conf.reqs) != 2 {
+		t.Fatalf("应弹出两次确认框，实际 %d 次", len(e.conf.reqs))
+	}
+	names := []string{"win-a.lab.test", "win-b.lab.test"}
+	for i, r := range e.conf.reqs {
+		if !strings.Contains(r.Summary, names[i]) || !strings.Contains(r.SummaryEN, names[i]) {
+			t.Fatalf("第 %d 次确认框的摘要应包含设备名 %s: %q / %q", i, names[i], r.Summary, r.SummaryEN)
+		}
+		if !strings.Contains(r.Summary, "写测试") || !strings.Contains(r.SummaryEN, "write test") {
+			t.Fatalf("第 %d 次确认框的摘要应保留操作内容: %q / %q", i, r.Summary, r.SummaryEN)
+		}
+		if len(r.Targets) == 0 || !strings.Contains(r.Targets[0], names[i]) {
+			t.Fatalf("第 %d 次确认框的目标应包含设备名 %s: %v", i, names[i], r.Targets)
+		}
+	}
+	first, second := e.conf.reqs[0], e.conf.reqs[1]
+	if first.Summary == second.Summary || first.SummaryEN == second.SummaryEN || first.Targets[0] == second.Targets[0] {
+		t.Fatalf("两台设备的确认框文本不应相同: %q / %q", first.Summary, second.Summary)
+	}
+}
+
 // 通过确认：写脚本只发出一次；Interpret 的结果并入结果审计；审计只记脚本哈希，不记脚本本身。
 func TestWriteAllowedRunsScriptOnceAndAuditsStateWithoutScript(t *testing.T) {
 	e := writeReady(t, time.Minute)
